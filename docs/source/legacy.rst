@@ -86,6 +86,35 @@ What "frozen" means
   ``import ampere`` or any v2 namespace (``tests/test_imports.py`` holds
   the package to this).
 
+Known defects, documented and not fixed
+----------------------------------------
+
+Frozen means a defect that cannot be fixed in a line is recorded here and
+left. One is known.
+
+* **The kernel truncation of** ``ampere.data.Spectrum`` **can make the
+  covariance matrix indefinite.** ``Spectrum.cov`` builds
+  :math:`C_{ij} = \sigma_i \sigma_j (\delta_{ij} + w\, m_{ij})` with
+  :math:`m` a squared-exponential correlation matrix, and to save work sets
+  every correlation below ``covarianceTruncation`` (default ``1e-3``) to
+  zero. A truncated squared-exponential matrix is not guaranteed to be
+  positive semi-definite, so for a large amplitude :math:`w` at a length
+  scale of many pixels :math:`C` acquires negative eigenvalues. The only
+  check is the sign of the determinant, which an even number of negative
+  eigenvalues passes, and the likelihood is then unbounded: a sampler runs
+  away to enormous log-probabilities and meaningless parameters with no
+  error raised. Measured on a 200-point spectrum (the misspecification
+  study of the ampere paper's Sect. 3.1): positive definite up to
+  :math:`w \sim 100` at a length scale of 23 pixels, four negative
+  eigenvalues at :math:`w = 361`.
+
+  The default amplitude prior (half-normal, scale 0.2) keeps a fit far from
+  that regime. **If you widen** ``covWeightPrior``\ **, pass**
+  ``covarianceTruncation=0.0`` to ``Spectrum``: nothing is truncated and the
+  matrix is positive definite for every :math:`w \ge 0`. The v2 likelihoods
+  (:class:`ampere.core.DenseGP`, :class:`ampere.core.QuasisepGP`) do not
+  truncate and are not affected.
+
 v2's own deprecations are a separate rule
 -------------------------------------------
 
