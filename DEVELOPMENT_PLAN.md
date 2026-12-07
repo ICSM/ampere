@@ -1210,7 +1210,7 @@ for Phases 8–10 with questions for Peter. It folds into this section when
 he rules on it.
 
 ### Phase 8 — Any model, any data: the foreign function, the radial profile, the readers
-*(Drafted as agent-sized items 2026-10-15 — `WORK_ITEMS.md`'s Phase 8 section, W8.0–W8.16 with decisions D1–D12; **ruled by Peter the same day** — D2–D9 as recommended, D10–D12 with his amendments, D1 after the radial-profiles design memo (`docs/design/modalities/radial_profiles.md`). The sources are `docs/design/horizon_beyond_phase7.md` (§2, §3, §5, §6, §8, §9, §11, §12) re-ranked by `docs/design/user_journeys_memo.md` (§4 (2), §5, §6, §8.1, §8.1a) and Peter's rulings of 2026-10-06; the bullets below are the source the items execute once ruled.)*
+*(Drafted as agent-sized items 2026-10-15 — `WORK_ITEMS.md`'s Phase 8 section, W8.0–W8.16 with decisions D1–D12, and W8.17, the posterior predictive check, added 2026-12-07 as a filler; **ruled by Peter the same day** — D2–D9 as recommended, D10–D12 with his amendments, D1 after the radial-profiles design memo (`docs/design/modalities/radial_profiles.md`). The sources are `docs/design/horizon_beyond_phase7.md` (§2, §3, §5, §6, §8, §9, §11, §12) re-ranked by `docs/design/user_journeys_memo.md` (§4 (2), §5, §6, §8.1, §8.1a) and Peter's rulings of 2026-10-06; the bullets below are the source the items execute once ruled.)*
 - **Any model** (horizon §2; user-journeys §4 (2)): `ForeignModel` on torch
   and jax (W8.0 — a host callable inside a traced computation through
   `pure_callback` and `autograd.Function`, `DIFFERENTIABLE = False` so the

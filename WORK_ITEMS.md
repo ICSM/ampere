@@ -4775,6 +4775,46 @@ reference; the Gaussian stays the default for a known covariance. **Depends:** n
 the rows (the Student-t row among them); `likelihoods.md` amended; the SED page's one paragraph; gates
 all three.
 
+### W8.17 — The posterior predictive check in observation space [S; Sonnet] (added 2026-12-07 on Peter's word; a filler; from the paper's Sect. 3.3 re-run and Andry et al. 2026, arXiv:2612.07328, §5.2 and App. C.4)
+SBC and TARP (`SBIEngine.calibrate`, W3.6) test a trained posterior's
+coverage *across the prior*; neither asks whether the posterior returned
+for *this* observation reproduces it. The case that motivates the item:
+three NPE trainings on one simulation budget (the legacy paper's Sect. 3.3,
+re-run 2026-12-07) each contained the truth within its 68 % interval while
+one of them was 23 times wider in temperature than the exact posterior — it
+had used none of the spectrum — and nothing in the run said so.
+`ampere.results.predictive_check(run, *, draws=500, rng=None)` on any
+run's `DataTree`: for each of `draws` posterior draws θ, the realised
+discrepancy `D(y_obs, θ) = -2 log L(y_obs | θ)` (already stored for a
+scored run as `log_likelihood`; evaluated through `problem.evaluate_many`
+otherwise) and the replicated one `D(y_rep, θ)` with `y_rep` drawn at θ by
+the problem's own `simulate_many` (so every noise component, GP included,
+and a stochastic simulator's own scatter are in it); returned per dataset
+and in total: the posterior predictive p-value `P(D_rep ≥ D_obs)`, the
+median of `D_obs − D_rep`, and a verdict by the diagnostics' vocabulary —
+`ok`, `overdispersed` (p below 0.01: the draws fit the observation worse
+than their own replicates, a posterior wider than the data allow — the
+Sect. 3.3 case) and `underfit` reserved for the misspecification families
+to claim (a p near 0 with a *converged exact* engine is misspecification,
+not a bad posterior: the docstring says which is which and points at
+`diagnostics.md`). Written into the `calibration` group beside the SBC and
+TARP variables (`results.md` §4: one row, no schema bump if the group's
+open variable list allows it — check, and bump with the decision-log row
+if not); `SBIEngine.calibrate(predictive=True)` calls it by default and
+`plot_calibration` gains the `D_obs` against `D_rep` scatter. Cost: one
+simulation per draw, pooled through the engine's executor as W6.15's
+scoring is; the docs say so and that an unscored run pays one likelihood
+evaluation per draw besides. **Not in scope:** MIRA (Sharief et al. 2026 —
+read and measured against TARP at Phase 9 with the diagnostics strand,
+D8 of the amortised-evidence memo); any change to SBC or TARP. **Depends:**
+nothing. **Accept:** a conformance-style row on the Gaussian linear problem
+with the exact posterior (p uniform over 200 seeds, KS p > 0.01); a row
+with the posterior covariance inflated ninefold returning `overdispersed`;
+the Sect. 3.3 shape as an `sbi`-environment row — a deliberately
+under-trained NPE on a two-dataset problem flagged, a well-trained one not;
+an emcee run through the same function; the `calibration` docs section's
+paragraph and figure; gates dev and sbi.
+
 **Ordering and waves** (two agents at a time; Fable's memo between
 waves). Wave 1 (**D4 amended 2026-10-22**): **W8.0** (ForeignModel) ∥ **W8.5**
 (photometry and the filter library, M — as early as possible for the
@@ -4789,7 +4829,8 @@ D6) in the free slots (W8.12 before W8.2's example is written if the timing allo
 else W8.2 takes the VLTI route and W8.12's example row joins later).
 Wave 3: **W8.4** (EmulatedModel, after W8.3's ruling) ∥ **W8.7** (EFGP;
 its cluster run on Peter's word). Wave 4: **W8.8** (the zoo, after W8.4)
-∥ **W8.9** (the flagship, after W8.5); **W8.1**, **W8.11**, **W8.13** as
+∥ **W8.9** (the flagship, after W8.5); **W8.1**, **W8.11**, **W8.13** and
+**W8.17** (the posterior predictive check, added 2026-12-07) as
 fillers wherever a slot opens; **W8.14** after W8.4. **W8.15** closes the
 phase. The §4 additions (W8.0, W8.2, W8.7) each carry their decision-log
 row and conformance rows in their PR; W8.3 is a memo and W8.4 lands its

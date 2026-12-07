@@ -38,7 +38,7 @@ populations over a dataset's own parameters, the JWST reader and
 `ampere.spectroscopy`, line fluxes, the jax quasiseparable scan provider
 on an accelerator, the optimiser's mode as the ensembles' default start,
 the user-journeys fillers). **Phase 8 (any model, any data) is ruled**
-(drafted and ruled 2026-10-15, D1–D12; seventeen items W8.0–W8.16 in
+(drafted and ruled 2026-10-15, D1–D12; eighteen items W8.0–W8.17 in
 `WORK_ITEMS.md`): the foreign function and the emulator, radial profiles
 (`docs/design/modalities/radial_profiles.md` is the design), the readers
 and the filter library, `FixedCovarianceNoise`, model comparison, EFGP on
