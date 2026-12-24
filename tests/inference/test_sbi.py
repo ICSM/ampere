@@ -1830,15 +1830,19 @@ class TestCalibrateRunsThePredictiveCheck:
 
     def test_it_runs_by_default_when_a_run_is_attached(self, fitted: Any) -> None:
         engine, run = fitted
-        first = self._calibrate(engine, attach_to=run.copy(), predictive_draws=100)
-        attached = run.copy()
-        second = self._calibrate(engine, attach_to=attached, predictive_draws=100)
-        stored = attached["calibration"].dataset
-        for group in (stored, second):
-            assert {"ranks", "predictive_p_value", "predictive_d_obs"} <= set(group.data_vars)
+        first, second = run.copy(), run.copy()
+        self._calibrate(engine, attach_to=first, predictive_draws=100)
+        returned = self._calibrate(engine, attach_to=second, predictive_draws=100)
+        stored = second["calibration"].dataset
+        assert {"ranks", "predictive_p_value", "predictive_d_obs"} <= set(stored.data_vars)
+        # What comes back is the calibration alone: the check is the run's own.
+        assert "ranks" in returned.data_vars
+        assert not any(str(name).startswith("predictive_") for name in returned.variables)
+        assert not any(name.startswith("ampere_predictive_") for name in returned.attrs)
         assert stored.sizes["predictive_draw"] == 100
         np.testing.assert_array_equal(
-            first["predictive_p_value"].values, second["predictive_p_value"].values
+            first["calibration"]["predictive_p_value"].values,
+            stored["predictive_p_value"].values,
         )
 
     def test_a_second_calibration_keeps_the_predictive_variables(self, fitted: Any) -> None:

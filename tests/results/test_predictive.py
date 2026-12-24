@@ -352,6 +352,33 @@ class TestTheGroup:
             predictive_check(run, problem, draws=0)
 
 
+    def test_a_check_is_never_carried_to_another_run(self) -> None:
+        ranks = calibration_dataset(
+            np.zeros((5, 2), dtype=int), ["a", "b"], posterior_draws=10, route="refit"
+        )
+        first_problem, first = exact_run(32, 2, 4)
+        attach_calibration(first, ranks)
+        predictive_check(first, first_problem, draws=100)
+        group = first["calibration"].to_dataset()
+        second_problem, second = exact_run(32, 2, 5)
+        own = predictive_check(second, second_problem, draws=150)
+        attach_calibration(second, group)
+        stored = second["calibration"].dataset
+        assert "ranks" in stored.data_vars
+        assert float(stored["predictive_p_value"].values[-1]) == own.p_value["total"]
+        assert stored.sizes["predictive_draw"] == 150
+        assert stored.attrs["ampere_predictive_draws"] == 150
+        # And a run without a check of its own does not acquire one.
+        _, third = exact_run(32, 2, 6)
+        attach_calibration(third, group)
+        stored = third["calibration"].dataset
+        assert "ranks" in stored.data_vars
+        names = [*stored.variables, *stored.dims]
+        assert not any(str(name).startswith("predictive_") for name in names)
+        assert not any(name.startswith("ampere_predictive_") for name in stored.attrs)
+        # The dataset handed in is not modified.
+        assert "predictive_p_value" in group and group.attrs["ampere_predictive_draws"] == 100
+
     def test_a_dataset_labelled_total_is_refused_unmodified(self) -> None:
         rng = np.random.default_rng(1)
         problem = FittingProblem(

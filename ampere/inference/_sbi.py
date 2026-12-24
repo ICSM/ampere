@@ -225,7 +225,6 @@ from ampere.core.exceptions import OptionalDependencyError
 from ampere.core.simulate import ContextPrior, Executor, SimulationBatch
 from ampere.results.artefacts import ArtefactCacheWarning, ArtefactKey, ArtefactStore, artefact_key
 from ampere.results.calibration import (
-    CALIBRATION_GROUP,
     PARAMETER_DIM,
     SBI_ROUTE,
     TARP_LEVEL_DIM,
@@ -2227,8 +2226,9 @@ class SBIEngine(Engine):
             The ``calibration`` group: ``ranks``, ``coverage``, ``ks_pvalue``,
             ``c2st_ranks``, and — with *tarp* — ``tarp_coverage`` on its own
             credibility grid, with the checks' scalar verdicts on the attrs.
-            When the predictive check ran, this is the run's ``calibration``
-            group as stored, so it holds the ``predictive_*`` variables too.
+            The calibration alone: the predictive check's ``predictive_*``
+            variables are a fact about one run and live only in the
+            ``calibration`` group of the run given by *attach_to*.
 
         Raises
         ------
@@ -2420,7 +2420,6 @@ class SBIEngine(Engine):
                     executor=self.executor,
                     chunk_size=self.chunk_size,
                 )
-            return attach_to[CALIBRATION_GROUP].to_dataset()
         return result
 
     def _truncated_theta(self, count: int, *, unconstrained: bool = False) -> np.ndarray:
