@@ -17,7 +17,7 @@ import matplotlib
 import numpy as np
 import pytest
 import scipy.stats as st
-from scipy.special import ndtr
+from scipy.special import expit, logit, ndtr
 
 matplotlib.use("Agg")
 
@@ -607,6 +607,46 @@ class TestSavageDickeyOnACurvedPosterior:
         assert np.sqrt(np.mean(np.square(pulls))) < 1.9
         for messages in warned:
             assert any("smoothing part" in m and "for longer" in m for m in messages)
+
+
+class TestTheBridgeOnACurvedPosterior:
+    @staticmethod
+    def log_density(y: np.ndarray) -> np.ndarray:
+        """The banana's posterior in the coordinates (logit a, log b), up to a constant."""
+        a, b = -4.0 + 8.0 * expit(y[..., 0]), np.exp(y[..., 1])
+        jacobian = -np.logaddexp(0.0, y[..., 0]) - np.logaddexp(0.0, -y[..., 0])
+        pull = (BananaExact.mean - a - b**2) / BananaExact.width
+        return -0.5 * pull**2 - 0.5 * (y[..., 1] / 0.5) ** 2 + jacobian
+
+    def chains(self, seed: int, steps: int, step: float = 0.35, thin: int = 15) -> np.ndarray:
+        """Four random-walk Metropolis chains of (a, b), started in the posterior."""
+        rng = np.random.default_rng(seed)
+        start = BananaExact.draws(rng, (4,))
+        y = np.stack([logit((start[:, 0] + 4.0) / 8.0), np.log(start[:, 1])], axis=-1)
+        density, kept = self.log_density(y), []
+        for index in range(steps * thin):
+            proposed = y + step * rng.standard_normal(y.shape)
+            there = self.log_density(proposed)
+            accept = np.log(rng.uniform(size=4)) < there - density
+            y, density = np.where(accept[:, None], proposed, y), np.where(accept, there, density)
+            if index % thin == thin - 1:
+                kept.append(np.stack([-4.0 + 8.0 * expit(y[:, 0]), np.exp(y[:, 1])], axis=-1))
+        return np.stack(kept, axis=1)
+
+    def test_correlated_draws_give_an_honest_error(self) -> None:
+        """Chains that mix, slowly. With a fifth of the steps (thin=3) they do not all
+        reach the far tail, and the error is somewhat small: over 16 seeds, a root
+        mean square pull of 1.5 and a mean of -0.9.
+        """
+        target, exact = BananaExact.problem(), BananaExact.log_evidence()
+        pulls, worth = [], []
+        for seed in range(6):
+            run = emitted(target, self.chains(seed, 1000))
+            result = bridge_evidence(run, target, rng=np.random.default_rng(100 + seed))
+            worth.append(result.n_effective / result.n_posterior)
+            pulls.append((result.log_evidence - exact) / result.log_evidence_err)
+        assert np.median(worth) < 0.5
+        assert np.sqrt(np.mean(np.square(pulls))) < 2.0
 
 
 def nested_log_likelihood(target: FittingProblem) -> float:
