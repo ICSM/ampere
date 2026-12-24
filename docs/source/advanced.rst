@@ -151,11 +151,77 @@ Two companions are worth knowing about:
   objects. Fit jointly when the members are being fitted anyway or when the
   shrinkage is part of the answer; reweight when the archive already exists.
 
+Your own routine in a native problem
+------------------------------------
+
+You have a routine ampere cannot trace: a Fortran opacity code behind :mod:`ctypes`, a C interpolator, a numpy function you do not want to rewrite.
+It can still sit inside a torch or jax problem.
+Wrap it, say what it returns, and every gradient-free engine runs it on the native path with the rest of the likelihood on the backend:
+
+.. code-block:: python
+
+    from ampere.backends.jax import ForeignModel, configure_x64
+    from ampere.core import ForeignOutput, Parameter
+
+    configure_x64()
+
+    def my_flux(wavelength, temperature, scale):   # micron in, Jy out, numpy throughout
+        return my_library.sed(wavelength, temperature, scale)
+
+    model = ForeignModel(
+        my_flux,
+        output=ForeignOutput(wavelength_grid, channels="sed"),
+        parameters=[Parameter("temperature", st.uniform(20, 100)), Parameter("scale", st.uniform(0, 5))],
+        version="my_library 2.1",
+    )
+
+The routine is called as ``fn(grid, **values)``, with a float64 array and one Python float per scalar parameter, and must return a float64 array of the grid's shape.
+Anything else is refused by name. Set ``fixed_grid=True`` on the output if it only answers on its own grid; otherwise it is called on whatever grid your instruments ask for.
+:class:`ampere.backends.torch.ForeignModel` and, for the reference backend, :class:`ampere.core.ForeignModel` take the same arguments.
+
+**Gradients.** A host routine has none, so ``DIFFERENTIABLE`` is ``False`` and NUTS and VI refuse the problem, naming the model.
+You can declare one.
+``jacobian="finite-difference"`` needs an explicit ``step=``, in each parameter's own unit (``{"temperature": 1e-3, "scale": 1e-5}``), and costs **one extra call per parameter per gradient**: a good trade for a millisecond routine with five parameters, and a bad one for a radiative-transfer code.
+If you have the derivatives, pass a function returning them by parameter name instead.
+A step that is too large biases the gradient and one that is too small drowns it in rounding, or in the routine's own convergence noise, so check it against a second step before trusting a NUTS run.
+
+**One foreign piece in a native model** is usually the better shape, because the native part then keeps its own exact gradient and only the routine's own arguments need a declared one.
+Inside a :class:`~ampere.core.PortableModel`, ``self.FOREIGN`` is the wrapper for whichever backend the model runs on:
+
+.. code-block:: python
+
+    class OpacityDust(PortableModel):
+        def __init__(self, wavelength, **kwargs):
+            super().__init__(wavelength, **kwargs)
+            ...                                    # temperature, log_mass, log_size
+            self.opacity = self.FOREIGN(
+                grain_opacity, ["log_size"], jacobian="finite-difference", step=1e-4,
+                version="kappa-1.0",
+            )
+            self.DIFFERENTIABLE = self.opacity.DIFFERENTIABLE
+
+        def _flux(self, grid, context):
+            return column(context) * self.opacity(grid, context) * planck(grid, context)
+
+``examples/foreign_opacity/`` is that model in full: a grain-size quadrature with a Fortran calling convention, its ``ctypes`` wrapper, one-line twins on both backends and a NUTS fit.
+
+**What it costs.** Every evaluation leaves the compiled computation.
+On a GPU the arguments are copied to the host, the device waits, and the result is copied back, so a foreign model is worth placing there (``device="cuda"``) only when something else in the likelihood, a large Gaussian process say, is what the GPU is for.
+On the CPU it is the routine's own running time that matters.
+A batched density hands the whole stack of parameter vectors over in one crossing and loops over your routine there; pass ``vectorised=True`` if the routine takes the stack itself, in which case every value arrives with a leading axis, of length one for a single evaluation, and the result must have one too.
+
+**When it fails.** List the exceptions that mean "this point cannot be computed" in ``failures=``: they score as ``-inf``. Any other exception stops the run, because it is probably a bug.
+
+**What the run records.** The routine's qualified name and a hash of its Python source, in ``ampere_foreign_callables``, and both enter the model hash a cached artefact is keyed on.
+A hash of a wrapper cannot see the compiled library behind it, so say which version it is with ``version=``.
+
+
 Very slow models
 ----------------
 
 AMPERE allows you to use a wide variety of models to interpret your data, which may include models which take a very long time to compute, or whose likelihood cannot be written down at all — a compiled radiative-transfer code behind a Python call, say.
-In such cases, simulation-based inference is the right tool: :class:`~ampere.inference.SBIEngine` trains a neural network on simulated ``(theta, x)`` pairs, drawn through :meth:`~ampere.core.dataset.FittingProblem.simulate_many`, instead of consuming ``log_prob``.
+If the routine is slow but its likelihood is an ordinary one, "Your own routine in a native problem" above is the shorter road.
+Otherwise simulation-based inference is the right tool: :class:`~ampere.inference.SBIEngine` trains a neural network on simulated ``(theta, x)`` pairs, drawn through :meth:`~ampere.core.dataset.FittingProblem.simulate_many`, instead of consuming ``log_prob``.
 It runs under a process pool with per-simulation timeouts and crash capture, so a slow or occasionally-crashing external simulator is the case it is built for rather than an edge case it tolerates.
 :doc:`sbi` is the full tutorial — a black-box simulator fitted end to end, caching the trained posterior, truncated marginal ratio estimation for a tighter fit, and checking the result is calibrated; the runnable scripts are ``examples/sbi/``.
 
