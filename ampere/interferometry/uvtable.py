@@ -15,7 +15,8 @@ line of CASA, which writes a UVFITS this reader takes::
 
 The conventions are those of the container (``ampere/core/results_schema.py``)
 and of the reference ``FourierSample``: ``u`` and ``v`` in wavelengths, the
-``exp(-2 pi i (u x + v y))`` sign, and one real uncertainty per complex sample,
+``exp(-2 pi i (u x + v y))`` sign (``frank`` and ``galario`` use the opposite
+one; see *conjugate*), and one real uncertainty per complex sample,
 applying to the real and imaginary parts independently.
 """
 
@@ -170,6 +171,13 @@ def read_uvtable(
     (jansky), and ``weights`` (or ``weight``, ``w``). Other keys are not loaded
     and nothing is unpickled: ``frank``'s ``units`` dict is therefore not read, and
     its archives need *uv_unit*.
+
+    **Before trusting a new file**, check the units of ``u`` and ``v``, the sign,
+    the weights against the scatter of the data (CASA's are inverse variances
+    only up to a constant factor unless ``statwt`` or an equivalent was run) and
+    the counts of masked samples in ``meta``. Frequencies are taken as written,
+    with no correction of the velocity frame, and the whole file is read into
+    memory as float64 (about nine times the size of a UVFITS).
 
     **Weights to uncertainties.** A weight is the inverse variance of *each* of
     the real and imaginary parts, so ``uncertainty = 1 / sqrt(weight)``, the
