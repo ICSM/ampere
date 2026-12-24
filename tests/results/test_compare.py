@@ -11,9 +11,12 @@ import math
 from typing import Any
 
 import astropy.units as u
+import matplotlib
 import numpy as np
 import pytest
 import scipy.stats as st
+
+matplotlib.use("Agg")
 
 from ampere.core import Dataset, FittingProblem, Model, Parameter, Spectrum
 from ampere.core.exceptions import ResultsError
@@ -22,11 +25,16 @@ from ampere.results import (
     PLANNED_EVIDENCE_METHODS,
     Evidence,
     ResultsWarning,
+    add_posterior_predictive,
+    add_predictions,
     attach_evidence,
+    average_predictives,
     bridge_evidence,
     emit,
     evidence_table,
     from_netcdf,
+    harmonic_evidence,
+    plot_posterior_predictive,
     savage_dickey,
     to_netcdf,
 )
@@ -280,6 +288,10 @@ class TestTheBridge:
         assert result.n_posterior == 2000
         assert result.n_effective < 400
 
+    def test_the_harmonic_slot_points_here(self, wide: Any) -> None:
+        with pytest.raises(ResultsError, match=r"'compare' extra.*bridge_evidence"):
+            harmonic_evidence(wide[1], wide[0])
+
     def test_it_enters_the_table(self, wide: Any, narrow: Any) -> None:
         table = evidence_table(
             {
@@ -431,3 +443,74 @@ def nested_log_likelihood(target: FittingProblem) -> float:
     c = {p.name: p.value for p in target.parameters}
     predicted = c["model.slope"] * GRID + c["model.offset"]
     return float(st.norm(predicted, SIGMA).logpdf(DATA).sum())
+
+
+class TestModelAveraging:
+    @pytest.fixture(scope="class")
+    def predicted(self) -> dict[str, Any]:
+        """Two models with their predictions, and exact evidences."""
+        runs = {}
+        for name, fixed in (("wide", {}), ("narrow", {"offset": 0.0})):
+            target = problem(**fixed)
+            run = exact_run(target, draws=800, **fixed)
+            add_predictions(run, target, thin=1, channels=True)
+            add_posterior_predictive(run, target, thin=1)
+            runs[name] = with_evidence(run, conjugate(**fixed)[0], 0.01)
+        return runs
+
+    def test_the_mixture_matches_the_closed_form(self, predicted: Any) -> None:
+        table = evidence_table(predicted)
+        average = average_predictives(table, predicted, group="predictions")
+        total = sum(average.counts.values())
+        for name, p in table.probabilities.items():
+            assert abs(average.counts[name] - total * p) <= 1.0
+        design = np.stack([GRID, np.ones_like(GRID)], axis=1)
+        _, m1, c1 = conjugate()
+        _, m0, c0 = conjugate(offset=0.0)
+        p1, p0 = table.probabilities["wide"], table.probabilities["narrow"]
+        mean1, mean0 = design @ m1, GRID * m0[0]
+        mean = p1 * mean1 + p0 * mean0
+        within = p1 * np.einsum("ij,jk,ik->i", design, c1, design) + p0 * GRID**2 * c0[0, 0]
+        variance = within + p1 * (mean1 - mean) ** 2 + p0 * (mean0 - mean) ** 2
+        values = average.tree["predictions"]["spec"].values[0]
+        assert np.all(np.abs(values.mean(axis=0) - mean) < 4.0 * np.sqrt(variance / total))
+        assert np.allclose(values.var(axis=0) / variance, 1.0, atol=5.0 * math.sqrt(2.0 / total))
+
+    def test_each_draw_names_its_model_and_comes_from_it(self, predicted: Any) -> None:
+        average = average_predictives(evidence_table(predicted), predicted, group="predictions")
+        group = average.tree["predictions"]
+        for name in ("wide", "narrow"):
+            stored = predicted[name]["predictions"]["spec"].values.reshape(-1, GRID.size)
+            rows = group["spec"].values[0][group["model"].values == name]
+            assert len(rows) == average.counts[name] > 0
+            assert {row.tobytes() for row in rows} <= {row.tobytes() for row in stored}
+        # The channel, on the model's own grid, is not averaged.
+        assert set(group.data_vars) == {"spec"}
+
+    def test_the_result_is_stored_and_plotted_as_a_run_is(
+        self, predicted: Any, tmp_path: Any
+    ) -> None:
+        average = average_predictives(evidence_table(predicted), predicted, draws=2000)
+        assert average.tree["posterior_predictive"].sizes["draw"] == 2000
+        to_netcdf(average.tree, tmp_path / "average.nc")
+        assert plot_posterior_predictive(from_netcdf(tmp_path / "average.nc")).axes
+
+    def test_it_is_reproducible(self, predicted: Any) -> None:
+        table = evidence_table(predicted)
+        first, second = (average_predictives(table, predicted).tree for _ in range(2))
+        assert first["posterior_predictive"].identical(second["posterior_predictive"])
+
+    def test_refusals(self, predicted: Any, wide: Any) -> None:
+        table = evidence_table(predicted)
+        with pytest.raises(ResultsError, match="the table's models"):
+            average_predictives(table, {"wide": predicted["wide"]})
+        with pytest.raises(ResultsError, match="not over the problem"):
+            average_predictives(table, {"wide": predicted["narrow"], "narrow": predicted["wide"]})
+        with pytest.raises(ResultsError, match=r"add_posterior_predictive.*'wide'"):
+            average_predictives(table, {**predicted, "wide": wide[1]})
+        with pytest.warns(ResultsWarning, match="same problem"):
+            twice = evidence_table({"a": predicted["wide"], "b": predicted["wide"]})
+        with pytest.raises(ResultsError, match="count that model twice"):
+            average_predictives(twice, {"a": predicted["wide"], "b": predicted["wide"]})
+        with pytest.raises(ResultsError, match="group must be"):
+            average_predictives(table, predicted, group="residuals")

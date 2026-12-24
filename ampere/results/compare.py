@@ -36,13 +36,34 @@ import numpy as np
 
 from ampere.core.dataset import FittingProblem
 from ampere.core.exceptions import ResultsError
+from ampere.core.rng import generator
 from ampere.core.simulate import Executor
 
-from .derived import _require_same_problem, _stored_thetas
-from .diagnostics import require_scored
-from .emission import SAMPLE_STATS_GROUP
+from ._plotting import require_group
+from .derived import (
+    COMPONENTS,
+    POSTERIOR_PREDICTIVE_GROUP,
+    PREDICTIONS_GROUP,
+    _require_same_problem,
+    _stored_thetas,
+    component_variable,
+)
+from .diagnostics import _resolve_seed, require_scored
+from .emission import (
+    CHAIN_DIM,
+    CONSTANT_DATA_GROUP,
+    DRAW_DIM,
+    OBSERVED_DATA_GROUP,
+    SAMPLE_STATS_GROUP,
+)
 from .plots import ResultsWarning
-from .provenance import ATTR_PREFIX, hash_container, hash_of, problem_fingerprint
+from .provenance import (
+    ATTR_PREFIX,
+    canonical_json,
+    hash_container,
+    hash_of,
+    problem_fingerprint,
+)
 
 __all__ = [
     "EVIDENCE_METHODS",
@@ -51,15 +72,21 @@ __all__ = [
     "BridgeEvidence",
     "Evidence",
     "EvidenceTable",
+    "ModelAverage",
     "SavageDickey",
     "attach_evidence",
+    "average_predictives",
     "bridge_evidence",
     "evidence_table",
+    "harmonic_evidence",
     "savage_dickey",
 ]
 
 #: The named random sub-stream (``lowering.md`` §9.2) of the bridge's proposal.
 BRIDGE_STREAM = "bridge_evidence"
+
+#: The named random sub-stream of ``average_predictives``' choice of draws.
+AVERAGE_STREAM = "average_predictives"
 
 #: Proposal draws ``bridge_evidence`` makes at most, unless told how many: each
 #: costs one evaluation of the model.
@@ -522,8 +549,8 @@ def bridge_evidence(
     n2 = min(n1, MAX_PROPOSAL_DRAWS) if proposal_draws is None else int(proposal_draws)
     if n2 < 2:
         raise ResultsError(f"bridge sampling needs at least two proposal draws, got {n2}.")
-    generator = problem.rng(BRIDGE_STREAM) if rng is None else rng
-    y2 = mean + generator.standard_normal((n2, size)) @ root.T
+    stream = problem.rng(BRIDGE_STREAM) if rng is None else rng
+    y2 = mean + stream.standard_normal((n2, size)) @ root.T
     log_q2 = _log_density_at(problem, y2, executor, chunk_size)
     if not np.any(np.isfinite(log_q2)):
         raise ResultsError(
@@ -579,6 +606,20 @@ def bridge_evidence(
         n_proposal=n2,
         n_outside=int(np.sum(~np.isfinite(log_q2))),
         iterations=iteration,
+    )
+
+
+def harmonic_evidence(run: Any, problem: FittingProblem) -> Evidence:
+    """The learnt harmonic-mean estimator: named here, and not implemented.
+
+    It is planned behind a ``compare`` extra wrapping the ``harmonic`` package,
+    which this version does not provide. Always raises
+    :class:`~ampere.core.exceptions.ResultsError`; use :func:`bridge_evidence`.
+    """
+    raise ResultsError(
+        "the learnt harmonic mean is planned behind a 'compare' extra that this version of "
+        "ampere does not provide. ampere.results.bridge_evidence(run, problem) estimates the "
+        "evidence from the same stored draws."
     )
 
 
@@ -1008,3 +1049,197 @@ def _require_nested(
             "neither the wider nor the narrower problem could be evaluated at the fixed values "
             "and any of eight stored draws, so their nesting cannot be checked."
         )
+
+
+# ---------------------------------------------------------------------------
+# Model averaging
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class ModelAverage:
+    """The result of :func:`average_predictives`.
+
+    Attributes
+    ----------
+    tree
+        A ``DataTree`` holding the averaged group, with one chain, beside the
+        runs' shared ``observed_data`` and ``constant_data``. It is laid out as a
+        run's own group is, so the predictive plot reads it, and the ``model``
+        coordinate along ``draw`` names the model each draw came from. It has no
+        ``posterior``: the models do not share one.
+    group
+        ``"posterior_predictive"`` or ``"predictions"``.
+    probabilities
+        The model probabilities used, from the table.
+    counts
+        How many draws each model contributed.
+    """
+
+    tree: Any
+    group: str
+    probabilities: Mapping[str, float]
+    counts: Mapping[str, int]
+
+
+def average_predictives(
+    table: EvidenceTable,
+    runs: Mapping[str, Any],
+    *,
+    group: str = POSTERIOR_PREDICTIVE_GROUP,
+    draws: int | None = None,
+    rng: np.random.Generator | None = None,
+) -> ModelAverage:
+    """Average the models' predictions of the data, weighted by the table.
+
+    The model-averaged predictive distribution is the mixture
+    ``sum_m P(M_m | y) p(y_rep | y, M_m)``, and this returns draws from it: each
+    model gives a share of the draws equal to its probability (to within one
+    draw), taken at random from those its run stored.
+
+    The uncertainty of the probabilities themselves is not in the result;
+    :attr:`EvidenceTable.probability_errors` says how large it is.
+
+    Parameters
+    ----------
+    table
+        The models' probabilities.
+    runs
+        The run of every model in the table, by the same names. Each must
+        already hold the group, and be over the problem its evidence is for.
+    group
+        ``"posterior_predictive"`` (replicated data, noise included) or
+        ``"predictions"`` (the noise-free model at the observed coordinates).
+        Model channels stored by ``add_predictions(channels=True)`` are left out:
+        they are on each model's own grid.
+    draws
+        How many draws to return. The default is the most that needs no stored
+        draw twice; above that, a model's draws are reused.
+    rng
+        Generator for the choice of draws; by default a named sub-stream of the
+        first run's seed.
+
+    Raises
+    ------
+    ampere.core.exceptions.ResultsError
+        If the runs are not the table's models, two entries are the same
+        problem, a run lacks the group, or the runs' groups hold different
+        variables.
+    """
+    import xarray
+
+    if group not in (POSTERIOR_PREDICTIVE_GROUP, PREDICTIONS_GROUP):
+        raise ResultsError(
+            f"group must be {POSTERIOR_PREDICTIVE_GROUP!r} or {PREDICTIONS_GROUP!r}, got {group!r}."
+        )
+    names = list(table.evidences)
+    if set(runs) != set(names):
+        raise ResultsError(f"the runs are {sorted(runs)} and the table's models {sorted(names)}.")
+    problems = [table.evidences[name].problem_hash for name in names]
+    if len(set(problems)) != len(problems):
+        raise ResultsError(
+            "two of the table's entries are the same problem, so averaging would count that model "
+            "twice. Build the table with one estimate per model."
+        )
+    pools: dict[str, tuple[Any, np.ndarray]] = {}
+    variables: list[str] | None = None
+    for name in names:
+        run = runs[name]
+        if _identity(run, f"run {name!r}")["problem_hash"] != table.evidences[name].problem_hash:
+            raise ResultsError(f"run {name!r} is not over the problem its evidence is for.")
+        stored = require_group(
+            run,
+            group,
+            remedy=f"call ampere.results.add_{group}(run, problem) on run {name!r} first.",
+        )
+        labels = json.loads(run.attrs[f"{ATTR_PREFIX}dataset_labels"])
+        wanted = {component_variable(label, c) for label in labels for c in (None, *COMPONENTS)}
+        held = sorted(str(v) for v in stored.data_vars if v in wanted)
+        if variables is None:
+            variables = held
+        if held != variables or not held:
+            raise ResultsError(
+                f"the runs' {group!r} groups hold different variables ({variables} in run "
+                f"{names[0]!r}, {held} in run {name!r}). Compute each with the same datasets= "
+                f"and component=."
+            )
+        flat = stored.stack(_pool=(CHAIN_DIM, DRAW_DIM)).transpose("_pool", ...)
+        usable = np.zeros(flat.sizes["_pool"], dtype=bool)
+        for variable in held:
+            values = np.asarray(flat[variable].values)
+            usable |= np.isfinite(values.reshape(len(values), -1)).any(axis=1)
+        if not usable.any():
+            raise ResultsError(f"no draw of run {name!r}'s {group!r} group could be evaluated.")
+        pools[name] = (stored, np.flatnonzero(usable))
+    assert variables is not None
+
+    weights = np.array([table.probabilities[name] for name in names])
+    if draws is None:
+        # The table's probabilities sum to one, so at least one is positive.
+        limits = [len(pools[n][1]) / w for n, w in zip(names, weights, strict=True) if w > 0.0]
+        total = max(1, int(min(limits)))
+    else:
+        total = int(draws)
+        if total < 1:
+            raise ResultsError(f"an average needs at least one draw, got {draws}.")
+    if rng is None:
+        rng = generator(_resolve_seed(runs[names[0]], None), AVERAGE_STREAM)
+    # Systematic sampling: each count is within one draw of total * weight.
+    edges = np.cumsum(weights) / np.sum(weights)
+    which = np.searchsorted(edges, (rng.uniform() + np.arange(total)) / total, side="right")
+    counts = np.bincount(np.minimum(which, len(names) - 1), minlength=len(names))
+
+    picked: dict[str, list[np.ndarray]] = {variable: [] for variable in variables}
+    for name, count in zip(names, counts, strict=True):
+        stored, pool = pools[name]
+        rows = rng.choice(pool, size=count, replace=bool(count > len(pool)))
+        for variable in variables:
+            values = stored[variable].transpose(CHAIN_DIM, DRAW_DIM, ...).values
+            picked[variable].append(values.reshape(-1, *values.shape[2:])[rows])
+
+    # Everything that is not a draw (coordinates, a multi-axis kind's axes) is the
+    # observation's, and the runs share it.
+    template = pools[names[0]][0]
+    dropped = [v for v in template.data_vars if DRAW_DIM in template[v].dims]
+    averaged = template.drop_vars(dropped).drop_dims([CHAIN_DIM, DRAW_DIM], errors="ignore")
+    keep = {dim for v in variables for dim in template[v].dims}
+    averaged = averaged.drop_dims([dim for dim in averaged.dims if dim not in keep])
+    for variable in variables:
+        dims = (
+            CHAIN_DIM,
+            DRAW_DIM,
+            *template[variable].transpose(CHAIN_DIM, DRAW_DIM, ...).dims[2:],
+        )
+        averaged[variable] = (
+            dims,
+            np.concatenate(picked[variable])[np.newaxis],
+            dict(template[variable].attrs),
+        )
+    averaged = averaged.assign_coords(
+        {
+            CHAIN_DIM: np.arange(1),
+            DRAW_DIM: np.arange(total),
+            "model": (DRAW_DIM, np.repeat(np.asarray(names), counts)),
+        }
+    )
+    averaged.attrs = {}
+
+    source = runs[names[0]]
+    groups = {group: averaged}
+    for shared in (OBSERVED_DATA_GROUP, CONSTANT_DATA_GROUP):
+        if shared in source.children:
+            groups[shared] = source[shared].to_dataset()
+    tree = xarray.DataTree.from_dict(groups)
+    tree.attrs = {
+        f"{ATTR_PREFIX}data_hash": table.data_hash,
+        f"{ATTR_PREFIX}dataset_labels": source.attrs[f"{ATTR_PREFIX}dataset_labels"],
+        f"{ATTR_PREFIX}model_average": canonical_json(dict(table.probabilities)),
+    }
+    return ModelAverage(
+        tree=tree,
+        group=group,
+        probabilities=table.probabilities,
+        counts=types.MappingProxyType(
+            {name: int(count) for name, count in zip(names, counts, strict=True)}
+        ),
+    )
