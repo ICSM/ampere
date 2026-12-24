@@ -1,0 +1,302 @@
+"""The Spitzer IRS reader: one CASSIS low-resolution spectrum into a ``Spectrum`` (W8.10).
+
+CASSIS, the Cornell Atlas of *Spitzer*/IRS Sources, serves each low-resolution
+observation as one FITS file, ``cassis_yaaar_spcfw_<aorkey><t|b>.fits``. The
+file has a single HDU, the primary one, holding a two-dimensional array with
+one row per sample and one column per quantity; the header's ``COLnnDEF`` cards
+name the columns, ``BUNIT`` gives the unit of the fluxes and the wavelength is in
+micron (no card says so). The columns read are ``wavelength``, ``flux``,
+``error (RMS+SYS)``, ``module``, ``order``, ``status``, ``flag1``, ``flag2`` and
+``flag3``, found by name and never by position.
+
+The reader is :func:`read_cassis`; it uses :mod:`astropy.io.fits` and no other
+dependency. Its docstring states which module and order is which, how the
+orders are stitched and what is masked.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import astropy.units as u
+import numpy as np
+from astropy.io import fits
+
+from ampere.core import Spectrum
+
+__all__ = ["FLAG_COLUMNS", "MODULES", "CASSISError", "read_cassis"]
+
+#: The quality columns a low-resolution CASSIS file carries; a sample with a
+#: non-zero value in any of those named by ``mask_flags`` is masked.
+FLAG_COLUMNS = ("status", "flag1", "flag2", "flag3")
+
+#: The selectable names, each as the ``(module numbers, order)`` it stands for;
+#: ``order=None`` takes every order. The file numbers the modules 0 and 1 for
+#: Short-Low and 2 and 3 for Long-Low (the split legacy ampere made), and the
+#: orders 1 and 2 within a module pair are the two nominal ones, with 3 the
+#: short "bonus" order that overlaps order 1.
+MODULES: dict[str, tuple[tuple[int, ...], int | None]] = {
+    "SL": ((0, 1), None),
+    "SL1": ((0, 1), 1),
+    "SL2": ((0, 1), 2),
+    "SL3": ((0, 1), 3),
+    "LL": ((2, 3), None),
+    "LL1": ((2, 3), 1),
+    "LL2": ((2, 3), 2),
+    "LL3": ((2, 3), 3),
+}
+
+#: The bonus order, which gives way to a nominal order at a shared wavelength.
+_BONUS_ORDER = 3
+
+_VALUE_COLUMN = "flux"
+_ERROR_COLUMN = "error (RMS+SYS)"
+_REQUIRED_COLUMNS = ("wavelength", _VALUE_COLUMN, _ERROR_COLUMN, "module", "order", *FLAG_COLUMNS)
+
+#: The unit of the spectral axis, which the file states nowhere (CASSIS's
+#: documented convention, and the one legacy ampere applied).
+_SPECTRAL_UNIT = u.micron
+
+#: Header cards copied into ``meta``, under the names given.
+_HEADER_META = (
+    ("telescope", "TELESCOP"),
+    ("instrument", "INSTRUME"),
+    ("target", "OBJECT"),
+    ("aorkey", "AORKEY"),
+    ("aor_label", "AORLABEL"),
+    ("program", "PROGID"),
+    ("aot", "AOT_TYPE"),
+    ("mjd_obs", "MJD_OBS"),
+    ("pipeline_version", "CREATOR"),
+    ("calibration_set", "CAL_SET"),
+    ("cassis_version", "CASVE"),
+    ("cassis_combination", "CASCI1"),
+    ("ra_deg", "RA_AVG"),
+    ("dec_deg", "DEC_AVG"),
+    ("detection_level", "DETLVL"),
+    ("extent_arcsec", "EXTENT"),
+)
+
+
+class CASSISError(ValueError):
+    """A file this reader cannot turn into a ``Spectrum``, named with the reason."""
+
+
+def read_cassis(
+    path: str | os.PathLike[str],
+    *,
+    module: str | None = None,
+    mask_flags: Sequence[str] = FLAG_COLUMNS,
+) -> Spectrum:
+    """Read a CASSIS low-resolution IRS file into a :class:`~ampere.core.Spectrum`.
+
+    **Selection and stitching.** By default every order of the file is stitched
+    into one spectrum in order of wavelength. ``module=`` reads part of it:
+    ``"SL"`` or ``"LL"`` (the Short-Low or Long-Low orders together), or one
+    order, ``"SL1"``, ``"SL2"``, ``"SL3"``, ``"LL1"``, ``"LL2"`` or ``"LL3"``
+    (``3`` is the short bonus order; see :data:`MODULES`). The name is not
+    case-sensitive.
+
+    The bonus orders repeat wavelengths of the nominal ones, sample for sample,
+    and a ``Spectrum``'s axis is strictly increasing, so one sample is kept at
+    each wavelength: an unmasked one before a masked one, then a nominal order
+    before the bonus order, then the file's order. The samples dropped are
+    counted in ``meta["n_duplicate"]``. No averaging is done; read the orders
+    one at a time to keep both.
+
+    **Columns and units.** The values are ``flux`` in the unit of ``BUNIT``
+    (refused when absent or unparseable), the uncertainties ``error (RMS+SYS)``,
+    the statistical and systematic terms CASSIS has combined, and the spectral
+    axis ``wavelength`` in micron. The flux offset uncertainty of the
+    calibration (``offset uncertainty (CAL)``) and the sky columns are not
+    read: a calibration error is common to a whole module, which a
+    :class:`~ampere.backends.reference.CalibrationScale` describes and a
+    per-sample error bar does not.
+
+    **Masks.** ``True`` excludes a sample. A sample is masked when any of the
+    columns named in ``mask_flags`` is non-zero (by default all of ``status``,
+    ``flag1``, ``flag2`` and ``flag3``), or its value or uncertainty is not
+    finite, or its uncertainty is not positive. A masked sample's value and
+    uncertainty are replaced by the placeholders ``0`` and ``1``. **The default
+    is strict and can remove much of a spectrum**: in the file ampere tests with,
+    ``flag1`` is 1 or 2 on a third of the samples, which otherwise look as good
+    as their neighbours (their uncertainties are simply larger). The file says
+    nothing about what each value means; ``mask_flags=("status", "flag2",
+    "flag3")`` keeps those samples. ``mask_flags=()`` masks on no flag. The raw
+    flags are kept per sample in ``extra_coords`` whatever is masked.
+
+    **What is kept.** ``extra_coords`` carry ``module``, ``order``, ``status``,
+    ``flag1``, ``flag2`` and ``flag3``. ``meta`` carries ``aorkey`` (the AOR key,
+    as text), ``aor_label``, ``target``, ``telescope``, ``instrument``, ``program``,
+    ``aot``, ``mjd_obs``, ``pipeline_version``, ``calibration_set``,
+    ``cassis_version``, ``cassis_combination``, ``ra_deg``, ``dec_deg``,
+    ``detection_level``, ``extent_arcsec`` (``None`` where the card is absent),
+    ``file``, ``module`` (the selection, or ``"all"``), ``mask_flags``, and the
+    counts ``n_rows`` (in the file), ``n_selected``, ``n_nonfinite_wavelength``
+    (rows dropped), ``n_duplicate`` and, over the samples returned,
+    ``n_flagged``, ``n_nonfinite``, ``n_nonpositive_error`` and ``n_masked``.
+
+    Parameters
+    ----------
+    path
+        The ``cassis_yaaar_*.fits`` file.
+    module
+        The module or order to read; ``None`` stitches all of them.
+    mask_flags
+        The quality columns whose non-zero values mask a sample, from
+        :data:`FLAG_COLUMNS`.
+
+    Returns
+    -------
+    Spectrum
+
+    Raises
+    ------
+    FileNotFoundError
+        When *path* does not exist.
+    CASSISError
+        When the file is not a low-resolution CASSIS product (no named columns,
+        a column missing, an unknown module number, such as in a high-resolution
+        product), has no usable flux unit, holds no sample of the module asked
+        for, or *module* or *mask_flags* names something unknown.
+    """
+    wanted = None if module is None else module.strip().upper()
+    if wanted is not None and wanted not in MODULES:
+        raise CASSISError(
+            f"read_cassis: module={module!r} is not one of {list(MODULES)} (or None for all "
+            f"orders stitched)."
+        )
+    flags = (mask_flags,) if isinstance(mask_flags, str) else tuple(mask_flags)
+    unknown = [name for name in flags if name not in FLAG_COLUMNS]
+    if unknown:
+        raise CASSISError(
+            f"read_cassis: mask_flags names {unknown}, which are not flag columns; choose from "
+            f"{list(FLAG_COLUMNS)}."
+        )
+    file = Path(os.fspath(path))
+    if not file.is_file():
+        raise FileNotFoundError(
+            f"read_cassis: no CASSIS file at {str(file)!r} (resolved to {str(file.resolve())!r})."
+        )
+    with fits.open(file, memmap=False) as hdus:
+        header = hdus[0].header
+        data = hdus[0].data
+        columns = _columns(file, header, data)
+    unit = _flux_unit(file, header)
+
+    finite = np.isfinite(columns["wavelength"])
+    selected = finite & _selection(file, columns, wanted)
+    rows = np.flatnonzero(selected)
+    if rows.size == 0:
+        raise CASSISError(
+            f"read_cassis: {file.name} holds no sample of module={module!r}."
+            if wanted is not None
+            else f"read_cassis: {file.name} holds no sample with a finite wavelength."
+        )
+    values = columns[_VALUE_COLUMN]
+    errors = columns[_ERROR_COLUMN]
+    flagged = np.zeros(values.size, dtype=bool)
+    for name in flags:
+        flagged |= columns[name] != 0
+    nonfinite = ~(np.isfinite(values) & np.isfinite(errors))
+    nonpositive = np.isfinite(errors) & (errors <= 0.0)
+    mask = flagged | nonfinite | nonpositive
+
+    # One sample per wavelength: unmasked before masked, nominal before bonus,
+    # then file order (lexsort's last key is the first to sort by).
+    wavelength = columns["wavelength"]
+    bonus = columns["order"] == _BONUS_ORDER
+    ranked = rows[np.lexsort((rows, bonus[rows], mask[rows], wavelength[rows]))]
+    _, first = np.unique(wavelength[ranked], return_index=True)
+    kept = ranked[first]
+
+    mask = mask[kept]
+    meta: dict[str, Any] = {key: _card(header, card) for key, card in _HEADER_META}
+    meta.update(
+        file=file.name,
+        module=wanted or "all",
+        mask_flags=list(flags),
+        n_rows=int(values.size),
+        n_selected=int(rows.size),
+        n_nonfinite_wavelength=int((~finite).sum()),
+        n_duplicate=int(rows.size - kept.size),
+        n_flagged=int(flagged[kept].sum()),
+        n_nonfinite=int(nonfinite[kept].sum()),
+        n_nonpositive_error=int(nonpositive[kept].sum()),
+        n_masked=int(mask.sum()),
+    )
+    extra = {name: columns[name][kept].astype(np.int64) for name in ("module", "order")}
+    extra.update({name: columns[name][kept] for name in FLAG_COLUMNS})
+    return Spectrum(
+        wavelength[kept] * _SPECTRAL_UNIT,
+        np.where(mask, 0.0, values[kept]) * unit,
+        uncertainty=np.where(mask, 1.0, errors[kept]) * unit,
+        mask=mask,
+        extra_coords=extra,
+        meta=meta,
+    )
+
+
+def _card(header: fits.Header, card: str) -> Any:
+    """A header card's value, text stripped; ``None`` when absent or blank."""
+    value = header.get(card)
+    if isinstance(value, str):
+        value = value.strip() or None
+    return value
+
+
+def _columns(file: Path, header: fits.Header, data: Any) -> dict[str, np.ndarray]:
+    """The required columns, named by the ``COLnnDEF`` cards, as float64 vectors."""
+    names: list[str] = []
+    while (name := _card(header, f"COL{len(names) + 1:02d}DEF")) is not None:
+        names.append(str(name))
+    if not names or data is None or np.ndim(data) != 2 or np.shape(data)[1] < len(names):
+        raise CASSISError(
+            f"read_cassis: {file.name} is not a CASSIS spectrum table: its primary HDU wants a "
+            f"two-dimensional array with a COLnnDEF card naming each column."
+        )
+    missing = [name for name in _REQUIRED_COLUMNS if name not in names]
+    if missing:
+        raise CASSISError(
+            f"read_cassis: {file.name} lacks the column(s) {missing}; it has {names}. Only the "
+            f"low-resolution (yaaar) products are read, not the high-resolution ones."
+        )
+    array = np.asarray(data, dtype=np.float64)
+    return {name: array[:, names.index(name)] for name in _REQUIRED_COLUMNS}
+
+
+def _flux_unit(file: Path, header: fits.Header) -> u.UnitBase:
+    """``BUNIT`` as an astropy unit, refused by name when absent or unparseable."""
+    text = _card(header, "BUNIT")
+    if text is None:
+        raise CASSISError(
+            f"read_cassis: {file.name} declares no flux unit (BUNIT); the reader reads it from "
+            f"the file and does not assume one."
+        )
+    try:
+        return u.Unit(str(text))
+    except ValueError as exc:
+        raise CASSISError(
+            f"read_cassis: {file.name} declares the unit {text!r} (BUNIT), which astropy cannot "
+            f"parse. ({exc})"
+        ) from exc
+
+
+def _selection(file: Path, columns: dict[str, np.ndarray], wanted: str | None) -> np.ndarray:
+    """The rows of the module or order *wanted*; refuses module numbers it does not know."""
+    number = columns["module"]
+    known = np.isin(number, (0, 1, 2, 3))
+    if not known.all():
+        raise CASSISError(
+            f"read_cassis: {file.name} holds module number(s) "
+            f"{sorted({float(x) for x in number[~known]})}; a low-resolution product numbers its "
+            f"modules 0 to 3 (0 and 1 Short-Low, 2 and 3 Long-Low)."
+        )
+    if wanted is None:
+        return np.ones(number.size, dtype=bool)
+    modules, order = MODULES[wanted]
+    chosen = np.isin(number, modules)
+    return chosen if order is None else chosen & (columns["order"] == order)

@@ -54,6 +54,27 @@ Scicluna at the W7.3 dispatch (2026-10-09).
 must print the checksum above; the test checks it too, on the vendored copy and
 on a downloaded one.
 
+## `cassis_yaaar_spcfw_5295616t.fits`
+
+| | |
+|---|---|
+| What | The Spitzer IRS low-resolution spectrum of HD 105 (AOR key 5295616, programme 148, `IrsStare`, observed MJD 52987.848) as served by CASSIS, the Cornell Atlas of Spitzer/IRS Sources (IRSA): a `SPITZER-YAAAR` product with one primary HDU of 387 rows and 16 columns named by `COLnnDEF` cards (wavelength, flux, three errors, calibration offset uncertainty, sky and its error, module, order, nod, status, three flags and an unnamed column of zeros), fluxes in Jy (`BUNIT`), wavelengths in micron. The file the legacy `examples/star_disc.py` reads. |
+| Size | 34 560 bytes |
+| SHA-256 | `205f6cbe95d76088438f97dc028d8bcc5b78b75b06cdebd57fcdfa0c5afd7340` |
+| Pinned URL | <https://raw.githubusercontent.com/ICSM/ampere/a56ededfcf8b9124cfd794278c67ac688da3b45b/examples/star_disc/cassis_yaaar_spcfw_5295616t.fits> (the copy pull request #82 supplied; the CASSIS download it came from was not recorded) |
+| Known truth | The file's own structure: modules 0 to 3, orders 1 to 3, 27 wavelengths shared by a nominal and a bonus order, `status`, `flag2` and `flag3` zero throughout and `flag1` 0, 1 or 2. |
+| Read by | `tests/spectroscopy/test_cassis.py` and `examples/star_disc` (which reads its own copy) (W8.10) |
+
+**Redistribution basis.** CASSIS's atlas is a public archive of
+*Spitzer*/IRS products (NASA/IPAC, IRSA), and the file is one such product.
+Vendoring it on that basis was ruled by Peter Scicluna as D10 on 2026-10-15.
+The file asks that CASSIS be cited (Lebouteiller et al. 2011, *ApJS* 196, 8;
+<https://cassis.sirtf.com/atlas/paper>).
+
+**Verifying.** `sha256sum tests/data/cassis_yaaar_spcfw_5295616t.fits` must
+print the checksum above; the test checks it too, on the vendored copy and on a
+downloaded one.
+
 ## `filters.csv`
 
 | | |
