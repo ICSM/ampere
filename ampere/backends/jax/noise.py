@@ -550,7 +550,7 @@ class FixedCovarianceNoise(_CoreFixedCovarianceNoise):
 
     Parameters
     ----------
-    matrix, family, n_realisations
+    matrix, family, n_realisations, order
         As :class:`ampere.core.FixedCovarianceNoise`.
     device
         As :class:`IndependentNoise`.
@@ -568,10 +568,11 @@ class FixedCovarianceNoise(_CoreFixedCovarianceNoise):
         *,
         family: str = "gaussian",
         n_realisations: int | None = None,
+        order: Any = None,
         device: Any = DEVICE,
     ) -> None:
         require_x64(f"a jax {type(self).__name__}")
-        super().__init__(matrix, family=family, n_realisations=n_realisations)
+        super().__init__(matrix, family=family, n_realisations=n_realisations, order=order)
         resolved = resolve_device(device, f"a jax {type(self).__name__}")
         object.__setattr__(self, "_device", resolved)
         object.__setattr__(self, "DEVICE", device_flag(device, resolved))

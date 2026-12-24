@@ -578,7 +578,7 @@ class FixedCovarianceNoise(_CoreFixedCovarianceNoise):
 
     Parameters
     ----------
-    matrix, family, n_realisations
+    matrix, family, n_realisations, order
         As :class:`ampere.core.FixedCovarianceNoise`.
     dtype, device
         As :class:`IndependentNoise`.
@@ -597,10 +597,11 @@ class FixedCovarianceNoise(_CoreFixedCovarianceNoise):
         *,
         family: str = "gaussian",
         n_realisations: int | None = None,
+        order: Any = None,
         dtype: torch.dtype = DEFAULT_DTYPE,
         device: torch.device = DEFAULT_DEVICE,
     ) -> None:
-        super().__init__(matrix, family=family, n_realisations=n_realisations)
+        super().__init__(matrix, family=family, n_realisations=n_realisations, order=order)
         place(self, dtype, device)
 
 

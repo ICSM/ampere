@@ -7,6 +7,7 @@ one implementation only.
 
 from __future__ import annotations
 
+import pickle
 import warnings
 
 import astropy.units as u
@@ -41,7 +42,7 @@ from ampere.core import (
 )
 from ampere.core.fixed_covariance import _log_gamma_ratio
 from ampere.inference import EngineError, warm_start_gp
-from ampere.results.provenance import describe_likelihood
+from ampere.results.provenance import describe_likelihood, hash_container
 
 COVARIANCE = np.array([[0.04, 0.03, 0.01], [0.03, 0.05, 0.02], [0.01, 0.02, 0.03]])
 RESIDUAL = np.array([0.1, -0.2, 0.15])
@@ -126,8 +127,9 @@ class TestRefusedCompositions:
         joint = JointGaussianProcessNoise(
             Matern32(1.0, 1.0), datasets=("a", "b"), coupling=RotationCoupling(0.3, 0.0, 0.1)
         )
-        with pytest.raises((LikelihoodError, TypeError)):
-            fixed + joint
+        for add in (lambda: fixed + joint, lambda: joint + fixed):
+            with pytest.raises(LikelihoodError, match="got JointGaussianProcessNoise"):
+                add()
         with pytest.raises(LikelihoodError, match="QuasisepGP cannot add a FixedCovarianceNoise"):
             fixed + GaussianProcessNoise(Matern32(0.1, 1.0), QuasisepGP())
         estimated = FixedCovarianceNoise(COVARIANCE, family="student_t", n_realisations=20)
@@ -197,6 +199,64 @@ class TestRefusedCompositions:
         with pytest.raises(LikelihoodError, match=r"more than samples \+ 4"):
             score(noise(7), sigma=0.1)
         assert np.isfinite(score(noise(8), sigma=0.1))
+
+
+class TestRowOrder:
+    """``from_unsorted`` moves the samples and cannot move the matrix."""
+
+    GRID = np.array([3.0, 1.0, 2.0])
+
+    def observed(self, **extra) -> Spectrum:
+        return Spectrum.from_unsorted(self.GRID * u.um, (1.0 + RESIDUAL) * u.Jy, **extra)
+
+    @staticmethod
+    def score(noise, observed) -> float:
+        predicted = observed.with_values(np.ones(3))
+        likelihood = Likelihood(GaussianFamily(), noise)
+        likelihood.check_alignment(predicted, observed)
+        return likelihood.log_prob(predicted, observed)
+
+    def test_a_sorted_container_is_refused(self) -> None:
+        observed = self.observed()
+        gp = GaussianProcessNoise(Matern32(0.1, 1.0))
+        for container in (
+            observed,
+            observed.with_values(observed.values, mask=[False] * 3),
+            observed.with_values(observed.values * 1e3).to_unit(u.mJy),
+            pickle.loads(pickle.dumps(observed)),
+        ):
+            for noise in (FixedCovarianceNoise(COVARIANCE), FixedCovarianceNoise(COVARIANCE) + gp):
+                with pytest.raises(LikelihoodError, match="sorted its samples when it was built"):
+                    self.score(noise, container)
+
+    def test_the_matrix_sorted_with_it_gives_the_right_density(self) -> None:
+        observed = self.observed()
+        order = observed.meta["sort_order"]
+        assert order == [1, 2, 0]
+        matrix = COVARIANCE[np.ix_(order, order)]
+        got = self.score(FixedCovarianceNoise(matrix, order=order), observed)
+        in_file_order = st.multivariate_normal(np.zeros(3), COVARIANCE).logpdf(RESIDUAL)
+        assert in_file_order == pytest.approx(-0.37038, abs=1e-5)
+        assert got == pytest.approx(in_file_order, abs=1e-12)
+        by_hand = Spectrum(self.GRID[order] * u.um, (1.0 + RESIDUAL)[order] * u.Jy)
+        assert got == self.score(FixedCovarianceNoise(matrix), by_hand)
+
+    def test_the_wrong_order_is_refused(self) -> None:
+        with pytest.raises(LikelihoodError, match="by a permutation that is not the order"):
+            self.score(FixedCovarianceNoise(COVARIANCE, order=[2, 0, 1]), self.observed())
+        with pytest.raises(LikelihoodError, match="records no reordering"):
+            score(FixedCovarianceNoise(COVARIANCE, order=[1, 2, 0]))
+        assert score(FixedCovarianceNoise(COVARIANCE, order=[0, 1, 2])) == score(
+            FixedCovarianceNoise(COVARIANCE)
+        )
+        for order in ([0, 1], [0, 0, 1], [1, 2, 3], [[0, 1, 2]]):
+            with pytest.raises(LikelihoodError, match="the integers 0 to 2, each once"):
+                FixedCovarianceNoise(COVARIANCE, order=order)
+
+    def test_the_record_moves_no_hash(self) -> None:
+        order = [1, 2, 0]
+        by_hand = Spectrum(self.GRID[order] * u.um, (1.0 + RESIDUAL)[order] * u.Jy)
+        assert hash_container(self.observed()) == hash_container(by_hand)
 
 
 class TestTheDoubleCount:

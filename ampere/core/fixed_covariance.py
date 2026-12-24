@@ -41,7 +41,7 @@ from .likelihood import (
     NoiseParams,
     _observed_sigma,
 )
-from .results_schema import FunctionSamples
+from .results_schema import SORT_ORDER, FunctionSamples
 
 __all__ = [
     "COVARIANCE_FAMILIES",
@@ -194,9 +194,19 @@ class FixedCovarianceSolver(GPSolver):
 
     which needs :math:`\nu > 4` and reduces to the exact form at
     :math:`G = 0`. Being an approximation it is good where the data are, not in
-    the tail: three samples and 24 realisations with comparable errors put it
-    within 0.03 of the exact log-density out to a Mahalanobis distance of 3,
-    and 0.9 above it at 6. Blocks are independent, so their log-densities add.
+    the tail: for three samples and 24 realisations with comparable errors it was
+    measured within about 0.06 of the exact log-density out to a Mahalanobis
+    distance of 3 in every direction (0.03 in most), and up to about 2 either
+    way at 6. With few degrees of freedom the level is worse than the shape.
+    Three samples and 8 realisations (:math:`\nu = 5`) can give a log-density of
+    0.017 where the exact sum's is 0.203, and errors of either sign up to about
+    0.35 were measured within a distance of 3, while the density's 68 and 95 per
+    cent regions still hold 0.66 to 0.69 and 0.95 to 0.96 of the exact sum's
+    draws for :math:`\nu` from 5 to 50. So it is safe for inferring parameters,
+    but at small :math:`\nu` do not use the level of this log-likelihood in an
+    evidence or a model comparison.
+
+    Blocks are independent, so their log-densities add.
 
     A draw is made from the error process itself — a Student-t for the matrix
     plus a Gaussian for the uncertainties — so with uncertainties present it
@@ -434,21 +444,53 @@ class FixedCovarianceNoise(NoiseModel):
     matrix
         An ``(n, n)`` covariance, or a sequence of square blocks (or an
         ``(channels, m, m)`` array) for a covariance that is block-diagonal, the
-        blocks following one another in sample order. Plain numbers are in the
-        observed values' unit squared; a ``Quantity`` is checked to be. For
+        blocks following one another in sample order. Best given as a
+        ``Quantity``, whose unit is checked; plain numbers are taken to be in
+        the observed values' unit squared (see "Units" below). For
         complex data it is the covariance of one component, shared by the real
         and imaginary parts, as the uncertainty of such data is.
     family
         ``"gaussian"`` for a known covariance. ``"student_t"`` for an unbiased
         sample covariance of *n_realisations* realisations, whose own sampling
         error widens the likelihood; see :class:`FixedCovarianceSolver` for the
-        density. Each block is then taken as estimated independently.
+        density. Each block is then an independent estimate with its own degrees
+        of freedom (see "Blocks" below).
     n_realisations
         How many realisations the matrix was estimated from. Required by, and
         only meaningful for, ``"student_t"``.
+    order
+        The permutation already applied to the matrix, for a container that
+        sorted its samples; see "Row order" below.
 
     Notes
     -----
+    **Units.** A matrix of plain numbers is in the square of the container's
+    unit *as the container stands when it is scored*, and nothing can check that.
+    Converting the container afterwards with
+    :meth:`~ampere.core.FunctionSamples.to_unit` leaves such a matrix wrong by
+    the conversion factor squared, silently: from Jy to mJy, by a million. A
+    ``Quantity`` is refused by name instead, so give the matrix as one.
+
+    **Row order.** A container built by ``from_unsorted`` sorted its samples, and
+    the matrix cannot have followed. Such a container keeps the permutation in
+    ``meta["sort_order"]`` and is refused until the matrix has been given the same
+    one and *order* says so::
+
+        order = observed.meta["sort_order"]
+        FixedCovarianceNoise(matrix[np.ix_(order, order)], order=order)
+
+    *order* is only compared with the container's; it never moves the matrix.
+    Samples sorted by hand before the container was built leave no record.
+
+    **Blocks.** For a Gaussian, one block-diagonal matrix and the list of its
+    blocks are the same likelihood. For ``"student_t"`` they are not: the one
+    matrix has ``n_realisations - n`` degrees of freedom over all ``n`` samples,
+    a block of ``m`` samples has ``n_realisations - m`` of its own. When the
+    samples of different blocks are truly uncorrelated, give the list, even if
+    the same realisations estimated every block: the diagonal blocks of a Wishart
+    matrix whose scale is block-diagonal are independent. One matrix says that the
+    correlations between blocks were estimated too, and came out zero.
+
     A masked sample must not appear in the matrix: a row that still describes
     an excluded sample is refused by name, and the message says how to strike it.
 
@@ -481,6 +523,7 @@ class FixedCovarianceNoise(NoiseModel):
         *,
         family: str = "gaussian",
         n_realisations: int | None = None,
+        order: Sequence[int] | np.ndarray | None = None,
     ) -> None:
         if family not in COVARIANCE_FAMILIES:
             raise LikelihoodError(
@@ -524,11 +567,21 @@ class FixedCovarianceNoise(NoiseModel):
         edges = np.cumsum([0, *(block.shape[0] for block in blocks)])
         self._slices = tuple(slice(int(a), int(b)) for a, b in itertools.pairwise(edges))
         self._size = int(edges[-1])
+        self._order = None if order is None else self._permutation(order)
         self._named = np.concatenate([np.any(block != 0.0, axis=1) for block in blocks])
         #: The last solver and dense matrix built, keyed by the mask and the
         #: uncertainties they were built for: a fit asks for the same ones each time.
         self._cached_solver: tuple[tuple[bytes, bytes], FixedCovarianceSolver] | None = None
         self._cached_matrix: tuple[bytes, np.ndarray] | None = None
+
+    def _permutation(self, order: Sequence[int] | np.ndarray) -> list[int]:
+        given = np.asarray(order)
+        if given.ndim != 1 or not np.array_equal(np.sort(given), np.arange(self._size)):
+            raise LikelihoodError(
+                f"FixedCovarianceNoise's order is the permutation its matrix has been given: the "
+                f"integers 0 to {self._size - 1}, each once."
+            )
+        return [int(index) for index in given]
 
     # -- declaration ---------------------------------------------------------
 
@@ -630,6 +683,7 @@ class FixedCovarianceNoise(NoiseModel):
                 f"{type(observed).__name__} is in {observed.unit}, whose covariance is in "
                 f"{observed.unit**2}. Convert it with .to(...)."
             )
+        self._check_order(observed)
         self._refuse_masked(np.asarray(observed.valid).ravel())
         if observed.uncertainty is None:
             return
@@ -645,6 +699,32 @@ class FixedCovarianceNoise(NoiseModel):
                 UserWarning,
                 stacklevel=2,
             )
+
+    def _check_order(self, observed: FunctionSamples) -> None:
+        """Refuse a container that sorted its samples, unless the matrix was sorted with it."""
+        identity = list(range(self._size))
+        recorded = observed.meta.get(SORT_ORDER)
+        moved = identity if recorded is None else [int(index) for index in recorded]
+        if moved == (identity if self._order is None else self._order):
+            return
+        kind = type(observed).__name__
+        if recorded is None:
+            raise LikelihoodError(
+                f"FixedCovarianceNoise was given an order, but the observed {kind} records no "
+                f"reordering of its samples. Leave out order=, and give the matrix in the "
+                f"container's own order."
+            )
+        problem = (
+            "and nothing says that the covariance matrix was reordered with them"
+            if self._order is None
+            else "by a permutation that is not the order this FixedCovarianceNoise was given"
+        )
+        raise LikelihoodError(
+            f"the observed {kind} sorted its samples when it was built, {problem}, so the matrix "
+            f"may describe other rows than the residuals. With the matrix in the original order: "
+            f"order = observed.meta[{SORT_ORDER!r}]; "
+            f"FixedCovarianceNoise(matrix[np.ix_(order, order)], order=order)."
+        )
 
     def _refuse_masked(self, retain: np.ndarray) -> None:
         named = np.flatnonzero(self._named & ~retain)

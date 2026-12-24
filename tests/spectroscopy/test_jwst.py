@@ -96,6 +96,7 @@ class TestTheRoundTrip:
         assert spectrum.meta["n_nonfinite_wavelength"] == 0
         assert spectrum.n_samples == N_ROWS - 1
         assert spectrum.meta["reordered"] == "reversed"
+        assert spectrum.meta["sort_order"] == list(range(N_ROWS - 1))[::-1]
         assert spectrum.spectral_axis.unit == u.micron
         assert u.Unit(spectrum.unit) == u.Jy  # the file's TUNIT2, read back
         axis = spectrum.spectral_axis.values
