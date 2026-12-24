@@ -1,0 +1,232 @@
+"""``read_photometry``: a user's table and VizieR's, into ``PhotometricPoints`` (W8.5)."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+import astropy.units as u
+import numpy as np
+import pytest
+import scipy.stats as st
+from astropy.table import Table
+
+from ampere.core import (
+    Dataset,
+    FittingProblem,
+    GaussianFamily,
+    IndependentNoise,
+    Instrument,
+    Likelihood,
+)
+from ampere.photometry import (
+    FilterLibrary,
+    PhotometryError,
+    SyntheticPhotometry,
+    UnknownFilterError,
+    library,
+    query_vizier_sed,
+    read_photometry,
+)
+
+from .conftest import svo_snapshot
+
+DATA = Path(__file__).resolve().parents[1] / "data"
+HD105 = DATA.parents[1] / "examples" / "star_disc"
+VIZIER = DATA / "hd105_vizier_sed.vot"
+SNAPSHOT = svo_snapshot()
+
+
+@pytest.fixture
+def snapshot() -> FilterLibrary:
+    return FilterLibrary(cache=SNAPSHOT, offline=True)
+
+
+def table(**columns: object) -> Table:
+    base = {
+        "filter": ["2MASS/2MASS.J", "2MASS/2MASS.H"],
+        "flux": [4.0, 3.0] * u.Jy,
+        "uncertainty": [0.1, 0.2] * u.Jy,
+    }
+    return Table({**base, **columns})
+
+
+class TestAUsersTable:
+    def test_hd105s_votable(self) -> None:
+        with pytest.warns(UserWarning, match="bundled with ampere"):
+            points, censoring = read_photometry(HD105 / "HD105_SED.vot")
+        assert points.n_samples == 23 and censoring is None and points.mask is None
+        assert points.unit == u.Jy
+        index = list(points.filters).index("2MASS_J")
+        assert (points.values[index], points.uncertainty[index]) == (4.139, 0.09574)
+        assert points.spectral_axis.values[index] == pytest.approx(1.239, abs=1e-3)
+        assert points.filters[0] == "STROMGREN_B" and points.filters[-1] == "ATCA/ATCA.9mm"
+
+    def test_a_csv_with_its_own_columns_names_and_limits(
+        self, snapshot: FilterLibrary, tmp_path: Path
+    ) -> None:
+        # HD 105's CSV: units only in the column names, filters by private codes.
+        rows = (HD105 / "HD105_SED.csv").read_text().splitlines()
+        path = tmp_path / "sed.csv"
+        path.write_text("\n".join([rows[0], *[r for r in rows if "2MASS" in r or "LBCA" in r]]))
+        points, censoring = read_photometry(
+            path,
+            flux="flux_Jy",
+            uncertainty="error_Jy",
+            unit="Jy",
+            names={
+                "2MASS__J": "2MASS/2MASS.J",
+                "2MASS__H": "2MASS/2MASS.H",
+                "2MASS_Ks": "2MASS/2MASS.Ks",
+                "APEX_LBCA": "APEX/LABOCA.870",
+            },
+            library=snapshot,
+        )
+        assert list(points.filters)[-1] == "APEX/LABOCA.870"
+        assert points.values[-1] == 1.07e-2 and points.uncertainty[-1] == 5.9e-3
+        assert censoring is not None
+        assert (censoring.n_samples, censoring.n_censored) == (4, 1)
+        assert points.meta["names_in_table"][0] == "2MASS__J"
+        assert points.meta["n_upper_limits"] == 1
+
+    def test_the_result_composes_and_the_limit_is_scored_as_one(
+        self, snapshot: FilterLibrary
+    ) -> None:
+        from ampere.backends.reference import PowerLaw
+
+        points, censoring = read_photometry(table(upper_limit=[False, True]), library=snapshot)
+        grid = np.geomspace(1.0, 2.0, 500)
+        step = SyntheticPhotometry.from_library(list(points.filters), grid, library=snapshot)
+        model = PowerLaw(grid, norm=st.uniform(0.0, 10.0), index=0.0, reference_wavelength=1.5)
+        likelihood = Likelihood(GaussianFamily(), IndependentNoise(), censoring=censoring)
+        problem = FittingProblem(model, {"sed": Dataset(points, Instrument([step]), likelihood)})
+        got = problem.evaluate({"model.norm": 3.9}).contributions["sed"]
+        expected = st.norm.logpdf(4.0, 3.9, 0.1) + st.norm.logcdf((3.0 - 3.9) / 0.2)
+        assert got == pytest.approx(expected, rel=1e-6)
+
+    def test_fluxes_come_out_in_jansky(self, snapshot: FilterLibrary) -> None:
+        mixed = table(flux=[4000.0, 3000.0] * u.mJy)
+        points, _ = read_photometry(mixed, library=snapshot)
+        assert points.unit == u.Jy
+        assert points.values == pytest.approx([4.0, 3.0]) and points.uncertainty[0] == 0.1
+
+
+class TestRefusals:
+    def test_an_unknown_filter_is_refused_with_its_near_matches(
+        self, snapshot: FilterLibrary
+    ) -> None:
+        with pytest.raises(UnknownFilterError, match=r"'2mass/2mass\.j'.*'2MASS/2MASS\.J'"):
+            read_photometry(table(filter=["2mass/2mass.j", "2MASS/2MASS.H"]), library=snapshot)
+
+    @pytest.mark.parametrize(
+        ("columns", "keywords", "reason"),
+        [
+            ({"flux": [4.0, 3.0]}, {}, "'flux' declares no unit"),
+            ({"uncertainty": [0.1, 0.2]}, {}, "'uncertainty' declares no unit"),
+            ({}, {"unit": "mJy"}, "is in Jy but unit='mJy'"),
+            ({"flux": [4.0, 3.0] * u.mag}, {}, "not a flux density per unit frequency"),
+            ({"flux": [4.0, 3.0] * u.W / u.m**2 / u.um}, {}, "not a flux density"),
+            ({"sed_flux": [1.0, 1.0] * u.Jy}, {}, "several columns that could be the flux"),
+            ({}, {"flux": "Flux"}, "no column 'Flux'"),
+            ({"filter": ["2MASS/2MASS.J"] * 2}, {}, r"several rows.*2MASS/2MASS\.J"),
+            ({"filter": ["2MASS/2MASS.J", ""]}, {}, r"no filter name in row\(s\) \[1\]"),
+            ({"upper_limit": ["no", "<"]}, {}, r"flags upper limits with \['<', 'no'\]"),
+            ({"flux": ["4.0", "<3.0"]}, {"unit": "Jy"}, "is in Jy but|not numbers"),
+            ({}, {"catalogues": ["II/246/out"]}, "'_tabname'"),
+        ],
+    )
+    def test_each_ambiguity_is_named(
+        self,
+        snapshot: FilterLibrary,
+        columns: dict[str, object],
+        keywords: dict[str, object],
+        reason: str,
+    ) -> None:
+        with pytest.raises(PhotometryError, match=reason):
+            read_photometry(table(**columns), library=snapshot, **keywords)  # type: ignore[arg-type]
+
+    def test_a_missing_file(self) -> None:
+        with pytest.raises(FileNotFoundError, match=r"nowhere.csv"):
+            read_photometry("nowhere.csv")
+
+    def test_a_row_without_an_uncertainty_is_masked_loudly(self, snapshot: FilterLibrary) -> None:
+        with pytest.warns(UserWarning, match=r"read_photometry.*\['2MASS/2MASS\.H'\]"):
+            points, _ = read_photometry(table(uncertainty=[0.1, np.nan] * u.Jy), library=snapshot)
+        assert points.mask is not None and list(points.mask) == [False, True]
+        assert points.meta["n_masked"] == 1
+
+
+@pytest.mark.skipif(not VIZIER.is_file(), reason=f"no {VIZIER.name}")
+class TestVizieR:
+    """The service's own reply for HD 105 (``tests/data/README.md``)."""
+
+    def test_the_fixture_is_the_one_the_readme_describes(self) -> None:
+        digest = hashlib.sha256(VIZIER.read_bytes()).hexdigest()
+        assert digest in (DATA / "README.md").read_text()
+
+    def test_a_catalogue_is_read_and_its_names_translated(self, snapshot: FilterLibrary) -> None:
+        points, censoring = read_photometry(
+            VIZIER, catalogues=["II/328/allwise", "II/297/irc", "II/311/wise"], library=snapshot
+        )
+        assert censoring is None
+        assert sorted(points.filters) == [
+            "2MASS/2MASS.H",
+            "2MASS/2MASS.J",
+            "2MASS/2MASS.Ks",
+            "AKARI/IRC.S9W",
+            *(f"WISE/WISE.W{n}" for n in range(1, 5)),
+        ]
+        at = dict(zip(points.filters, points.values, strict=True))
+        # W2 is in both WISE releases; the first catalogue listed wins.
+        assert at["WISE/WISE.W2"] == pytest.approx(0.694, rel=1e-6)
+        assert at["AKARI/IRC.S9W"] == pytest.approx(0.223, rel=1e-6)
+        assert points.meta["n_rows"] == 427
+        assert set(points.meta["catalogues"]) == {"II/328/allwise", "II/297/irc"}
+
+    def test_the_whole_table_is_refused_with_the_way_to_choose(
+        self, snapshot: FilterLibrary
+    ) -> None:
+        with pytest.raises(PhotometryError, match=r"several rows.*catalogues="):
+            read_photometry(VIZIER, library=snapshot)
+
+    def test_a_catalogue_that_is_not_there(self, snapshot: FilterLibrary) -> None:
+        with pytest.raises(PhotometryError, match=r"no rows from.*II/999/x.*II/328/allwise"):
+            read_photometry(VIZIER, catalogues=["II/999/x"], library=snapshot)
+
+    def test_an_ambiguous_vizier_name_is_refused_until_said(self, snapshot: FilterLibrary) -> None:
+        # The 2MASS catalogue's own rows are labelled Johnson:J, H and K.
+        with pytest.raises(UnknownFilterError, match="Johnson:J"):
+            read_photometry(VIZIER, catalogues=["II/246/out"], library=snapshot)
+        said = {
+            f"Johnson:{a}": f"2MASS/2MASS.{b}" for a, b in (("J", "J"), ("H", "H"), ("K", "Ks"))
+        }
+        points, _ = read_photometry(VIZIER, catalogues=["II/246/out"], names=said, library=snapshot)
+        assert points.n_samples == 3
+
+    def test_the_query_is_the_services_and_its_reply_reads(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked: list[str] = []
+
+        def serve(url: str, **kwargs: object) -> bytes:
+            asked.append(url)
+            return VIZIER.read_bytes()
+
+        monkeypatch.setattr(library, "_download", serve)
+        got = query_vizier_sed("HD 105", radius=3 * u.arcsec, server="vizier.example")
+        assert asked == ["https://vizier.example/viz-bin/sed?-c=HD+105&-c.rs=3"]
+        assert len(got) == 427
+
+    def test_a_reply_that_is_not_a_table_and_a_dead_server_are_named(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(library, "_download", lambda url, **kw: b"<html>gone</html>")
+        with pytest.raises(PhotometryError, match="no photometry table for 'X'"):
+            query_vizier_sed("X")
+
+        def down(url: str, **kwargs: object) -> bytes:
+            raise OSError("404")
+
+        monkeypatch.setattr(library, "_download", down)
+        with pytest.raises(PhotometryError, match=r"did not answer.*mirror"):
+            query_vizier_sed("X")

@@ -790,37 +790,27 @@ class SyntheticPhotometry(TorchStep):
         dtype: torch.dtype = DEFAULT_DTYPE,
         device: torch.device = DEFAULT_DEVICE,
     ) -> SyntheticPhotometry:
-        """Build a step from a pyphot filter library, interpolated onto *wavelength*.
+        """Build a step from a filter library, interpolated onto *wavelength*.
 
-        ``detector`` is optional here, unlike in the constructor: each pyphot
-        ``Filter`` records its own convention in ``dtype``, and the bundled
-        library genuinely mixes them (2MASS is ``photon``; AKARI and IRAS are
-        ``energy``). A filter whose metadata is missing or unrecognised is
-        refused rather than guessed at.
+        The names resolve in one :class:`~ampere.photometry.FilterLibrary`,
+        exactly as for
+        :meth:`ampere.backends.reference.SyntheticPhotometry.from_library`,
+        whose documentation states what ``library`` accepts and defaults to.
+        ``detector`` is optional here, unlike in the constructor: each filter
+        records its own convention, and one that declares none is refused
+        rather than guessed at.
         """
-        # Imported here rather than at module level: pyphot is a base
-        # dependency, but it opens HDF5 filter libraries and is much heavier
-        # than the rest of this module, which a chain with no photometry in it
-        # should not pay for.
-        import pyphot
-
-        from ampere.backends.reference._pyphot_compat import get_unit
+        # Imported here: a chain with no photometry in it should not pay for it.
+        from ampere.photometry.library import resolve_filters, tabulate
 
         grid = _to_micron(wavelength)
-        if library is None:
-            library = pyphot.get_library(fname=str(bundled_filter_library()))
-        elif isinstance(library, (str, bytes)) or hasattr(library, "__fspath__"):
-            library = pyphot.get_library(fname=str(library))
         names = list(filters)
-        curves = library.load_filters(names, interp=True, lamb=grid * get_unit("micron"))
-        response = np.vstack([np.asarray(curve.transmit, dtype=DTYPE) for curve in curves])
-        pivots = np.array(
-            [float(curve.lpivot.to(get_unit("micron")).value) for curve in curves], dtype=DTYPE
-        )
+        curves = resolve_filters(names, library)
         if detector is None:
             detector = [
                 _library_detector(name, curve) for name, curve in zip(names, curves, strict=True)
             ]
+        response, pivots = tabulate(curves, grid, _detector_kinds(detector, names))
         return cls(
             names,
             grid,
@@ -834,11 +824,11 @@ class SyntheticPhotometry(TorchStep):
 
 
 def _library_detector(name: str, curve: Any) -> str:
-    """The convention a pyphot ``Filter`` declares, or a loud refusal."""
-    declared = getattr(curve, "dtype", None)
+    """The convention a library filter declares, or a loud refusal."""
+    declared = getattr(curve, "detector", None) or getattr(curve, "dtype", None)
     if declared not in DETECTORS:
         raise TransformationError(
-            f"filter {name!r} does not declare a usable detector type (its pyphot dtype is "
+            f"filter {name!r} does not declare a usable detector type (it says "
             f"{declared!r}, expected one of {sorted(DETECTORS)}). The photon and energy "
             f"conventions give different fluxes, so this is refused rather than guessed; "
             f"pass detector= explicitly to say which one this filter uses."
