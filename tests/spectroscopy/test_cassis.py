@@ -359,9 +359,7 @@ class TestTheRefusals:
                 read_cassis(path)
 
     @pytest.mark.parametrize("value", ["s", "MJy/sr", "um"])
-    def test_a_unit_that_is_no_flux_density(
-        self, sample: Path, tmp_path: Path, value: str
-    ) -> None:
+    def test_a_unit_that_is_no_flux_density(self, sample: Path, tmp_path: Path, value: str) -> None:
         def edit(hdu: fits.PrimaryHDU) -> None:
             hdu.header["BUNIT"] = value
 

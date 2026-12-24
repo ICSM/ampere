@@ -111,10 +111,10 @@ def read_cassis(
     orders one at a time to keep both.
 
     **Columns and units.** The values are ``flux`` in the unit of ``BUNIT``
-    (refused when absent, unparseable or not a spectral flux density), the uncertainties ``error (RMS+SYS)``,
-    which CASSIS gives as the linear sum of its ``error (RMS)`` and
-    ``error (SYS)`` columns, not their quadrature sum (true to float32 rounding
-    in both files looked at), and the spectral
+    (refused when absent, unparseable or not a spectral flux density), the
+    uncertainties ``error (RMS+SYS)``, which CASSIS gives as the linear sum of
+    its ``error (RMS)`` and ``error (SYS)`` columns, not their quadrature sum
+    (true to float32 rounding in both files looked at), and the spectral
     axis ``wavelength`` in micron. The flux offset uncertainty of the
     calibration (``offset uncertainty (CAL)``) and the sky columns are not
     read: a calibration error is common to a whole module, which a
