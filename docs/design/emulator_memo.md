@@ -953,8 +953,8 @@ the six-parameter problem, measured apart):
 | `gp` | 708.3 s at 3000 steps, start included | 6000 | about 20 min |
 | `coefficients` | 405.8 s at 3000 steps, start included | 12 000 | about 23 min |
 
-That is about 53 minutes an object and **about 57 hours for the 256 fits run
-one at a time**, single-threaded — and about 14 hours as four drivers on
+That is about 53 minutes for one object's four fits and **about 57 hours for
+the 256 fits (64 objects) run one at a time**, single-threaded — and about 14 hours as four drivers on
 disjoint object ranges, which the driver supports (records are per fit and
 the ranges do not collide) and this twelve-core machine can carry when no
 gate is running. The fifth row would add about 26 hours serial. At the smoke
@@ -968,9 +968,10 @@ the orchestrator as part of D15. The lever that would change the order of
 magnitude is the engine, not the budget: the `gp` and `coefficients` rows on
 the jax backend under NUTS, which §A.1 shows compose and differentiate. That
 was **not tried** — the twin's only NUTS record is the pre-repair run that
-did not converge in five hours — and a quarter-run on emcee (`--objects 0-7`,
-about 7 hours serial) would say whether the default budget converges before
-the rest is committed.
+did not converge in five hours — and a quarter-run on emcee (`--objects 0-7`:
+eight objects on each hold-out, about 14 hours serial and under 4 as four
+drivers) would say whether the default budget converges before the rest is
+committed.
 
 ### 8.5 The full run — pending
 
@@ -1129,8 +1130,8 @@ default turns on.
   reported; the eight-start optimum as the walkers' start. **And the cost:**
   about 57 hours serial (14 as four drivers) at 6000 and 12 000 steps, on an
   extrapolation from four unconverged fits (§8.4). The options are to run it
-  as built; to run a quarter first (`--objects 0-7`, about 7 hours serial) and
-  decide on its convergence; or to move the `gp` and `coefficients` rows to
+  as built; to run a quarter first (`--objects 0-7`, about 14 hours serial
+  and under 4 as four drivers) and decide on its convergence; or to move the `gp` and `coefficients` rows to
   NUTS on jax, which is the engine's own advice at sixteen parameters and is
   untested here. **Recommended: confirm the choices as built, run the quarter
   first as four drivers, and decide the engine for the rest on what it
