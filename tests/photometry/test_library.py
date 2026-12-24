@@ -1,16 +1,14 @@
 """``ampere.photometry.library``: filters from every source, resolved by name (W8.5).
 
-Offline throughout: ``tests/data/svo`` is a library cache holding the SVO's own
-replies (``tests/data/README.md``). The one live row is skipped unless
-``AMPERE_NETWORK_TESTS=1``.
+Offline throughout, on invented curves in the SVO's layout (``conftest.py``). The
+rows on the SVO's own replies skip without ``tests/data/svo``, and the one live
+row without ``AMPERE_NETWORK_TESTS=1``.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
-import shutil
 import textwrap
 import urllib.error
 import warnings
@@ -33,10 +31,8 @@ from ampere.photometry import (
     library,
 )
 
-from .conftest import VENDORED, snapshot_names, svo_snapshot
+from .conftest import CENTRES, DATA, snapshot_names, svo_votable, triangle
 
-DATA = Path(__file__).resolve().parents[1] / "data"
-SNAPSHOT = svo_snapshot()
 C_UM_GHZ = 299792.458  # micron x GHz
 
 NOT_ON_SVO = (
@@ -45,23 +41,48 @@ NOT_ON_SVO = (
 )
 
 
-@pytest.fixture
-def snapshot() -> FilterLibrary:
-    return FilterLibrary(cache=SNAPSHOT, offline=True)
-
-
 def ramp(grid: np.ndarray) -> Spectrum:
     """``f_nu = lambda``, Jy with lambda in micron."""
     return Spectrum(grid * u.um, grid * u.Jy)
 
 
 class TestTheSVO:
-    @pytest.mark.skipif(not VENDORED.is_dir(), reason="the snapshot is not vendored")
-    def test_the_snapshot_is_the_one_the_readme_describes(self) -> None:
+    def test_a_reply_is_read_in_its_own_unit_and_convention(self, tmp_path: Path) -> None:
+        # A lopsided curve, so that the two conventions' pivots differ.
+        x, y = np.array([1.0, 1.1, 1.5, 2.0]), np.array([0.0, 1.0, 0.2, 0.0])
+        # The trapezoid rule's weights, by hand; the end points count for nothing here.
+        w = y * np.array([0.0, 0.25, 0.45, 0.0])
+        expected = {
+            "photon": np.sqrt(np.sum(w * x) / np.sum(w / x)),
+            "energy": np.sqrt(np.sum(w) / np.sum(w / x**2)),
+        }
+        assert expected["photon"] / expected["energy"] > 1.005
+        (tmp_path / "Made").mkdir()
+        for detector, pivot in expected.items():
+            for unit, factor in (("Angstrom", 1e4), ("nm", 1e3), ("um", 1.0)):
+                name = f"Made/Up.{detector}-{unit}"
+                (tmp_path / f"{name}.vot").write_bytes(
+                    svo_votable(
+                        name,
+                        x * factor,
+                        y,
+                        unit=unit,
+                        detector=detector,
+                        params={"ZeroPoint": "1594.0", "ZeroPointUnit": "Jy", "MagSys": "Vega"},
+                    )
+                )
+                item = FilterLibrary(cache=tmp_path, offline=True)[name]
+                assert (item.unit, item.detector) == (u.Unit(unit), detector)  # type: ignore[attr-defined]
+                assert item.pivot == pytest.approx(pivot, rel=1e-12)
+                assert item.zero_point == 1594.0 and item.meta["mag_sys"] == "Vega"
+                assert item.meta["svo_id"] == name
+
+    def test_the_snapshot_is_the_one_the_readme_describes(self, snapshot_cache: Path) -> None:
         listed = dict(
-            reversed(line.split()) for line in (SNAPSHOT / "SHA256SUMS").read_text().splitlines()
+            reversed(line.split())
+            for line in (snapshot_cache / "SHA256SUMS").read_text().splitlines()
         )
-        present = {str(p.relative_to(SNAPSHOT)): p for p in SNAPSHOT.glob("*/*.vot")}
+        present = {str(p.relative_to(snapshot_cache)): p for p in snapshot_cache.glob("*/*.vot")}
         assert set(listed) == set(present) == {f"{name}.vot" for name in snapshot_names()}
         for name, path in present.items():
             assert hashlib.sha256(path.read_bytes()).hexdigest() == listed[name], name
@@ -100,7 +121,7 @@ class TestTheSVO:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         asked: list[str] = []
-        body = (SNAPSHOT / "2MASS" / "2MASS.J.vot").read_bytes()
+        body = triangle("2MASS/2MASS.J", 1.24)
 
         def serve(url: str, **kwargs: object) -> bytes:
             asked.append(url)
@@ -115,6 +136,13 @@ class TestTheSVO:
         assert (tmp_path / "2MASS" / "2MASS.J.vot").read_bytes() == body
         again = FilterLibrary(cache=tmp_path, offline=True).fetch("2MASS/2MASS.J")
         assert len(asked) == 1 and again == first
+
+    def test_a_cache_in_the_services_layout_serves_every_filter(
+        self, synthetic: FilterLibrary
+    ) -> None:
+        assert sorted(synthetic._cached()) == sorted(snapshot_names())
+        for name, centre in CENTRES.items():
+            assert synthetic[name].pivot == pytest.approx(centre, rel=3e-3), name
 
     def test_the_default_cache_is_the_users(self, tmp_path: Path) -> None:
         assert FilterLibrary().cache == tmp_path / "xdg" / "ampere" / "filters"
@@ -149,25 +177,20 @@ class TestTheSVO:
     def test_a_cached_file_for_another_filter_is_not_served(self, tmp_path: Path) -> None:
         # What a case-insensitive file system does to '2MASS.j'.
         (tmp_path / "2MASS").mkdir()
-        shutil.copy(SNAPSHOT / "2MASS" / "2MASS.J.vot", tmp_path / "2MASS" / "2MASS.j.vot")
+        (tmp_path / "2MASS" / "2MASS.j.vot").write_bytes(triangle("2MASS/2MASS.J", 1.24))
         with pytest.raises(UnknownFilterError, match=r"2MASS.j"):
             FilterLibrary(cache=tmp_path, offline=True)["2MASS/2MASS.j"]
 
     @pytest.mark.parametrize("name", ["../2MASS.J", "2MASS/../x", "/etc/passwd", "a/b/c", "a/.b"])
-    def test_a_name_cannot_leave_the_cache(self, snapshot: FilterLibrary, name: str) -> None:
+    def test_a_name_cannot_leave_the_cache(self, synthetic: FilterLibrary, name: str) -> None:
         with pytest.raises(UnknownFilterError, match=r"not in the library|not in the cache"):
-            snapshot[name]
+            synthetic[name]
         assert name == "2MASS/../x" or library._svo_parts(name) is None
 
     @pytest.mark.svo_live
-    @pytest.mark.skipif(
-        os.environ.get("AMPERE_NETWORK_TESTS") != "1", reason="asks the SVO; AMPERE_NETWORK_TESTS=1"
-    )
-    def test_the_service_still_answers_as_recorded(
-        self, snapshot: FilterLibrary, tmp_path: Path
-    ) -> None:
+    def test_the_service_still_answers_as_recorded(self, tmp_path: Path) -> None:
         live = FilterLibrary(cache=tmp_path)["2MASS/2MASS.J"]
-        assert live.pivot == pytest.approx(snapshot["2MASS/2MASS.J"].pivot, rel=1e-9)
+        assert live.pivot == pytest.approx(1.2393088853, rel=1e-6)
         with pytest.raises(UnknownFilterError, match=r"did you mean .*'Roman/WFI\.Prism'"):
             FilterLibrary(cache=tmp_path)["Roman/WFI.FPrism"]
 
@@ -246,16 +269,16 @@ class TestAUsersOwnCurve:
 
     @pytest.mark.parametrize("detector", ["photon", "energy"])
     def test_it_integrates_to_the_hand_computed_value_beside_a_library_filter(
-        self, snapshot: FilterLibrary, detector: str
+        self, any_library: FilterLibrary, detector: str
     ) -> None:
-        snapshot.add("MINE", self.WAVELENGTH, self.CURVE, unit="um", detector=detector)
+        any_library.add("MINE", self.WAVELENGTH, self.CURVE, unit="um", detector=detector)
         step = SyntheticPhotometry.from_library(
-            ["2MASS/2MASS.H", "MINE"], self.GRID, library=snapshot
+            ["2MASS/2MASS.H", "MINE"], self.GRID, library=any_library
         )
         assert step.detectors == ("photon", detector)
         values = step(ramp(self.GRID), None).values
         assert values[1] == pytest.approx(self.EXPECTED[detector], rel=1e-6)
-        curve = snapshot["2MASS/2MASS.H"].response(self.GRID)
+        curve = any_library["2MASS/2MASS.H"].response(self.GRID)
         by_hand = np.trapezoid(curve, self.GRID) / np.trapezoid(curve / self.GRID, self.GRID)
         assert values[0] == pytest.approx(by_hand, rel=1e-9)
 
@@ -281,8 +304,8 @@ class TestAUsersOwnCurve:
             assert (item.unit, item.detector) == (u.nm, "photon")  # type: ignore[attr-defined]
             assert np.allclose(item.response(self.GRID), items[0].response(self.GRID), atol=1e-15)
 
-    def test_an_svo_votable_brings_its_own_detector(self) -> None:
-        item = FilterLibrary().add("J", SNAPSHOT / "2MASS" / "2MASS.J.vot")
+    def test_an_svo_votable_brings_its_own_detector(self, any_cache: Path) -> None:
+        item = FilterLibrary().add("J", any_cache / "2MASS" / "2MASS.J.vot")
         assert (item.name, item.detector) == ("J", "photon")
 
     def test_the_detector_and_the_unit_are_never_guessed(self, tmp_path: Path) -> None:
@@ -317,17 +340,17 @@ class TestAUsersOwnCurve:
         assert held["ALMA/ALMA.B6"].pivot == pytest.approx(C_UM_GHZ / np.sqrt(213 * 217), rel=1e-12)
 
     def test_the_library_is_saved_and_reloaded_unchanged(
-        self, snapshot: FilterLibrary, tmp_path: Path
+        self, synthetic: FilterLibrary, tmp_path: Path
     ) -> None:
-        snapshot.fetch("2MASS/2MASS.J", "IRAS/IRAS.60mu")
-        snapshot.add("MINE", self.WAVELENGTH / 3.0, self.CURVE, unit="nm", detector="energy")
-        snapshot.add(from_windows("W", [[213, 217], [228, 230.1]]))
-        path = snapshot.save(tmp_path / "filters.json")
+        synthetic.fetch("2MASS/2MASS.J", "IRAS/IRAS.60mu")
+        synthetic.add("MINE", self.WAVELENGTH / 3.0, self.CURVE, unit="nm", detector="energy")
+        synthetic.add(from_windows("W", [[213, 217], [228, 230.1]]))
+        path = synthetic.save(tmp_path / "filters.json")
         loaded = FilterLibrary.load(path, offline=True)
-        assert loaded == snapshot and loaded.names == snapshot.names
+        assert loaded == synthetic and loaded.names == synthetic.names
         names = ["2MASS/2MASS.J", "IRAS/IRAS.60mu", "W", "ALMA/ALMA.B7"]
         grid = np.geomspace(0.9, 1500.0, 8000)
-        a = SyntheticPhotometry.from_library(names, grid, library=snapshot)
+        a = SyntheticPhotometry.from_library(names, grid, library=synthetic)
         b = SyntheticPhotometry.from_library(names, grid, library=path)
         for buffer in ("response", "weights", "pivot"):
             assert np.array_equal(a.buffers[buffer].array, b.buffers[buffer].array)
@@ -344,20 +367,22 @@ class TestAUsersOwnCurve:
 
 
 class TestFromAList:
-    """Issue #84's ``filters.csv``, offline against the snapshot."""
+    """Issue #84's ``filters.csv``, offline."""
 
-    def test_the_issues_file_names_the_two_filters_the_svo_does_not_have(self) -> None:
+    def test_the_issues_file_names_the_two_filters_the_svo_does_not_have(
+        self, any_cache: Path
+    ) -> None:
         with pytest.raises(UnknownFilterError) as caught:
-            FilterLibrary.from_csv(DATA / "filters.csv", cache=SNAPSHOT, offline=True)
+            FilterLibrary.from_csv(DATA / "filters.csv", cache=any_cache, offline=True)
         text = str(caught.value)
         assert "2 of 42 filters not found" in text
         assert "ROMAN_WFI_FPRISM" in text and "'Roman/WFI.Prism'" in text
         assert "ROMAN_WFI_FGRISM" in text and "'Roman/WFI.Grism'" in text
 
-    def test_the_other_forty_build_a_library(self) -> None:
+    def test_the_other_forty_build_a_library(self, any_cache: Path) -> None:
         with pytest.warns(UserWarning, match="left out"):
             held = FilterLibrary.from_csv(
-                DATA / "filters.csv", cache=SNAPSHOT, offline=True, missing="warn"
+                DATA / "filters.csv", cache=any_cache, offline=True, missing="warn"
             )
         wanted = [line.split(",")[0] for line in (DATA / "filters.csv").read_text().splitlines()]
         assert set(wanted) - set(held) == {"ROMAN_WFI_FPRISM", "ROMAN_WFI_FGRISM"}
@@ -365,13 +390,13 @@ class TestFromAList:
         assert held["AKARI_S9"].meta["svo_id"] == "AKARI/IRC.S9W"
         assert held["EUCLID_NISP_Y"].detector == "photon"
 
-    def test_the_corrected_list_loads_whole(self, tmp_path: Path) -> None:
+    def test_the_corrected_list_loads_whole(self, tmp_path: Path, any_cache: Path) -> None:
         path = tmp_path / "filters.csv"
         text = (DATA / "filters.csv").read_text()
         path.write_text(
             "name,svo name\n" + text.replace("FPrism", "Prism").replace("FGrism", "Grism")
         )
-        held = FilterLibrary.from_csv(path, cache=SNAPSHOT, offline=True)
+        held = FilterLibrary.from_csv(path, cache=any_cache, offline=True)
         assert len(held) == 42 + len(FilterLibrary())
 
     def test_a_curve_beside_the_list_is_used_first(self, tmp_path: Path) -> None:
@@ -386,14 +411,14 @@ class TestFromAList:
         assert held["MINE"].pivot == pytest.approx(1310.0, rel=1e-3)
         assert held["BAND"] == held["ALMA/ALMA.B7"].renamed("BAND")
 
-    def test_a_malformed_list_is_refused(self, tmp_path: Path) -> None:
+    def test_a_malformed_list_is_refused(self, tmp_path: Path, synthetic_cache: Path) -> None:
         path = tmp_path / "l.csv"
         path.write_text("A,2MASS/2MASS.J\nA,2MASS/2MASS.H\n")
         with pytest.raises(FilterError, match="more than once"):
-            FilterLibrary.from_csv(path, cache=SNAPSHOT, offline=True)
+            FilterLibrary.from_csv(path, cache=synthetic_cache, offline=True)
         path.write_text("A,2MASS/2MASS.J,extra\n")
         with pytest.raises(FilterError, match="two entries"):
-            FilterLibrary.from_csv(path, cache=SNAPSHOT, offline=True)
+            FilterLibrary.from_csv(path, cache=synthetic_cache, offline=True)
 
 
 class TestThePyphotLibraries:
@@ -416,7 +441,7 @@ class TestThePyphotLibraries:
                 assert kind == curve.dtype
 
     def test_the_file_the_docs_write_for_a_legacy_script_reads_in_pyphot(
-        self, snapshot: FilterLibrary, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, synthetic: FilterLibrary, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         pyphot = pytest.importorskip("pyphot")
         page = (DATA.parents[1] / "docs" / "source" / "photometry_spectra.rst").read_text()
@@ -424,12 +449,12 @@ class TestThePyphotLibraries:
         block = block.split(".. code-block:: python\n\n")[1].split("\nCheck the names")[0]
         monkeypatch.chdir(tmp_path)
         names = ["2MASS/2MASS.J", "ALMA/ALMA.B6"]
-        exec(textwrap.dedent(block), {"library": snapshot, "names": names})
+        exec(textwrap.dedent(block), {"library": synthetic, "names": names})
         opened = pyphot.get_library(fname="my_filters.hd5")
         for name in names:
             curve = opened[name.replace("/", "_")]
-            assert curve.dtype == snapshot[name].detector
-            assert curve.lpivot.to_value(u.um) == pytest.approx(snapshot[name].pivot, rel=1e-4)
+            assert curve.dtype == synthetic[name].detector
+            assert curve.lpivot.to_value(u.um) == pytest.approx(synthetic[name].pivot, rel=1e-4)
 
     def test_a_path_mixes_with_the_built_in_bands(self) -> None:
         step = SyntheticPhotometry.from_library(
@@ -447,9 +472,9 @@ class TestThePyphotLibraries:
             with pytest.raises(UnknownFilterError, match=r"did you mean 'STROMGREN_B'"):
                 ask()
 
-    def test_every_unknown_name_is_reported_at_once(self, snapshot: FilterLibrary) -> None:
+    def test_every_unknown_name_is_reported_at_once(self, synthetic: FilterLibrary) -> None:
         with pytest.raises(UnknownFilterError, match=r"'2mass/2mass\.j'.*'2MASS/2MASS\.J'.*'NOPE'"):
-            snapshot.resolve(["2mass/2mass.j", "NOPE"])
+            synthetic.resolve(["2mass/2mass.j", "NOPE"])
 
     def test_the_fallback_warns_and_names_the_fix(self) -> None:
         with pytest.warns(UserWarning, match=r"ampere\.photometry: \['2MASS_J'\].*\.save\("):
@@ -486,13 +511,13 @@ class TestThePyphotLibraries:
 
 
 @pytest.mark.parametrize("backend", ["torch", "jax"])
-def test_every_backend_builds_the_same_step(backend: str, snapshot: FilterLibrary) -> None:
+def test_every_backend_builds_the_same_step(backend: str, any_library: FilterLibrary) -> None:
     pytest.importorskip(backend)
     module = pytest.importorskip(f"ampere.backends.{backend}")
     names = ["2MASS/2MASS.J", "IRAS/IRAS.60mu", "ALMA/ALMA.B8"]
     grid = np.geomspace(0.9, 1500.0, 4000)
-    native = module.SyntheticPhotometry.from_library(names, grid, library=snapshot)
-    reference = SyntheticPhotometry.from_library(names, grid, library=snapshot)
+    native = module.SyntheticPhotometry.from_library(names, grid, library=any_library)
+    reference = SyntheticPhotometry.from_library(names, grid, library=any_library)
     assert native.detectors == reference.detectors
     for buffer in ("response", "weights", "pivot"):
         np.testing.assert_allclose(

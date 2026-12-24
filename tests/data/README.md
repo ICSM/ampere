@@ -3,8 +3,8 @@
 Small, public, redistributable data files that tests read. Every file here
 states where it came from, how to verify it and why ampere may redistribute
 it. A file whose basis is ever ruled insufficient is removed with one
-`git rm`: every test that reads one also knows how to download it to a cache
-and skips by name when offline.
+`git rm`: every test that reads one skips by name without it, and most
+also know how to download it to a cache (the photometry files' tests do not).
 
 ## `contest-2008-binary.oifits`
 
@@ -84,16 +84,15 @@ says so states no licence, for or against redistribution. The snapshot is a smal
 test fixture, attributed here, called for by the W8.5 item text. **Not yet
 confirmed by Peter Scicluna, so the files are not in this branch: they are
 held on the local branch `w8.5-photometry-filter-library` and join the
-repository on his word. Until then the tests that read them download the
-same data to a cache, or skip when offline.**
+repository on his word. Until then the tests that read them skip
+(the others run on invented data in the same layout); nothing is downloaded.**
 
 *This research has made use of the SVO Filter Profile Service "Carlos Rodrigo",
 funded by MCIN/AEI/10.13039/501100011033/ through grant PID2023-146210NB-I00*
 (Rodrigo et al. 2012, 2020, 2024).
 
 **Verifying.** `cd tests/data/svo && sha256sum -c SHA256SUMS`; the tests check it
-too. Without the directory the tests
-download the same filters to a cache, or skip when offline.
+too when the directory is present.
 
 ## `hd105_vizier_sed.vot`
 
@@ -110,5 +109,5 @@ the CDS from public catalogues. VizieR asks that the service and the catalogues
 used be cited (Ochsenbein, Bauer & Marcout 2000, *A&AS* 143, 23). **Not yet
 confirmed by Peter Scicluna, so the files are not in this branch: they are
 held on the local branch `w8.5-photometry-filter-library` and join the
-repository on his word. Until then the tests that read them download the
-same data to a cache, or skip when offline.**
+repository on his word. Until then the tests that read them skip
+(the others run on invented data in the same layout); nothing is downloaded.**

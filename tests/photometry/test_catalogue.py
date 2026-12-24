@@ -29,17 +29,9 @@ from ampere.photometry import (
     read_photometry,
 )
 
-from .conftest import svo_snapshot
+from .conftest import DATA, VIZIER, Reply
 
-DATA = Path(__file__).resolve().parents[1] / "data"
 HD105 = DATA.parents[1] / "examples" / "star_disc"
-VIZIER = DATA / "hd105_vizier_sed.vot"
-SNAPSHOT = svo_snapshot()
-
-
-@pytest.fixture
-def snapshot() -> FilterLibrary:
-    return FilterLibrary(cache=SNAPSHOT, offline=True)
 
 
 def table(**columns: object) -> Table:
@@ -63,7 +55,7 @@ class TestAUsersTable:
         assert points.filters[0] == "STROMGREN_B" and points.filters[-1] == "ATCA/ATCA.9mm"
 
     def test_a_csv_with_its_own_columns_names_and_limits(
-        self, snapshot: FilterLibrary, tmp_path: Path
+        self, synthetic: FilterLibrary, tmp_path: Path
     ) -> None:
         # HD 105's CSV: units only in the column names, filters by private codes.
         rows = (HD105 / "HD105_SED.csv").read_text().splitlines()
@@ -80,7 +72,7 @@ class TestAUsersTable:
                 "2MASS_Ks": "2MASS/2MASS.Ks",
                 "APEX_LBCA": "APEX/LABOCA.870",
             },
-            library=snapshot,
+            library=synthetic,
         )
         assert list(points.filters)[-1] == "APEX/LABOCA.870"
         assert points.values[-1] == 1.07e-2 and points.uncertainty[-1] == 5.9e-3
@@ -90,13 +82,13 @@ class TestAUsersTable:
         assert points.meta["n_upper_limits"] == 1
 
     def test_the_result_composes_and_the_limit_is_scored_as_one(
-        self, snapshot: FilterLibrary
+        self, synthetic: FilterLibrary
     ) -> None:
         from ampere.backends.reference import PowerLaw
 
-        points, censoring = read_photometry(table(upper_limit=[False, True]), library=snapshot)
+        points, censoring = read_photometry(table(upper_limit=[False, True]), library=synthetic)
         grid = np.geomspace(1.0, 2.0, 500)
-        step = SyntheticPhotometry.from_library(list(points.filters), grid, library=snapshot)
+        step = SyntheticPhotometry.from_library(list(points.filters), grid, library=synthetic)
         model = PowerLaw(grid, norm=st.uniform(0.0, 10.0), index=0.0, reference_wavelength=1.5)
         likelihood = Likelihood(GaussianFamily(), IndependentNoise(), censoring=censoring)
         problem = FittingProblem(model, {"sed": Dataset(points, Instrument([step]), likelihood)})
@@ -104,28 +96,28 @@ class TestAUsersTable:
         expected = st.norm.logpdf(4.0, 3.9, 0.1) + st.norm.logcdf((3.0 - 3.9) / 0.2)
         assert got == pytest.approx(expected, rel=1e-6)
 
-    def test_fluxes_come_out_in_jansky(self, snapshot: FilterLibrary) -> None:
+    def test_fluxes_come_out_in_jansky(self, synthetic: FilterLibrary) -> None:
         mixed = table(flux=[4000.0, 3000.0] * u.mJy)
-        points, _ = read_photometry(mixed, library=snapshot)
+        points, _ = read_photometry(mixed, library=synthetic)
         assert points.unit == u.Jy
         assert points.values == pytest.approx([4.0, 3.0]) and points.uncertainty[0] == 0.1
 
     def test_a_saved_librarys_own_name_beats_vizier_s_meaning(
-        self, snapshot: FilterLibrary, tmp_path: Path
+        self, synthetic: FilterLibrary, tmp_path: Path
     ) -> None:
-        snapshot.add(snapshot["2MASS/2MASS.J"].renamed("WISE:W1"))
-        path = snapshot.save(tmp_path / "filters.json")
-        for held in (snapshot, path):
+        synthetic.add(synthetic["2MASS/2MASS.J"].renamed("WISE:W1"))
+        path = synthetic.save(tmp_path / "filters.json")
+        for held in (synthetic, path):
             points, _ = read_photometry(table(filter=["WISE:W1", "2MASS/2MASS.J"]), library=held)
             assert list(points.filters) == ["WISE:W1", "2MASS/2MASS.J"]
 
 
 class TestRefusals:
     def test_an_unknown_filter_is_refused_with_its_near_matches(
-        self, snapshot: FilterLibrary
+        self, synthetic: FilterLibrary
     ) -> None:
         with pytest.raises(UnknownFilterError, match=r"'2mass/2mass\.j'.*'2MASS/2MASS\.J'"):
-            read_photometry(table(filter=["2mass/2mass.j", "2MASS/2MASS.H"]), library=snapshot)
+            read_photometry(table(filter=["2mass/2mass.j", "2MASS/2MASS.H"]), library=synthetic)
 
     @pytest.mark.parametrize(
         ("columns", "keywords", "reason"),
@@ -146,36 +138,40 @@ class TestRefusals:
     )
     def test_each_ambiguity_is_named(
         self,
-        snapshot: FilterLibrary,
+        synthetic: FilterLibrary,
         columns: dict[str, object],
         keywords: dict[str, object],
         reason: str,
     ) -> None:
         with pytest.raises(PhotometryError, match=reason):
-            read_photometry(table(**columns), library=snapshot, **keywords)  # type: ignore[arg-type]
+            read_photometry(table(**columns), library=synthetic, **keywords)  # type: ignore[arg-type]
 
     def test_a_missing_file(self) -> None:
         with pytest.raises(FileNotFoundError, match=r"nowhere.csv"):
             read_photometry("nowhere.csv")
 
-    def test_a_row_without_an_uncertainty_is_masked_loudly(self, snapshot: FilterLibrary) -> None:
+    def test_a_row_without_an_uncertainty_is_masked_loudly(self, synthetic: FilterLibrary) -> None:
         with pytest.warns(UserWarning, match=r"read_photometry.*\['2MASS/2MASS\.H'\]"):
-            points, _ = read_photometry(table(uncertainty=[0.1, np.nan] * u.Jy), library=snapshot)
+            points, _ = read_photometry(table(uncertainty=[0.1, np.nan] * u.Jy), library=synthetic)
         assert points.mask is not None and list(points.mask) == [False, True]
         assert points.meta["n_masked"] == 1
 
 
-@pytest.mark.skipif(not VIZIER.is_file(), reason=f"no {VIZIER.name}")
 class TestVizieR:
-    """The service's own reply for HD 105 (``tests/data/README.md``)."""
+    """A table in the service's layout, and its own reply for HD 105 where present."""
 
+    @pytest.mark.skipif(not VIZIER.is_file(), reason=f"tests/data/{VIZIER.name} is absent")
     def test_the_fixture_is_the_one_the_readme_describes(self) -> None:
         digest = hashlib.sha256(VIZIER.read_bytes()).hexdigest()
         assert digest in (DATA / "README.md").read_text()
 
-    def test_a_catalogue_is_read_and_its_names_translated(self, snapshot: FilterLibrary) -> None:
+    def test_a_catalogue_is_read_and_its_names_translated(
+        self, synthetic: FilterLibrary, vizier_reply: Reply
+    ) -> None:
         points, censoring = read_photometry(
-            VIZIER, catalogues=["II/328/allwise", "II/297/irc", "II/311/wise"], library=snapshot
+            vizier_reply.path,
+            catalogues=["II/328/allwise", "II/297/irc", "II/311/wise"],
+            library=synthetic,
         )
         assert censoring is None
         assert sorted(points.filters) == [
@@ -187,44 +183,50 @@ class TestVizieR:
         ]
         at = dict(zip(points.filters, points.values, strict=True))
         # W2 is in both WISE releases; the first catalogue listed wins.
-        assert at["WISE/WISE.W2"] == pytest.approx(0.694, rel=1e-6)
-        assert at["AKARI/IRC.S9W"] == pytest.approx(0.223, rel=1e-6)
-        assert points.meta["n_rows"] == 427
+        assert at["WISE/WISE.W2"] == pytest.approx(vizier_reply.w2, rel=1e-6)
+        assert at["AKARI/IRC.S9W"] == pytest.approx(vizier_reply.s9w, rel=1e-6)
+        assert points.meta["n_rows"] == vizier_reply.n_rows
         assert set(points.meta["catalogues"]) == {"II/328/allwise", "II/297/irc"}
 
     def test_the_whole_table_is_refused_with_the_way_to_choose(
-        self, snapshot: FilterLibrary
+        self, synthetic: FilterLibrary, vizier_reply: Reply
     ) -> None:
         with pytest.raises(PhotometryError, match=r"several rows.*catalogues="):
-            read_photometry(VIZIER, library=snapshot)
+            read_photometry(vizier_reply.path, library=synthetic)
 
-    def test_a_catalogue_that_is_not_there(self, snapshot: FilterLibrary) -> None:
+    def test_a_catalogue_that_is_not_there(
+        self, synthetic: FilterLibrary, vizier_reply: Reply
+    ) -> None:
         with pytest.raises(PhotometryError, match=r"no rows from.*II/999/x.*II/328/allwise"):
-            read_photometry(VIZIER, catalogues=["II/999/x"], library=snapshot)
+            read_photometry(vizier_reply.path, catalogues=["II/999/x"], library=synthetic)
 
-    def test_an_ambiguous_vizier_name_is_refused_until_said(self, snapshot: FilterLibrary) -> None:
+    def test_an_ambiguous_vizier_name_is_refused_until_said(
+        self, synthetic: FilterLibrary, vizier_reply: Reply
+    ) -> None:
         # The 2MASS catalogue's own rows are labelled Johnson:J, H and K.
         with pytest.raises(UnknownFilterError, match="Johnson:J"):
-            read_photometry(VIZIER, catalogues=["II/246/out"], library=snapshot)
+            read_photometry(vizier_reply.path, catalogues=["II/246/out"], library=synthetic)
         said = {
             f"Johnson:{a}": f"2MASS/2MASS.{b}" for a, b in (("J", "J"), ("H", "H"), ("K", "Ks"))
         }
-        points, _ = read_photometry(VIZIER, catalogues=["II/246/out"], names=said, library=snapshot)
+        points, _ = read_photometry(
+            vizier_reply.path, catalogues=["II/246/out"], names=said, library=synthetic
+        )
         assert points.n_samples == 3
 
     def test_the_query_is_the_services_and_its_reply_reads(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, vizier_reply: Reply
     ) -> None:
         asked: list[str] = []
 
         def serve(url: str, **kwargs: object) -> bytes:
             asked.append(url)
-            return VIZIER.read_bytes()
+            return vizier_reply.path.read_bytes()
 
         monkeypatch.setattr(library, "_download", serve)
         got = query_vizier_sed("HD 105", radius=3 * u.arcsec, server="vizier.example")
         assert asked == ["https://vizier.example/viz-bin/sed?-c=HD+105&-c.rs=3"]
-        assert len(got) == 427
+        assert len(got) == vizier_reply.n_rows
 
     def test_a_reply_that_is_not_a_table_and_a_dead_server_are_named(
         self, monkeypatch: pytest.MonkeyPatch
