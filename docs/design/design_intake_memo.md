@@ -7,8 +7,9 @@ index) against the merged code at `519ceaa` (master = origin/master — the
 commit the crosswalk was written against, so nothing has moved under it) and
 against `DEVELOPMENT_PLAN.md` §5–§7 and `WORK_ITEMS.md`'s ruled Phase 8. The
 folder is not in the repository and is not copied into it; this memo quotes
-what it needs. Nothing here changes a ruled item, `WORK_ITEMS.md`, the plan
-or a frozen contract — §6 lists the decisions and §5 drafts the texts for
+what it needs. As first written nothing here changed a ruled item, `WORK_ITEMS.md` or the
+plan; after Peter's rulings of 2026-12-24 the branch applies them there
+(§5 says what was lifted), and no frozen contract is touched — §6 lists the decisions and §5 drafts the texts for
 Peter to lift once ruled. ENFR and CF-NPE are ruled
 (`amortised_evidence_memo.md`, D1–D13) and are not reopened.*
 
@@ -149,9 +150,11 @@ What this adds to the note and the crosswalk:
   acceptance rule of "shift below 0.3σ" is therefore a rule about the
   *emulator*, which the error model cannot meet for it — the two
   quantities need separate lines (H1, reworded below).
-- **The modes over-cover the parameters they protect.** rms z of 0.5–0.7
-  in Teff and log Z on both star sets, against a standard error of about
-  0.18 at 16 stars: the widening is somewhat more than the error needs. K
+- **The modes over-cover the parameters they protect.** rms z of
+  0.74 and 0.86 in Teff and log Z on the original stars (16 modes; 0.65
+  and 0.81 with 64) and 0.61 and 0.49 on the new ones, against a standard
+  error of about 0.18 at 16 stars: over-coverage is clear on the new stars
+  and weak on the original ones. K
   unit-variance modes estimated from 500 spectra are a blunt prior; a
   fitted amplitude on them, or D6's finite-sample correction, is the
   obvious refinement and is untested.
@@ -268,10 +271,14 @@ moved in" — through one shared helper. `_bounded_entries` is untouched.
 Under that rule the example's lower threshold moves from 0.011 to
 `1e-3 × 10^(0.004) ≈ 0.00101`, and the upper one from 9.990 to 9.908. The
 existing rows are unaffected in kind: `tests/inference/test_optimise.py:312`
-uses `loguniform(1e-16, 1e-14)` (two decades — it switches to the log rule,
-so its pins need re-deriving), the half-line rows (`:397–400`) do not
-change, and `tests/examples/test_ngc6302.py:498–500` asserts a count that
-can only fall.
+uses `loguniform(1e-16, 1e-14)` but tests `_Coordinates` alone, which does
+not change (corrected after review: it has no saturation pin to
+re-derive), the half-line rows (`:397–400`) do not change, and
+`tests/examples/test_ngc6302.py:498–500` asserts a count that does not
+move, since none of that problem's boxes is a positive one spanning a
+decade. The rule is a trade at the upper end, not a pure reduction: 9.95 on
+the example is unflagged today and flagged under it, and it applies to a
+wide positive `uniform` box as well.
 
 **The docs sentence.** `docs/source/reading_the_diagnostics.rst:78` ("under
 the permissive prior the normalisation runs to its bound… which is why
@@ -480,13 +487,13 @@ other two by their summaries and the sections named.
 | 2e | The rest of the June retrieval plans (RA-SBI, the HDF5 database, the token encoding) | **Reject** | Overtaken by v2's training-set format, artefact store and frozen encoding; no customer, nothing tested | — | — |
 | 3 | Per-sample coordinates in the training set | **Defer; keep §11** | A frozen contract, a deliberate property, and the writer already names the route (one set per grid). The one case it cannot serve — per-simulation offsets from an adaptive-grid code — has no customer in Phase 8 | Hook: XS | W8.3 (H3); revisit at Phase 9 if an adaptive-grid simulator arrives |
 | 6 | `saturated_bounds` on a log-uniform box | **Adopt** | A reproduced defect in released code (`1.0.0b2`) that changes a default start silently; the fix reuses a rule already in the file | S | A new Phase 8 filler (§5.2); not W8.13, whose lines change no behaviour |
-| 7a | Unobserved state channels in the bank | **Adopt as a recipe** | Works today on the reference path | S (a docs paragraph and one conformance-style row per backend) | W8.4's docs, or W8.13's successor; question for W8.3 (H4) |
+| 7a | Unobserved state channels in the bank | **Adopt as a recipe** | Works today on the three backends (§2.5; a state channel on its own grid shown on the reference path only) | S (a docs paragraph and one conformance-style row per backend) | W8.4's docs, or W8.13's successor; question for W8.3 (H4) |
 | 7b | Emulate `T_d(r)` and optical depth beside the spectrum | **Question for W8.3** | Plan horizon (c) already says an emulator "satisfies the same contract (channels included)" (`DEVELOPMENT_PLAN.md:1082–1083`), so a multi-channel emulator is in scope; whether the first cut builds it is the memo's call | — | W8.3 (H4) |
 | 7c | The NESS sub-mm opacity test | **Not a plan item** | A science experiment on user data; it becomes possible once 7a is documented | — | Peter's (the U Ant / NESS work) |
 | 4a | Proportional-noise whitening on the rotated route, with a declared `channel_scale=` | **Adopt** | Exact (checked here), small, no new solver; lifts the commonest reason a joint group falls off the O(N) path — a per-channel inflation | S | Phase 9, with 4b (§5.4); a Phase 8 filler only if a Phase 8 example needs it, and none does |
 | 4b | The semiseparable route for joint channels on any 1-D sampling | **Adopt, reference backend first** | Exact (reproduced here), reuses the recursions unchanged, lifts three recorded §15 limits, and is the noise-side route to a model-error term shared across instruments | M–L | Phase 9, first wave (§5.4) |
 | 5 | The exact Kronecker solver, with the Schur complement for masks | **Probe first** | The algebra is right; the question is the customer — exact only for separable noise, so the cube's noise model decides whether this, a preconditioned iterative solve, or both are built | L | Phase 9, with the IFU cube (§5.5); in-house, a new class, not `luas` and not the SKI slot |
-| 8 | A stored noise-free prediction per draw | **Adopt** | A real gap in the derived groups, found by a real consumer; the values are already computed and thrown away | S | Phase 9's first housekeeping, or a Phase 8 filler on Peter's word (§5.6) |
+| 8 | A stored noise-free prediction per draw | **Adopt** | A real gap in the derived groups, found by a real consumer; the values are already computed and thrown away | S | **Phase 8 filler W8.19** (ruled 2026-12-24; drafted in §5.6) |
 | 9a | The run viewer | **Keep outside the package** | Its point is that a collaborator needs no ampere install; in the package it would add marimo and altair to nobody's benefit | — | Peter's repository of choice; the docs link to it |
 | 9b | The kernel-priors companion and the marimo audit | **Defer** | The audit's own answer is "most pages stay static"; the one strong candidate needs a slim install (W8.5's D13) and a `-W`-safe embedding first | M when taken | Phase 10's cookbook, revisited after D13 |
 | 10 | "Fit native pixels; do not regrid or coadd resolved spectra" | **Adopt** | True for a reason that needs no toy (interpolation smooths lines and correlates noise), and ampere's chain already supports the right thing | XS | A hook on W8.11 (§5.7) |
@@ -612,7 +619,7 @@ one into the other would reopen a ruled item for no saving. Kept apart.
 
 ## 5. Draft texts
 
-Kept here as drafted. **Lifted 2026-12-24 on Peter's rulings:** H1–H5 into W8.3's text (as one hooks block, with D2's option A in its acceptance), §5.2 as W8.18, §5.3 and D2's option B into W8.4, §5.7 into W8.11, D15's sentence into W8.13, the twin's repair into the waves paragraph. §5.4–5.6 stay here for Phase 9's drafting (D9–D12 open); `horizon_beyond_phase7.md` §9 points at them.
+Kept here as drafted. **Lifted 2026-12-24 on Peter's rulings:** H1–H5 into W8.3's text (as one hooks block, with D2's option A in its acceptance), §5.2 as W8.18, §5.3 and D2's option B into W8.4, §5.7 into W8.11, D15's sentence into W8.13, the twin's repair into the waves paragraph. §5.6 as W8.19 (D12). §5.4–5.5 stay here for Phase 9's drafting (D9–D11 open); `horizon_beyond_phase7.md` §9 points at them.
 
 ### 5.1 Hooks for W8.3 (the emulator memo)
 
@@ -630,7 +637,7 @@ M2 methodology measures whether it did"):
 > head's predictive covariance over the weights; acceptance is two
 > separate quantities, each with a threshold the memo sets — the
 > **posterior shift the emulator induces through the real instrument
-> chain** (a property of the emulator, which no error model repairs) and
+> chain** (a property of the emulator, which an error model reduces but does not remove) and
 > the **coverage and the widening** under the error model (what honesty
 > costs).
 
@@ -830,7 +837,7 @@ on acquisition):
   — the diagonal route's failure and the modes' behaviour are now measured
   on the toy — and narrows the probe to the two things the toy cannot
   say. **Recommended: the probe in W8.3.**
-  **Ruled 2026-12-24 (Peter), after the options were set out again: option A in W8.3 and option B in W8.4.** A — on the repaired twin, the log g = 4.5 plane held out (52 spectra), fitted through the twin's two instruments under four error models, rms z and coverage against the known parameters (PHOENIX has no truth between nodes, so there is no exact-model fit to measure a shift from). B — in W8.4's acceptance: a cheap analytic model emulated through the package class, with the exact reference, the GP noise component against the shared coefficients, at least thirty-two objects. W8.3 stays M.
+  **Ruled 2026-12-24 (Peter), after the options were set out again: option A in W8.3 and option B in W8.4.** Later the same day, on his word to address it, option A gained a second hold-out (every other Teff node) as a separate test of the Teff axis, and after an adversarial review its objects and budget were pinned (the twin's fixed `feh` and `U(6000, 8000)` Teff prior do not cover the held-out plane as it stands; 32 objects per hold-out; log g out of the verdict; W8.4's study on two emulators). A — on the repaired twin, the log g = 4.5 plane held out (52 spectra), fitted through the twin's two instruments under four error models, rms z and coverage against the known parameters (PHOENIX has no truth between nodes, so there is no exact-model fit to measure a shift from). B — in W8.4's acceptance: a cheap analytic model emulated through the package class, with the exact reference, the GP noise component against the shared coefficients, at least thirty-two objects. W8.3 stays M.
 
 - **D3 — the architecture hook (H2).** Basis and head separated, the
   local-surrogate baseline, the separable network as one row with a PCA
@@ -929,8 +936,6 @@ on acquisition):
   the plan? **Recommended: one sentence under D12's preparation list**; it
   changes no item.
   **Ruled 2026-12-24 (Peter): yes** — the sentence is in Phase 8's D12.
-- **D12, sharpened.** The only reason to pull the `predictions` group into
-  Phase 8 is collaborators using the run viewer during the U Ant paper.
 
 ## 7. What was not done
 
@@ -957,7 +962,7 @@ on acquisition):
 
 ## Appendix A. The runs made for this memo
 
-Both on `519ceaa` in the dev environment; neither is in the repository
+All on `519ceaa` (the dev environment unless a run says otherwise); none is in the repository
 beyond this listing.
 
 **A.1 An unobserved channel through the training set (§2.5).**

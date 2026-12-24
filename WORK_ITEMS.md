@@ -4428,7 +4428,9 @@ row (a §4 kind addition and five transformation additions). **Recorded,
 not built**: `PSFConvolution` on `Cube` and a `SpectralResponse` step on a
 cube's velocity axis (the IFU item's, Phase 9); the primary-beam taper on
 the uv route; the discrete Hankel transform. **Depends:** W7.0 (merged);
-**W8.16** (the covariance component — lands first); W8.12 for the ACA
+**W8.16** (the covariance component — lands first); **W8.19** before the
+U Ant example is written (its archived runs store the `predictions`
+group; added 2026-12-24); W8.12 for the ACA
 table (else the map route alone). **Accept:** the conformance columns
 green on the three backends; U Ant's three routes agreeing at the engines'
 tolerance with the numbers pinned over three seeds on the synthetic twin;
@@ -4468,12 +4470,10 @@ passes through every dataset's instrument chain and is correlated across
 datasets by construction (a per-dataset noise component is not) —
 including the case where the modes are the emulator's own basis and their
 covariance is the head's predictive covariance over the weights — and
-states which route is the default and when; the semiseparable joint-noise
-route (the memo's §5.4, Phase 9) is named as the noise-side way to the
-same cross-dataset correlation; (b) *acceptance is two quantities*, each
+states which route is the default and when; (b) *acceptance is two quantities*, each
 with a threshold the memo sets: the posterior shift the emulator induces
-through the real instrument chain (a property of the emulator, which no
-error model repairs) and the coverage and the widening under the error
+through the real instrument chain (a property of the emulator, which an
+error model reduces but does not remove) and the coverage and the widening under the error
 model (what honesty costs) — the memo's §2.1a measured, on a toy, a
 diagonal term failing and sixteen modes calibrating by widening two- to
 threefold; (c) *the architecture table* separates the basis (PCA on a
@@ -4496,17 +4496,33 @@ as W6.11 was. **Depends:** the PHOENIX twin's repair (the waves paragraph;
 every probe measures against the twin). **Accept:** the memo with its
 decision list; two probes against the PHOENIX prototype (`examples/phoenix_star`)
 showing the contract fits it, **and the error-model probe (D2, option A)**:
-the repaired twin retrained without the log g = 4.5 plane, the 52 held-out
-true spectra observed through the twin's two instruments and fitted under
-four error models — none, `FractionalModelNoise`, a GP component per
-dataset, the GP head's predictive covariance over the PCA weights carried
-as shared coefficients — reporting rms z against the known parameters and
-coverage from converged fits (PHOENIX has no truth between nodes, so no
-shift from an exact fit: that is W8.4's row). That hold-out trains on two
-log g nodes a dex apart and so bounds the shipped emulator's error from
-above; a second hold-out — every other Teff node, all three log g planes
-kept — bounds it from below and tests the axis the SED depends on most,
-and the probe reports both; no package code.
+the repaired twin retrained (the PCA basis and the GPs both) without the
+log g = 4.5 plane, held-out true spectra observed through the twin's two
+instruments and fitted under four error models — none,
+`FractionalModelNoise`, a GP component per dataset, the GP head's
+predictive covariance over the PCA weights carried as shared coefficients
+— reporting rms z against the known parameters and coverage (PHOENIX has
+no truth between nodes, so no shift from an exact fit: that is W8.4's
+row). *The objects*: the twin fixes `feh` as a buffer and takes
+`teff ~ U(6000, 8000)`, so the probe builds its own problem — `feh` held
+at each object's true node value, the Teff prior widened to the grid's
+5000–8000 K — and uses the held-out nodes strictly inside that range
+(24 per metallicity, 48 in all), 32 of them drawn with a recorded seed.
+Every held-out truth has log g = 4.5, the centre of its `U(4, 5)` prior, so
+log g's rms z is reported and is **not** part of the verdict; Teff,
+luminosity and extinction are. *A second hold-out, a separate test of the
+Teff axis* (added 2026-12-24 with Peter's word to address it): every other
+Teff node held out, all three log g planes kept, the same four error
+models, 32 objects on the same terms. It doubles the Teff spacing, so it
+too is harsher than the shipped emulator on its axis; neither hold-out
+bounds the shipped emulator's error from below, and the memo says so.
+*The budget*: 2 × 32 × 4 = 256 fits. The engine is named in the memo with
+its convergence verdict per fit (the twin's own torch NUTS run took five
+hours and did not converge — `phoenix_star.py`'s docstring — so the
+ensemble route from the optimiser's mode is the expected one);
+unconverged fits are reported, not dropped; if the set would exceed a day
+of wall clock the probe runs 16 objects per hold-out and says so. No
+package code.
 
 ### W8.4 — `EmulatedModel` and `train_emulator` [L; Opus] (after W8.3; D2)
 The memo executed: `ampere.core.EmulatedModel` present on the three
@@ -4533,9 +4549,10 @@ section carries the recipe for physical state — a model returns the
 quantities a later stage would need as extra channels that no dataset
 binds, written to the training set beside the observed ones and read back
 by `TrainingSet.result`. **Depends:** W8.3 ruled. **Accept:** the
-error-model study's table pinned as rows (the default error model
-calibrated where no error model is not; the induced shift under W8.3's
-threshold); one row per backend showing an unobserved channel surviving
+error-model study's table pinned as rows on two emulators of the analytic
+model — a deliberately coarse one (the default error model calibrated
+where no error model is not) and one trained to the shipped standard (the
+induced shift under W8.3's threshold with no error model); one row per backend showing an unobserved channel surviving
 lowering and the batched path; the conformance rows (the
 emulated blackbody against the native one inside the declared error on
 every backend); the carbon-star example's two routes agreeing at the
@@ -4901,18 +4918,29 @@ helper gives a boxed coordinate's position in `[0, 1]` — the normalised
 logarithm where `_Coordinates` uses it, the normalised value otherwise —
 and both callers use it; `_bounded_entries` and the half-line case are
 unchanged. The docstring and `optimisers.rst`'s paragraph say which
-measure applies. **Not in scope:** a prior-CDF measure (it would move the
+measure applies. The rule is `_Coordinates`'s, so it applies to every
+positive box spanning a decade whatever the prior's family (a wide
+`uniform` too), and it is a trade at the upper end: the flagged zone
+there widens (on the example from above 9.990 to above 9.908 — a value of
+9.95 is not flagged today and will be). **Not in scope:** a prior-CDF measure (it would move the
 half-normal rows and the half-line reference; recorded as the
 alternative), any change to `SATURATION_TOLERANCE`. **Depends:** nothing.
-**Accept:** the memo's five-row table as a test (no flag at 0.005, 0.008,
-0.010; a flag within `1e-3` of either end in the logarithm); the
-default-start row — `EmceeEngine` on that problem at truth 0.008 records
-`ampere_start_kind` `"optimum"`, not `"mixed"`; `test_optimise.py`'s
-existing saturation rows green with the `loguniform(1e-16, 1e-14)` pins
-re-derived and justified; `test_ngc6302`'s saturated count unchanged or
-lower; `reading_the_diagnostics.rst`'s "the normalisation runs to its
+**Accept:** the memo's five-row table as a test, on the problem the memo
+reproduced it with — a one-parameter model `norm × λ` on
+`λ = [1, 2, 3, 4]` micron, `norm ~ loguniform(1e-3, 10)`, noise-free data
+at the truth with σ of one per cent of it, `seed=1`, `optimise(problem,
+starts=2)` — no flag at truths 0.005, 0.008, 0.010, 0.012 and 0.05; a flag
+within `1e-3` of either end in the logarithm, and the upper-end row (9.95
+flagged, 9.90 not); the default-start row — `EmceeEngine` on that problem
+at truth 0.008 records `ampere_start_kind` `"optimum"`, not `"mixed"`;
+`test_optimise.py`'s existing rows pass **unedited** (the
+`loguniform(1e-16, 1e-14)` row tests `_Coordinates` alone, which does not
+change) and the new rows are added beside them; `test_ngc6302`'s saturated
+count unchanged (none of its boxes is a positive one spanning a decade);
+an amendment to the W7.6 row of the plan's decision log, which records the
+flag as "within `tolerance × (upper − lower)` of either end"; `reading_the_diagnostics.rst`'s "the normalisation runs to its
 bound" re-derived (is `model.norm` still named?) and the page corrected if
-not; a changelog line under "Unreleased"; gates dev (+ the examples leg).
+not; a changelog line under an "Unreleased" section (created if absent); gates dev (+ the examples leg).
 
 ### W8.19 — `add_predictions`: the model per retained draw [S; Sonnet] (added 2026-12-24 on Peter's ruling of the design-intake memo's D12; a filler; `docs/design/design_intake_memo.md` §2.7 and §5.6)
 A run stores noisy replicates (`posterior_predictive`), standardised
@@ -4926,8 +4954,12 @@ at the observed coordinates. A reserved derived group `predictions` beside
 retained draw, each dataset's `predicted_d(θ_k)` at the observed
 coordinates in the data's own units, masked samples included; and with
 `channels=True`, each model channel on the model's own grid (the intrinsic
-curve a "model over data" figure wants). `component=` as the other three
-take it. `plot_posterior_predictive` gains the model band from the group
+curve a "model over data" figure wants). Variables are named as
+`residuals` names its own (one per dataset label), and a model channel as
+`<model>.<channel>`, the training set's convention, with its coordinate
+beside it; `component=` applies to the per-dataset variables as the other
+three take it and not to the channels; a failed draw stores a NaN row, as
+its siblings do. `plot_posterior_predictive` gains the model band from the group
 when present. A §4.6 addition with its decision-log row; no schema bump if
 the reserved list is open (check, as W8.17 does, and bump with the row if
 not). The U Ant analysis skeleton (W8.2; Phase 8's D12) stores the group
@@ -4937,19 +4969,19 @@ group against a direct `Dataset.predict` at three draws;
 `observed − predictions` reproducing the unstandardised residuals; a masked
 sample carried, not NaN; `channels=True` giving the model's grid, not the
 data's; a file with the group opened by xarray and h5netcdf alone with no
-ampere import; `results.md` §7 and the results page amended; a changelog
-line; gates dev.
+ampere import; `results.md` §7 and §8's plot table and the results page
+amended; a changelog line; gates dev.
 
 **Ordering and waves** (two agents at a time; Fable's memo between
 waves). **Before wave 1 (design-intake memo D4, ruled 2026-12-24): the
 PHOENIX twin's repair**, the housekeeping ruled 2026-12-07, on a branch of
 its own (`phase8-phoenix-twin-repair`; S; Sonnet) —
-`examples/phoenix_star/train_emulator.py` takes the paper retrain's one
-change (the length scales in log g and [Fe/H] bounded below by the grid
-spacing; `examples/examples_paper/phoenix_emulator_paper.py` is the
+`examples/phoenix_star/train_emulator.py` takes the paper retrain's
+changes (the length scales in log g and [Fe/H] bounded below by the grid
+spacing, with the ceiling and the optimiser's start it moves to suit; `examples/examples_paper/phoenix_emulator_paper.py` is the
 source) and its held-out log g = 4.5 plane check, the `.npz` retrained
-from the cached grid, `FNU_FACTOR` corrected to `3.34e4` in the twin and
-in `examples/star_disc/`, the docstring's error figures and the two test
+from the cached grid, `FNU_FACTOR` corrected to `3.34e4` in the twin (which
+`examples/star_disc/` imports — it has no copy of its own), the docstring's error figures and the two test
 modules re-pinned; the frozen legacy copies of the constant
 (`ampere/legacy/models/QuickSED.py`, `examples/star_disc.py`) are left as
 they are and `legacy.rst` records the constant as documented, not fixed
