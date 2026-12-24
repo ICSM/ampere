@@ -4987,7 +4987,9 @@ modules re-pinned; the frozen legacy copies of the constant
 (`ampere/legacy/models/QuickSED.py`, `examples/star_disc.py`) are left as
 they are and `legacy.rst` records the constant as documented, not fixed
 (ruled 2026-12-24: the legacy files will be superseded), in the same
-branch;
+branch, with one changelog line under an "Unreleased" section (created
+there) covering both legacy notes — this one and the kernel-truncation
+note of `legacy-truncation-note`;
 gates dev, torch and jax. W8.3's probes measure against the repaired
 twin. Wave 1 (**D4 amended 2026-10-22**): **W8.0** (ForeignModel) ∥ **W8.5**
 (photometry and the filter library, M — as early as possible for the
