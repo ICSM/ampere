@@ -754,7 +754,9 @@ the corrected inverse-square law and no extinction (``QuickSED`` has none);
 the dust is transcribed exactly from the legacy ``__call__``. The model
 emits two channels, ``"sed"`` and ``"rvs"``, so the Gaia-RVS spectrum is
 modelled on its own grid. The photometry is read with
-:func:`~ampere.photometry.read_photometry`. Two bands with no measured curve
+:func:`~ampere.photometry.read_photometry`, and the Spitzer IRS spectrum the
+legacy script reads with :func:`~ampere.spectroscopy.read_cassis`
+(:ref:`photometry-spectra-cassis`). Two bands with no measured curve
 (ALMA band 6 and ATCA 9 mm) are top-hats that every
 :class:`~ampere.photometry.FilterLibrary` holds, with ``detector="energy"``.
 The CSV's two flagged upper limits (SPIRE 500 micron, and LABOCA 870 micron

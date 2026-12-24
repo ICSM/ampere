@@ -2,8 +2,9 @@ ampere.spectroscopy
 ===================
 
 The observable's front door: the spectral and photometric kinds and their
-families, the reference backend's instrument steps, and the JWST reader, in one
-import. :ref:`photometry-spectra-jwst` in :doc:`photometry_spectra` is the guide.
+families, the reference backend's instrument steps, and the JWST and CASSIS
+readers, in one import. :ref:`photometry-spectra-jwst` and
+:ref:`photometry-spectra-cassis` in :doc:`photometry_spectra` are the guides.
 
 .. automodule:: ampere.spectroscopy
    :no-members:
@@ -12,4 +13,7 @@ The reader
 ----------
 
 .. automodule:: ampere.spectroscopy.jwst
+   :members:
+
+.. automodule:: ampere.spectroscopy.cassis
    :members:

@@ -36,6 +36,12 @@ Unreleased
 * ``examples/star_disc`` places its ALMA, ATCA and LABOCA points at the energy
   detector's pivot wavelength, up to 0.6 per cent from before; their predicted
   fluxes are unchanged.
+* **Spitzer IRS spectra from CASSIS.**
+  :func:`~ampere.spectroscopy.read_cassis` reads a low-resolution
+  ``cassis_yaaar_*.fits`` file into a ``Spectrum``, stitched or one module or
+  order at a time; see :ref:`photometry-spectra-cassis`. ``examples/star_disc``
+  now fits HD 105's IRS spectrum by default (``--no-irs`` leaves it out), so
+  its default fit differs from before.
 
 1.0.0b2 — the second beta
 -------------------------
