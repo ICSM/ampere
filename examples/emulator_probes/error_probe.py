@@ -692,7 +692,25 @@ def main(argv: list[str] | None = None) -> int:
             (args.output / f"objects_{holdout}.json").write_text(
                 json.dumps(objects(holdout, args.output), indent=1)
             )
-            print(json.dumps({k: v for k, v in report.items() if k != "hyper"}, indent=1))
+            error, span = report["held_out_error"], report["residual_variance_in_basis_span"]
+            per_component = " ".join(f"{v:.2f}" for v in report["weight_z_rms_per_component"])
+            print(
+                f"{holdout}: {report['training_nodes']} training and {report['held_out_nodes']} "
+                f"held-out nodes, {report['components']} components, length-scale floors "
+                + ", ".join(f"{v:.3g}" for v in report["length_lower_bounds"])
+            )
+            print(
+                f"  held-out fractional error: A rms {error['rms_a']:.4f} max "
+                f"{error['max_a']:.4f}; B rms {error['rms_b']:.4f} max {error['max_b']:.4f}"
+            )
+            print(
+                f"  held-out residual variance inside the basis: pooled {span['pooled']:.3f}, "
+                f"median node {span['median']:.3f}, lowest node {span['min']:.3f}"
+            )
+            print(
+                f"  weight errors over the head's predictive sigma: rms "
+                f"{report['weight_z_rms']:.2f}; per component {per_component}"
+            )
         return 0
     if args.command == "summarise":
         print(summarise(args.output))
