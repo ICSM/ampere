@@ -72,6 +72,23 @@ class TestTheData:
 
 
 class TestTheModel:
+    def test_the_photosphere_at_marshall_matches_the_observed_near_infrared(self) -> None:
+        # An absolute check of the flux scale against data the emulator never
+        # saw: at HD 105's published parameters and Gaia distance the star
+        # alone gives the observed V, J, H and Ks to a few per cent. With the
+        # conversion constant ten times too large (3.34e5) it was 10x bright.
+        names, flux, _ = generators.read_votable()
+        problem = build_problem(gp=False, limits=False)
+        values = {
+            **QUALIFIED_TRUTH,
+            "rvs.instrument.calibration_scale.scale": 1.0,
+            "model.log_area": -3.0,
+        }
+        predicted = problem.simulate(values).predicted["photometry"].values
+        for band in ("GROUND_JOHNSON_V", "2MASS_J", "2MASS_H", "2MASS_Ks"):
+            index = names.index(band)
+            assert predicted[index] == pytest.approx(flux[index], rel=0.05)
+
     def test_the_dust_term_matches_a_hand_written_reference(self) -> None:
         import astropy.units as u
         from astropy.modeling.physical_models import BlackBody

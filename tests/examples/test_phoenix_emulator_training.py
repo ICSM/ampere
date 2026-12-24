@@ -104,6 +104,20 @@ class TestThePCA:
 
 
 class TestTheGP:
+    def test_the_floors_are_the_grid_spacing_in_standardised_units(self) -> None:
+        _, _, spread = te._standardise(te.grid_nodes())
+        floors = te.length_lower_bounds(spread)
+        assert floors[0] == te.LENGTH_BOUNDS[0]
+        assert np.allclose(floors[1:] * spread[1:], [0.5, 0.5])
+
+    def test_the_fit_respects_the_floors(self) -> None:
+        nodes, log_flux = _toy_grid()
+        _, _, _, weights, _ = te.choose_components(log_flux, 120)
+        lower = np.array([0.05, 3.0, 4.0])
+        hyper, _ = te.fit_all(nodes, weights, lower)
+        assert np.all(hyper[:, :3] >= lower * (1 - 1e-9))
+        assert np.all(hyper[:, :3] <= te.LENGTH_BOUNDS[1] * (1 + 1e-9))
+
     def test_the_fit_interpolates_the_nodes(self) -> None:
         nodes, log_flux = _toy_grid()
         _, _, _, weights, _ = te.choose_components(log_flux, 120)

@@ -71,6 +71,46 @@ class TestTheCommittedEmulator:
             assert np.sqrt(np.mean(fractional**2)) < 0.02
             assert np.max(np.abs(fractional)) <= worst * (1 + 1e-9)
 
+    def test_the_temperature_dependence_survives_between_log_g_nodes(self) -> None:
+        # The grid's log g nodes are 4.0, 4.5 and 5.0. With the log g length
+        # scale free to fall below that spacing, F_nu(0.44) / F_nu(2.2 micron)
+        # ran over a factor of 3.45 from 5500 to 7000 K at log g 4.5 but only
+        # 1.04 at log g 4.4; with the floor, 3.46 and 3.48.
+        model = emulator.PhoenixEmulator()
+
+        def colour_range(logg: float) -> float:
+            colours = []
+            for teff in (5500.0, 7000.0):
+                sed = model(teff=teff, logg=logg, feh=0.0)["sed"]
+                wavelength = sed.spectral_axis.values
+                f_nu = sed.values * wavelength**2
+                blue, red = np.interp(np.log([0.44, 2.2]), np.log(wavelength), np.log(f_nu))
+                colours.append(np.exp(blue - red))
+            return colours[1] / colours[0]
+
+        on_node, between = colour_range(4.5), colour_range(4.4)
+        assert on_node > 3.0
+        assert between == pytest.approx(on_node, rel=0.05)
+
+    def test_a_held_out_log_g_plane_was_predicted_at_training(self) -> None:
+        # Recorded by train_emulator's check (iii): 0.62 % and 0.31 % RMS (the
+        # previous recipe gave 1.23 % and 0.61 % on the same check).
+        provenance = emulator.load_emulator().provenance
+        plane = provenance["logg_plane_held_out"]
+        assert plane["logg"] == 4.5 and plane["held_out"] == 52
+        assert plane["rms_a"] < 0.008 and plane["rms_b"] < 0.004
+        hyper = emulator.load_emulator().hyper
+        floors = np.array(provenance["length_lower_bounds"])
+        assert np.all(hyper[:, :3] >= floors * (1 - 1e-9))
+
+    def test_the_flux_constant_converts_f_lambda_per_angstrom_to_jansky(self) -> None:
+        from astropy import constants
+
+        import astropy.units as u
+
+        derived = (1 * u.erg / u.s / u.cm**2 / u.AA * u.AA**2 / constants.c).to_value(u.Jy)
+        assert emulator.FNU_FACTOR == pytest.approx(derived, rel=2e-3)
+
     def test_the_shape_has_unit_bolometric_flux_on_segment_a(self) -> None:
         result = emulator.PhoenixEmulator()(teff=6000.0, logg=4.5, feh=0.0)
         sed = result["sed"]
