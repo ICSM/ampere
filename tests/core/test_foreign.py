@@ -1,0 +1,256 @@
+"""The foreign function's backend-neutral half (W8.0): declaration, host side, identity."""
+
+from __future__ import annotations
+
+import functools
+import math
+import pickle
+import warnings
+from typing import Any
+
+import astropy.units as u
+import numpy as np
+import pytest
+import scipy.stats as st
+
+from ampere.core import (
+    Dataset,
+    FittingProblem,
+    ForeignFunction,
+    ForeignModel,
+    ForeignOutput,
+    Parameter,
+    PortableModel,
+    Spectrum,
+    TransformationError,
+    negotiate,
+)
+from ampere.core.foreign import callable_identity, foreign_callables
+from ampere.results.provenance import model_fingerprint
+
+GRID = np.array([1.0, 2.0, 4.0])
+
+
+def power(grid: Any, norm: float, index: float) -> Any:
+    if norm < 0:
+        raise ArithmeticError("negative norm")
+    return norm * grid**index
+
+
+def power_stack(grid: Any, norm: Any, index: Any) -> Any:
+    if np.any(norm < 0):
+        raise ArithmeticError("negative norm")
+    return norm[:, None] * grid ** index[:, None]
+
+
+def weights(grid: Any, coefficients: Any) -> Any:
+    return np.polynomial.polynomial.polyval(grid, coefficients)
+
+
+def double(grid: Any, norm: float) -> Any:
+    return 2.0 * norm * grid
+
+
+def single(grid: Any, norm: float) -> Any:
+    return np.asarray(norm * grid, dtype=np.float32)
+
+
+class TestTheDeclaration:
+    def test_the_callable_must_accept_the_arguments(self) -> None:
+        with pytest.raises(TransformationError, match="does not accept"):
+            ForeignFunction(power, ["norm", "slope"])
+
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            ({"jacobian": "finite-difference"}, "explicit step"),
+            ({"jacobian": "autodiff"}, "finite-difference"),
+            ({"step": 0.1}, "belongs to"),
+            ({"jacobian": "finite-difference", "step": 0.0}, "non-zero"),
+            ({"jacobian": "finite-difference", "step": {"norm": 0.1}}, "step= names"),
+            ({"dtype": "int64"}, "float64 or float32"),
+        ],
+    )
+    def test_a_bad_declaration_is_refused(self, kwargs: dict[str, Any], match: str) -> None:
+        with pytest.raises(TransformationError, match=match):
+            ForeignFunction(power, ["norm", "index"], **kwargs)
+
+    @pytest.mark.parametrize(
+        ("fn", "match"),
+        [
+            (lambda grid, norm: norm * grid[:2], "returned shape"),
+            (single, "returned dtype float32"),
+            (lambda grid, norm: norm * grid * u.Jy, "Quantity"),
+        ],
+        ids=["shape", "dtype", "quantity"],
+    )
+    def test_an_output_that_breaks_the_declaration_is_refused(self, fn: Any, match: str) -> None:
+        with pytest.raises(TransformationError, match=match):
+            ForeignFunction(fn, ["norm"], version="t")(GRID, {"norm": 1.0})
+
+    def test_a_declared_float32_is_promoted(self) -> None:
+        found = ForeignFunction(single, ["norm"], dtype="float32")(GRID, {"norm": 2.0})
+        assert found.dtype == np.float64
+        np.testing.assert_allclose(found, 2.0 * GRID)
+
+    def test_a_missing_value_is_named(self) -> None:
+        with pytest.raises(TransformationError, match="index"):
+            ForeignFunction(power, ["norm", "index"])(GRID, {"norm": 1.0})
+
+
+class TestTheHostSide:
+    """The convention both backends call it by: one leading axis per vmap, one long if unmapped."""
+
+    @pytest.mark.parametrize("vectorised", [False, True])
+    def test_batches_broadcast(self, vectorised: bool) -> None:
+        call = ForeignFunction(
+            power_stack if vectorised else power, ["norm", "index"], vectorised=vectorised
+        )
+        norm, index = np.array([[1.0], [2.0]]), np.array([[0.0, 1.0, 2.0]])
+        found = call.host_values((1, 0, 0), GRID[None, None], norm, index)
+        assert found.shape == (2, 3, 3)
+        np.testing.assert_allclose(found, norm[..., None] * GRID ** index[..., None])
+
+    @pytest.mark.parametrize("vectorised", [False, True])
+    def test_a_mapped_grid(self, vectorised: bool) -> None:
+        call = ForeignFunction(
+            power_stack if vectorised else power, ["norm", "index"], vectorised=vectorised
+        )
+        grids = np.stack([GRID, 2.0 * GRID])
+        found = call.host_values((1, 0, 0), grids, np.array([3.0]), np.array([1.0]))
+        np.testing.assert_allclose(found, 3.0 * grids)
+
+    @pytest.mark.parametrize("vectorised", [False, True])
+    def test_one_declared_failure_costs_one_row(self, vectorised: bool) -> None:
+        call = ForeignFunction(
+            power_stack if vectorised else power,
+            ["norm", "index"],
+            vectorised=vectorised,
+            failures=(ArithmeticError,),
+        )
+        norm = np.array([1.0, -1.0, 2.0])
+        found = call.host_values((1, 0, 0), GRID[None], norm, np.array([1.0]))
+        assert np.isnan(found[1]).all()
+        np.testing.assert_allclose(found[[0, 2]], norm[[0, 2], None] * GRID)
+
+    def test_an_undeclared_failure_propagates(self) -> None:
+        with pytest.raises(ArithmeticError):
+            ForeignFunction(power, ["norm", "index"])(GRID, {"norm": -1.0, "index": 1.0})
+
+    @pytest.mark.parametrize("vectorised", [False, True])
+    def test_finite_differences_cost_one_call_per_parameter(self, vectorised: bool) -> None:
+        rows: list[int] = []
+
+        def counted(grid: Any, norm: Any, index: Any) -> Any:
+            rows.append(int(np.size(norm)))
+            return (power_stack if vectorised else power)(grid, norm, index)
+
+        call = ForeignFunction(
+            counted,
+            ["norm", "index"],
+            jacobian="finite-difference",
+            step=1e-6,
+            vectorised=vectorised,
+            version="t",
+        )
+        args = (GRID, np.array(2.0), np.array(0.5))
+        base = call.host_values((1, 0, 0), *args)
+        rows.clear()
+        by_norm, by_index = call.host_jacobian((1, 0, 0), (True, True), base, *args)
+        assert sum(rows) == 2
+        np.testing.assert_allclose(by_norm, GRID**0.5, rtol=1e-5)
+        np.testing.assert_allclose(by_index, base * np.log(GRID), rtol=1e-5, atol=1e-8)
+        rows.clear()
+        assert len(call.host_jacobian((1, 0, 0), (False, True), base, *args)) == 1
+        assert sum(rows) == 1
+
+    def test_an_array_argument(self) -> None:
+        call = ForeignFunction(weights, ["coefficients"], jacobian="finite-difference", step=1e-6)
+        args = (GRID, np.array([1.0, 2.0]))
+        base = call.host_values((1, 1), *args)
+        (slope,) = call.host_jacobian((1, 1), (True,), base, *args)
+        np.testing.assert_allclose(slope, np.stack([GRID**0, GRID], axis=-1), rtol=1e-6)
+
+    def test_a_malformed_user_jacobian_is_refused(self) -> None:
+        def partial(grid: Any, norm: float, index: float) -> Any:
+            return {"norm": grid[:2]}
+
+        call = ForeignFunction(power, ["norm", "index"], jacobian=partial, version="t")
+        args = (GRID, np.array(2.0), np.array(0.5))
+        base = call.host_values((1, 0, 0), *args)
+        with pytest.raises(TransformationError, match="has shape"):
+            call.host_jacobian((1, 0, 0), (True, False), base, *args)
+        with pytest.raises(TransformationError, match="no entry for 'index'"):
+            call.host_jacobian((1, 0, 0), (False, True), base, *args)
+
+
+class TestTheIdentity:
+    def test_a_plain_function_is_quiet_and_hashed(self) -> None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            identity = callable_identity(power)
+        assert identity["callable"].endswith("test_foreign.power")
+        assert identity["source_hash"] != callable_identity(weights)["source_hash"]
+
+    @pytest.mark.parametrize(
+        "fn",
+        [math.sqrt, functools.partial(power, index=1.0), lambda grid: grid],
+        ids=["compiled", "partial", "lambda"],
+    )
+    def test_an_incomplete_identity_warns_unless_versioned(self, fn: Any) -> None:
+        with pytest.warns(UserWarning, match="ampere: the foreign callable.*version="):
+            callable_identity(fn)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert callable_identity(fn, version="1.2")["version"] == "1.2"
+
+    def test_a_model_holding_one_is_identified_by_it(self) -> None:
+        class Holder(PortableModel):
+            def __init__(self, fn: Any) -> None:
+                super().__init__(GRID)
+                self.pieces = {"line": self.FOREIGN(fn, ["norm"])}
+
+            def _flux(self, grid: Any, context: Any) -> Any:
+                return self.pieces["line"](grid, {"norm": 1.0})
+
+        first, second = Holder(single), Holder(double)
+        assert list(foreign_callables(first)) == ["pieces.line"]
+        assert model_fingerprint(first)["foreign"] != model_fingerprint(second)["foreign"]
+
+
+def foreign_model(**kwargs: Any) -> ForeignModel:
+    output = kwargs.pop("output", ForeignOutput(GRID, channels=("blue", "red")))
+    return ForeignModel(
+        power,
+        output=output,
+        parameters=[Parameter("norm", st.uniform(0, 5)), Parameter("index", st.norm(0, 1))],
+        **kwargs,
+    )
+
+
+class TestTheModel:
+    def test_every_channel_is_emitted(self) -> None:
+        result = foreign_model()(norm=2.0, index=1.0)
+        assert list(result) == ["blue", "red"]
+        np.testing.assert_allclose(result["red"].values, 2.0 * GRID)
+
+    def test_the_reference_backend_never_claims_a_gradient(self) -> None:
+        model = foreign_model(jacobian="finite-difference", step=1e-6)
+        assert (model.DIFFERENTIABLE, model.function.gradient) == (False, "finite-difference")
+
+    @pytest.mark.parametrize("fixed", [False, True])
+    def test_negotiation(self, fixed: bool) -> None:
+        from ampere.backends.reference import Resample
+        from ampere.core import Instrument
+
+        model = foreign_model(output=ForeignOutput(GRID, fixed_grid=fixed))
+        model.compile_for(negotiate([Instrument([Resample([1.5, 3.0])])]))
+        found = model(norm=1.0, index=0.0).single().spectral_axis.values
+        assert np.array_equal(found, GRID) is fixed
+
+    def test_a_problem_pickles_to_a_worker(self) -> None:
+        observed = Spectrum(GRID * u.um, GRID * u.Jy, uncertainty=np.full(3, 0.1) * u.Jy)
+        problem = FittingProblem(foreign_model(output=GRID), [Dataset(observed)])
+        theta = problem.parameters.pack({"model.norm": 1.1, "model.index": 0.9})
+        clone = pickle.loads(pickle.dumps(problem))
+        assert clone.log_prob(theta) == problem.log_prob(theta)

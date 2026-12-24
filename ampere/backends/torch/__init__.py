@@ -205,6 +205,7 @@ from .astrometry import (
     EpochSample,
     ReflexOrbit,
 )
+from .foreign import ForeignFunction
 from .image import (
     PSFConvolution,
     TorchImageStep,
@@ -245,6 +246,7 @@ from .models import (
     COORDINATE_UNIT,
     FLUX_UNIT,
     BlackBody,
+    ForeignModel,
     ModifiedBlackBody,
     PortableModel,
     PowerLaw,
@@ -291,6 +293,8 @@ __all__ = [
     "DenseGP",
     "DistributedSharder",
     "EpochSample",
+    "ForeignFunction",
+    "ForeignModel",
     "FourierSample",
     "FractionalModelGPNoise",
     "FractionalModelNoise",

@@ -69,6 +69,7 @@ import astropy.units as u
 import numpy as np
 
 from .exceptions import CompositionError, TransformationError
+from .foreign import ForeignFunction
 from .kernels import ArrayOps, NumpyOps
 from .parameter import Parameter, ParameterMapping, ParameterSet, Parameterised, Value
 from .results_schema import (
@@ -1677,6 +1678,10 @@ class PortableModel(Model):
     #: The array namespace :meth:`_flux` is written against. A twin base
     #: replaces it; nothing else changes.
     OPS: ClassVar[ArrayOps] = NumpyOps()
+    #: The foreign-function class of this backend (W8.0), so that a portable
+    #: model wraps a host callable once, as ``self.FOREIGN(fn, [...])``, and its
+    #: twins cross to the host their own way.
+    FOREIGN: ClassVar[type[ForeignFunction]] = ForeignFunction
 
     def __init__(self, wavelength: Any, *, channels: str | Sequence[str] = "default") -> None:
         grid = _as_micron(wavelength)

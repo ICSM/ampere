@@ -59,16 +59,20 @@ from ampere.core import (
     Spectrum,
 )
 from ampere.core.exceptions import TransformationError
+from ampere.core.foreign import ForeignFunction as _CoreForeignFunction
+from ampere.core.foreign_model import ForeignModel as _CoreForeignModel
 
 from ._config import BACKEND, require_x64
 from ._declare import as_parameter
 from .gp import JaxOps
 from ._device import DEVICE, device_flag, place_on, resolve_device
+from .foreign import ForeignFunction
 
 __all__ = [
     "COORDINATE_UNIT",
     "FLUX_UNIT",
     "BlackBody",
+    "ForeignModel",
     "ModifiedBlackBody",
     "PortableModel",
     "PowerLaw",
@@ -505,6 +509,7 @@ class PortableModel(_CorePortableModel):
     """
 
     OPS: ClassVar[ArrayOps] = JaxOps()
+    FOREIGN: ClassVar[type[_CoreForeignFunction]] = ForeignFunction
     DIFFERENTIABLE: ClassVar[bool] = True
     BATCHABLE: ClassVar[bool] = True
     DEVICE: ClassVar[str] = "cpu"
@@ -513,3 +518,26 @@ class PortableModel(_CorePortableModel):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         require_x64(f"a jax {type(self).__name__}")
         super().__init__(*args, **kwargs)
+
+
+class ForeignModel(PortableModel, _CoreForeignModel):
+    """:class:`ampere.core.ForeignModel` on jax: a host callable as a native model.
+
+    Every gradient-free engine runs it on the native path, batched densities
+    included, with the likelihood on this backend. NUTS and VI refuse it by its
+    ``DIFFERENTIABLE = False`` flag until a ``jacobian=`` is declared.
+
+    Parameters are :class:`ampere.core.ForeignModel`'s, plus ``device``: a
+    platform name (``"cpu"``, the default, never auto-detected) or a
+    ``jax.Device``. It says where the *arrays* live, so that the model composes
+    with a solver on an accelerator; the callable always runs on the host.
+    """
+
+    DIFFERENTIABLE: ClassVar[bool] = False
+
+    def __init__(self, fn: Any, *, device: Any = DEVICE, **kwargs: Any) -> None:
+        require_x64("a jax ForeignModel")
+        resolved = resolve_device(device, "a jax ForeignModel", error=TransformationError)
+        object.__setattr__(self, "_ops", JaxOps(resolved))
+        object.__setattr__(self, "DEVICE", device_flag(device, resolved))
+        super().__init__(fn, **kwargs)

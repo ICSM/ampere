@@ -427,6 +427,7 @@ class ReferenceBackend:
         # until the torch and jax fixtures declare their own twins below.
         image=True,
         line_fluxes=True,  # W7.9
+        foreign=True,  # W8.0
     )
 
     def model(self, spec: ModelSpec) -> Model:
@@ -497,6 +498,10 @@ class ReferenceBackend:
         # W7.9 -- appended.
         return REFERENCE_LINE_FLUXES
 
+    def foreign(self) -> ForeignPieces:
+        # W8.0 -- appended.
+        return REFERENCE_FOREIGN
+
 
 #: The shipped astrometric vocabulary, as one record (W4.9). Module-level so
 #: that :class:`MirrorBackend` can say which of it is its own.
@@ -533,8 +538,15 @@ REFERENCE_INTERFEROMETRY = InterferometryPieces(
 # W7.9 -- appended at the end so a neighbouring item's edits merge cleanly.
 from ampere.backends.reference import LineIntegration  # noqa: E402
 
-from ..protocol import LineFluxPieces  # noqa: E402
+from ..protocol import ForeignPieces, LineFluxPieces  # noqa: E402
 
 #: The shipped line-flux vocabulary, as one record (W7.9). Module-level so
 #: that :class:`MirrorBackend` can say which of it is its own.
 REFERENCE_LINE_FLUXES = LineFluxPieces(line_integration=LineIntegration)
+
+# W8.0 -- appended at the end so a neighbouring item's edits merge cleanly.
+from ampere.backends.reference import BlackBody as _BlackBody  # noqa: E402
+from ampere.core import ForeignModel as _ForeignModel  # noqa: E402
+
+#: This backend's foreign model and the shipped blackbody it is held to (*W8.0*).
+REFERENCE_FOREIGN = ForeignPieces(foreign_model=_ForeignModel, black_body=_BlackBody)

@@ -1,0 +1,150 @@
+"""The foreign function's crossing on each native backend (W8.0).
+
+The conformance rows hold a whole foreign model to the native one; these pin
+the primitive: nested maps, array arguments, an output shape of its own, and
+which derivatives exist.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import importlib
+import importlib.util
+import pickle
+from collections.abc import Callable
+from typing import Any
+
+import numpy as np
+import pytest
+
+from ampere.core import ForeignDerivativeError
+
+GRID = np.array([1.0, 2.0, 4.0])
+
+
+def surface(grid: Any, norm: float, coefficients: Any) -> Any:
+    """``(grid, 2)`` out: a shape of its own, a scalar and an array in."""
+    return norm * np.stack([grid * coefficients[0], grid**2 * coefficients[1] ** 2], axis=-1)
+
+
+def fussy(grid: Any, norm: float) -> Any:
+    if norm < 0:
+        raise ArithmeticError("negative")
+    return norm * grid
+
+
+@dataclasses.dataclass(frozen=True)
+class Namespace:
+    name: str
+    module: Any
+    grad: Callable[..., Any]
+    vmap: Callable[..., Any]
+    asarray: Callable[[Any], Any]
+
+
+@pytest.fixture(params=["jax", "torch"])
+def native(request: pytest.FixtureRequest) -> Namespace:
+    if importlib.util.find_spec(request.param) is None:
+        pytest.skip(f"needs ampere[{request.param}]")
+    module = importlib.import_module(f"ampere.backends.{request.param}")
+    if request.param == "jax":
+        import jax
+
+        module.configure_x64()
+        return Namespace("jax", module, jax.grad, jax.vmap, jax.numpy.asarray)
+    import torch
+
+    return Namespace("torch", module, torch.func.grad, torch.func.vmap, torch.as_tensor)
+
+
+def two_channel(native: Namespace, **kwargs: Any) -> Any:
+    return native.module.ForeignFunction(
+        surface, ["norm", "coefficients"], shape=(GRID.size, 2), **kwargs
+    )
+
+
+def test_a_nested_map_agrees_with_the_loop(native: Namespace) -> None:
+    call = two_channel(native)
+    grid = native.asarray(GRID)
+    norms, rows = np.array([1.0, 2.0]), np.arange(1.0, 7.0).reshape(3, 2)
+    inner = (
+        native.vmap(lambda n, c: call(grid, {"norm": n, "coefficients": c}), in_dims=(None, 0))
+        if native.name == "torch"
+        else native.vmap(lambda n, c: call(grid, {"norm": n, "coefficients": c}), in_axes=(None, 0))
+    )
+    outer = (
+        native.vmap(inner, in_dims=(0, None))
+        if native.name == "torch"
+        else native.vmap(inner, in_axes=(0, None))
+    )
+    found = np.asarray(outer(native.asarray(norms), native.asarray(rows)))
+    expected = np.array([[surface(GRID, n, c) for c in rows] for n in norms])
+    np.testing.assert_allclose(found, expected)
+
+
+def test_the_gradient_under_a_map(native: Namespace) -> None:
+    call = two_channel(native, jacobian="finite-difference", step=1e-6)
+    grid = native.asarray(GRID)
+
+    def total(c: Any) -> Any:
+        return (call(grid, {"norm": 2.0, "coefficients": c}) ** 2).sum()
+
+    rows = np.array([[1.0, 0.5], [0.3, 2.0]])
+    found = np.asarray(native.vmap(native.grad(total))(native.asarray(rows)))
+    # total = 4 (a^2 S2 + b^4 S4)
+    expected = np.stack(
+        [8.0 * rows[:, 0] * (GRID**2).sum(), 16.0 * rows[:, 1] ** 3 * (GRID**4).sum()], axis=-1
+    )
+    np.testing.assert_allclose(found, expected, rtol=1e-4)
+
+    def shared(n: Any) -> Any:  # one value read by every row of a map
+        stack = native.vmap(lambda c: call(grid, {"norm": n, "coefficients": c}))
+        return stack(native.asarray(rows)).sum()
+
+    slope = float(native.grad(shared)(native.asarray(np.array(2.0))))
+    assert slope == pytest.approx(sum(surface(GRID, 1.0, c).sum() for c in rows), rel=1e-6)
+
+
+def test_the_derivatives_that_do_not_exist_are_refused_by_name(native: Namespace) -> None:
+    grid, norm = native.asarray(GRID), native.asarray(np.array(2.0))
+    bare = native.module.ForeignFunction(fussy, ["norm"])
+    sloped = native.module.ForeignFunction(fussy, ["norm"], jacobian="finite-difference", step=1e-6)
+    assert (bare.DIFFERENTIABLE, sloped.DIFFERENTIABLE) == (False, True)
+
+    def first(call: Any) -> Any:
+        return lambda n: (call(grid, {"norm": n}) ** 2).sum()
+
+    with pytest.raises(ForeignDerivativeError, match="no Jacobian was declared"):
+        native.grad(first(bare))(norm)
+    with pytest.raises(ForeignDerivativeError, match="Hessian"):
+        native.grad(native.grad(first(sloped)))(norm)
+    # The trap: a fitted redshift applied to the grid would lose its gradient.
+    with pytest.raises(ForeignDerivativeError, match="with respect to its grid"):
+        native.grad(lambda z: sloped(grid / (1 + z), {"norm": 2.0}).sum())(norm)
+
+
+def test_the_native_part_carries_its_own_gradient(native: Namespace) -> None:
+    """No Jacobian is needed where nothing foreign is being differentiated."""
+    bare = native.module.ForeignFunction(fussy, ["norm"])
+    grid = native.asarray(GRID)
+    slope = native.grad(lambda m: (m * bare(grid, {"norm": 3.0})).sum())(
+        native.asarray(np.array(1.0))
+    )
+    assert float(slope) == pytest.approx(3.0 * GRID.sum())
+
+
+def test_failures(native: Namespace) -> None:
+    grid = native.asarray(GRID)
+    named = native.module.ForeignFunction(fussy, ["norm"], failures=(ArithmeticError,))
+    stack = native.asarray(np.array([1.0, -1.0]))
+    found = np.asarray(native.vmap(lambda n: named(grid, {"norm": n}))(stack))
+    np.testing.assert_allclose(found[0], GRID)
+    assert np.isnan(found[1]).all()
+    with pytest.raises(ArithmeticError):
+        native.module.ForeignFunction(fussy, ["norm"])(grid, {"norm": -1.0})
+
+
+def test_it_pickles(native: Namespace) -> None:
+    call = pickle.loads(pickle.dumps(two_channel(native)))
+    found = call(native.asarray(GRID), {"norm": 1.0, "coefficients": np.array([1.0, 2.0])})
+    np.testing.assert_allclose(np.asarray(found), surface(GRID, 1.0, np.array([1.0, 2.0])))
