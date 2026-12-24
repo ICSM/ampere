@@ -29,6 +29,7 @@ Ampere v2
    ampere.results
    ampere.interferometry
    ampere.spectroscopy
+   ampere.photometry
 
 Migrating
 ---------

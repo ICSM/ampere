@@ -17,6 +17,30 @@ Unreleased
   ``ampere.data.Spectrum`` and the flux constant of ``QuickSEDModel`` (which
   also revises the factor between legacy and twin luminosities to
   :math:`4\pi/10`); see :doc:`legacy`.
+* **Photometry has a front door,** ``ampere.photometry``.
+  :func:`~ampere.photometry.read_photometry` reads a table of fluxes (CSV,
+  VOTable or astropy ``Table``), or VizieR's photometry for a target, into a
+  dataset, upper limits included. See :ref:`photometry-spectra-reader`.
+* **Filters by name, from anywhere.** A
+  :class:`~ampere.photometry.FilterLibrary` fetches curves from the SVO Filter
+  Profile Service and caches them, and holds your own curves, top-hats, sets of
+  spectral windows and the ALMA bands beside them; it can be built from a list,
+  imported from a pyphot ``.hd5`` file, and saved to share. A filter that the
+  model's wavelength grid cuts off now draws a warning. See
+  :ref:`photometry-spectra-filters`.
+* **``ampere_allfilters.hd5`` will leave the package** at 1.0.0 or its first
+  release candidate. Filter names found only there (``2MASS_J``) still work and
+  now warn, naming the way to keep them. An unknown filter name is refused with
+  its near matches (``ampere.photometry.UnknownFilterError``, still a
+  ``KeyError``).
+* **A band's pivot wavelength follows its detector.** ``SyntheticPhotometry``
+  built from arrays without ``pivots=`` used the photon counter's formula for
+  every filter; an energy detector now gets its own, the pivot
+  :meth:`~ampere.backends.reference.SyntheticPhotometry.from_library` gives, on
+  every backend. The top-hats of ``examples/star_disc`` move with it: ALMA band 6
+  from 1252.41 to 1244.84 micron, ATCA 9 mm from 8912.16 to 8873.58, LABOCA from
+  872.03 to 869.78. Predicted fluxes are unchanged: the pivot is where a point is
+  labelled and plotted.
 
 1.0.0b2 — the second beta
 -------------------------

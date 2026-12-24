@@ -812,8 +812,17 @@ class TestDetectorConventions:
             step = self.tophat(kind)
             assert step(flat(step.tabulation(), 3.0), None).values == pytest.approx(3.0)
 
-    def test_the_pivot_is_convention_independent(self) -> None:
-        assert self.tophat("photon").pivots() == pytest.approx(self.tophat("energy").pivots())
+    def test_each_convention_has_its_own_pivot(self) -> None:
+        """By hand: sqrt(INT lambda / INT 1/lambda) and sqrt(INT 1 / INT 1/lambda**2)."""
+        step = self.tophat(["photon", "energy"])
+        low, high = self.LOW, self.HIGH
+        photon = np.sqrt((high**2 - low**2) / 2.0 / np.log(high / low))
+        assert step.pivots() == pytest.approx([photon, np.sqrt(low * high)], rel=1e-8)
+
+    def test_a_single_sample_is_its_own_pivot(self) -> None:
+        for kind in ("photon", "energy"):
+            step = SyntheticPhotometry(["A"], [2.0], [[1.0]], detector=kind)
+            assert step.pivots() == pytest.approx([2.0])
 
     def test_detector_types_may_be_mixed_per_filter(self) -> None:
         """Real filter sets mix them, so one step must be able to."""

@@ -21,27 +21,30 @@
 
 from __future__ import annotations
 
+import functools
 from pathlib import Path
 from typing import Any
 
 import astropy.units as u
 import numpy as np
 from astropy.io import fits
-from astropy.io.votable import parse_single_table
 from astropy.table import Table
 
 from ampere.core import Instrument, Model, PhotometricPoints, Spectrum, negotiate
+from ampere.photometry import FilterLibrary, read_photometry
 from examples.linear_sed.generators import irs_wavelength_grids
 
 __all__ = [
     "CSV",
     "DATA_DIR",
+    "LIBRARY_FILTERS",
     "LIMIT_NAMES",
     "MARSHALL",
     "RVS_FRACTIONAL_NOISE",
     "SEED",
     "SYNTHETIC_TRUTH",
     "VOTABLE",
+    "filter_library",
     "observe",
     "read_irs",
     "read_limits",
@@ -57,13 +60,41 @@ VOTABLE = DATA_DIR / "HD105_SED.vot"
 CSV = DATA_DIR / "HD105_SED.csv"
 
 #: The CSV's filter codes (the legacy's short names) for its two flagged rows,
-#: by the twin's names: SPIRE 500 micron is the library's ``HERSCHEL_SPIRE_PLW``
-#: (the votable names PSW and PMW the same way); LABOCA is not in the library
-#: and is a top-hat (:data:`.star_disc.TOPHATS`).
+#: by the twin's names: SPIRE 500 micron is the bundled ``HERSCHEL_SPIRE_PLW``
+#: (the votable names PSW and PMW the same way); LABOCA is one of
+#: :class:`~ampere.photometry.FilterLibrary`'s built-in top-hats
+#: (:data:`.star_disc.TOPHATS`).
 LIMIT_NAMES: dict[str, str] = {
     "HRSL_SPRE": "HERSCHEL_SPIRE_PLW",
     "APEX_LBCA": "APEX/LABOCA.870",
 }
+
+#: The filters with measured curves, imported from ampere's bundled pyphot
+#: library: the votable's twenty-one and the CSV's SPIRE 500 micron.
+LIBRARY_FILTERS: tuple[str, ...] = (
+    "STROMGREN_B",
+    "STROMGREN_U",
+    "STROMGREN_V",
+    "STROMGREN_Y",
+    "GROUND_JOHNSON_B",
+    "GROUND_JOHNSON_V",
+    "GROUND_COUSINS_I",
+    "2MASS_J",
+    "2MASS_H",
+    "2MASS_Ks",
+    "WISE_RSR_W1",
+    "WISE_RSR_W2",
+    "WISE_RSR_W3",
+    "WISE_RSR_W4",
+    "SPITZER_MIPS_24",
+    "HERSCHEL_PACS_BLUE",
+    "SPITZER_MIPS_70",
+    "HERSCHEL_PACS_GREEN",
+    "HERSCHEL_PACS_RED",
+    "HERSCHEL_SPIRE_PSW",
+    "HERSCHEL_SPIRE_PMW",
+    "HERSCHEL_SPIRE_PLW",
+)
 
 #: Marshall et al. (2018)'s HD 105 (``star_disc.py`` lines 96-101), by the
 #: twin's names: the synthetic RVS spectrum is drawn here in both modes.
@@ -90,13 +121,21 @@ def rvs_grid() -> np.ndarray:
     return np.array(waves)
 
 
+@functools.cache
+def filter_library() -> FilterLibrary:
+    """The twin's filters in one library: measured curves and the built-in top-hats.
+
+    :data:`LIBRARY_FILTERS` from ampere's bundled pyphot library, beside the
+    ALMA band 6, ATCA 9 mm and LABOCA top-hats every library holds.
+    """
+    return FilterLibrary.from_pyphot(names=LIBRARY_FILTERS)
+
+
 def read_votable(path: Path | str = VOTABLE) -> tuple[list[str], np.ndarray, np.ndarray]:
     """``(filter names, flux Jy, uncertainty Jy)`` from the votable, in file order."""
-    table = parse_single_table(str(path)).to_table()
-    names = [str(name).strip() for name in table["sed_filter"]]
-    flux = np.asarray(table["sed_flux"].to(u.Jy).value, dtype=float)
-    error = np.asarray(table["sed_eflux"].to(u.Jy).value, dtype=float)
-    return names, flux, error
+    points, _ = read_photometry(path, library=filter_library())
+    names = [str(name) for name in points.filters]
+    return names, np.asarray(points.values), np.asarray(points.uncertainty)
 
 
 def read_limits(path: Path | str = CSV) -> tuple[list[str], np.ndarray, np.ndarray, np.ndarray]:

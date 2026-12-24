@@ -2901,6 +2901,44 @@ class TestPhotometricAlignmentByName:
         run = EmceeEngine(problem, walkers=8).run(10)
         assert run.posterior["model.temperature"].size == 8 * 10
 
+    def test_a_step_built_from_arrays_aligns_alike_wherever_it_is_labelled(self) -> None:
+        """W8.5: the pivot labels a point; the filter name aligns it and no flux moves."""
+        from ampere.backends.reference import ModifiedBlackBody, SyntheticPhotometry
+
+        names = APPENDIX_A_FILTERS
+        by_name = SyntheticPhotometry.from_library(names, self.GRID)
+        assert set(by_name.detectors) == {"photon", "energy"}
+        response = by_name.buffers["response"].array
+        order = names[::-1]
+        catalogue = self.pivots(order)
+        flux = np.linspace(0.5, 5.0, len(names))
+        scores = []
+        for pivots in (None, 1.01 * catalogue[::-1]):
+            step = SyntheticPhotometry(
+                names, self.GRID, response, detector=by_name.detectors, pivots=pivots
+            )
+            model = ModifiedBlackBody(
+                self.GRID,
+                temperature=st.loguniform(30, 1500),
+                beta=st.uniform(0.5, 2.0),
+                scale=st.loguniform(1e-3, 1e3),
+                reference_wavelength=100.0,
+            )
+            observed = PhotometricPoints(
+                order, catalogue * u.um, flux * u.Jy, uncertainty=0.08 * flux * u.Jy
+            )
+            instrument = Instrument([step], channel="default", label="phot")
+            problem = FittingProblem(model, {"phot": Dataset(observed, instrument)}, seed=1)
+            aligned = problem.datasets["phot"].observed
+            assert list(aligned.filters) == names
+            assert np.array_equal(aligned.values, flux[::-1])
+            assert np.array_equal(aligned.spectral_axis.values, step.pivots())
+            if pivots is None:
+                assert np.array_equal(step.pivots(), by_name.pivots())
+            values = {"model.temperature": 180.0, "model.beta": 1.6, "model.scale": 5.0}
+            scores.append(problem.evaluate(values).log_prob)
+        assert math.isfinite(scores[0]) and scores[0] == scores[1]
+
     def test_an_observed_filter_the_step_does_not_tabulate_is_refused_by_name(self) -> None:
         with pytest.raises(LikelihoodError, match=r"\['SPITZER_MIPS_70'\] are not tabulated"):
             self.problem(APPENDIX_A_FILTERS[:7], APPENDIX_A_FILTERS[:6])

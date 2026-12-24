@@ -527,10 +527,10 @@ class SyntheticPhotometry(_Step):
     positionally. Without that, binding a second instrument to the same channel
     silently changes which flux each response column multiplies.
 
-    Build one from ampere's bundled filter library with :meth:`from_library`,
-    which is the pyphot route and reads each filter's convention from the
-    library's own metadata; the constructor takes plain arrays, so a response
-    measured in the lab needs no filter library at all.
+    Build one from a :class:`~ampere.photometry.FilterLibrary` with
+    :meth:`from_library`, which resolves filters by name and reads each one's
+    convention from the library; the constructor takes plain arrays, so a
+    response measured in the lab needs no filter library at all.
 
     Parameters
     ----------
@@ -545,8 +545,10 @@ class SyntheticPhotometry(_Step):
         one such string per filter, since a real filter set mixes types (2MASS
         counts photons, AKARI and IRAS measure energy).
     pivots
-        Pivot wavelengths, micron, one per filter. Computed from the responses
-        when omitted; the pivot is convention-independent.
+        Pivot wavelengths, micron, one per filter. When omitted, computed from
+        the responses with each filter's own ``detector`` convention
+        (:func:`~ampere.photometry.pivot_wavelength`). They label the points
+        and enter no flux.
     label
         Component label for this step.
     """
@@ -614,7 +616,7 @@ class SyntheticPhotometry(_Step):
         self.register_buffer("weights", raw / norms[:, None])
         self.register_buffer(
             "pivot",
-            _to_micron(pivots) if pivots is not None else _pivot(grid, curves, widths),
+            _to_micron(pivots) if pivots is not None else _pivots(grid, curves, kinds),
             unit=COORDINATE_UNIT,
         )
 
@@ -699,19 +701,17 @@ class SyntheticPhotometry(_Step):
         library: Any = None,
         label: str | None = None,
     ) -> SyntheticPhotometry:
-        """Build a step from a pyphot filter library, interpolated onto *wavelength*.
+        """Build a step from a filter library, interpolated onto *wavelength*.
 
-        Targets pyphot >= 2's unit-adapter API through
-        :mod:`ampere.backends.reference._pyphot_compat`, whose ``get_unit`` is the supported
-        way to attach units to an array for pyphot — never the ``pyphot.unit``
-        registry, which pyphot 2 removed.
+        The names resolve in one :class:`~ampere.photometry.FilterLibrary`,
+        whatever each filter's source: a curve fetched from the SVO by its
+        identifier (``"2MASS/2MASS.J"``), one of your own, a band defined by its
+        edges (``"ALMA/ALMA.B6"``), or a pyphot library's.
 
-        Unlike the constructor, ``detector`` is optional here: each pyphot
-        ``Filter`` records its own convention in ``dtype``, and the bundled
-        library genuinely mixes them (2MASS is ``photon``; AKARI and IRAS are
-        ``energy``). Leave it out to use the library's answer per filter. A
-        filter whose metadata is missing or unrecognised is refused rather than
-        guessed at.
+        Unlike the constructor, ``detector`` is optional here: a library
+        filter records its own convention, and real sets genuinely mix them.
+        Leave it out to use the library's answer per filter. A filter that
+        declares none is refused rather than guessed at.
 
         Parameters
         ----------
@@ -725,35 +725,34 @@ class SyntheticPhotometry(_Step):
             Override the library's own detector types — one string for all
             filters, or one per filter. Takes precedence when given.
         library
-            An open pyphot library, or a path to one. Defaults to ampere's
-            bundled ``ampere_allfilters.hd5``.
+            A :class:`~ampere.photometry.FilterLibrary`; the path of one saved
+            with :meth:`~ampere.photometry.FilterLibrary.save` or of a pyphot
+            HDF5 library; or an open pyphot library. By default a fresh
+            ``FilterLibrary``, which fetches SVO identifiers through its
+            cache; a name in the older style (``"2MASS_J"``) then falls back
+            to the ``ampere_allfilters.hd5`` bundled with ampere, with a
+            warning, because that file leaves the package at 1.0.0 or its
+            first release candidate.
         label
             Component label for this step.
-        """
-        # Imported here rather than at module level: pyphot is a base
-        # dependency, but it opens HDF5 filter libraries and is much heavier
-        # than the rest of this module, which a chain with no photometry in it
-        # should not pay for.
-        import pyphot
 
-        from ampere.backends.reference._pyphot_compat import get_unit
+        Raises
+        ------
+        ampere.photometry.UnknownFilterError
+            For a name nothing resolves, listing its near matches.
+        """
+        # Imported here: the front door imports this module.
+        from ampere.photometry.library import resolve_filters
 
         grid = _to_micron(wavelength)
-        if library is None:
-            library = pyphot.get_library(fname=str(bundled_filter_library()))
-        elif isinstance(library, (str, bytes)) or hasattr(library, "__fspath__"):
-            library = pyphot.get_library(fname=str(library))
         names = list(filters)
-        curves = library.load_filters(names, interp=True, lamb=grid * get_unit("micron"))
-        response = np.vstack([np.asarray(curve.transmit, dtype=DTYPE) for curve in curves])
-        pivots = np.array(
-            [float(curve.lpivot.to(get_unit("micron")).value) for curve in curves], dtype=DTYPE
-        )
+        curves = resolve_filters(names, library)
         if detector is None:
             detector = [
                 _library_detector(name, curve) for name, curve in zip(names, curves, strict=True)
             ]
-        return cls(names, grid, response, detector=detector, pivots=pivots, label=label)
+        response = np.vstack([curve.response(grid) for curve in curves])
+        return cls(names, grid, response, detector=detector, label=label)
 
 
 #: The window units :class:`LineIntegration` accepts, mapped to astropy units:
@@ -1111,11 +1110,11 @@ def _to_micron_spectral(coordinates: Any) -> np.ndarray:
 
 
 def _library_detector(name: str, curve: Any) -> str:
-    """The convention a pyphot ``Filter`` declares, or a loud refusal."""
-    declared = getattr(curve, "dtype", None)
+    """The convention a library filter declares, or a loud refusal."""
+    declared = getattr(curve, "detector", None) or getattr(curve, "dtype", None)
     if declared not in DETECTORS:
         raise TransformationError(
-            f"filter {name!r} does not declare a usable detector type (its pyphot dtype is "
+            f"filter {name!r} does not declare a usable detector type (it says "
             f"{declared!r}, expected one of {sorted(DETECTORS)}). The photon and energy "
             f"conventions give different fluxes, so this is refused rather than guessed; "
             f"pass detector= explicitly to say which one this filter uses."
@@ -1158,17 +1157,19 @@ def bundled_filter_library() -> Any:
     return resources.files("ampere") / "ampere_allfilters.hd5"
 
 
-def _pivot(grid: np.ndarray, response: np.ndarray, widths: np.ndarray) -> np.ndarray:
-    """Response-weighted pivot wavelength of each filter, micron.
+def _pivots(grid: np.ndarray, response: np.ndarray, kinds: Sequence[str]) -> np.ndarray:
+    """Pivot wavelength of each row of *response*, micron, under its own convention.
 
-    ``lambda_pivot**2 = int(R lambda dlambda) / int(R dlambda / lambda)`` — the
-    wavelength at which a flux density in ``f_nu`` and one in ``f_lambda``
-    agree, and the conventional coordinate to report a broadband point at.
+    The filter library's formula, so that a step labels a band the same way
+    whether it was built from arrays or by name.
     """
-    weighted = response * widths[None, :]
-    numerator = (weighted * grid[None, :]).sum(axis=1)
-    denominator = (weighted / grid[None, :]).sum(axis=1)
-    return np.sqrt(numerator / denominator)
+    # Imported here: the front door imports this module.
+    from ampere.photometry.library import pivot_wavelength
+
+    return np.array(
+        [pivot_wavelength(grid, row, kind) for row, kind in zip(response, kinds, strict=True)],
+        dtype=DTYPE,
+    )
 
 
 def _to_micron(coordinates: Any) -> np.ndarray:
