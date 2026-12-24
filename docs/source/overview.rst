@@ -283,8 +283,9 @@ Realisation, and the engines
 ----------------------------
 
 :mod:`ampere.inference` is written once against the fitting-problem surface
-and **imports no backend**, in any module, at any depth. Nine engines ship
-(six through Phase 3, three more behind extras since W5.14):
+and **imports no backend**, in any module, at any depth. Ten engines ship
+(six through Phase 3, three more behind extras since W5.14, and
+:class:`~ampere.inference.NumpyroEngine` since W8.1):
 
 .. list-table::
    :header-rows: 1
@@ -299,8 +300,9 @@ and **imports no backend**, in any module, at any depth. Nine engines ship
      - Affine-invariant ensemble MCMC. The general-purpose default.
    * - :class:`~ampere.inference.DynestyEngine`
      - base install
-     - Nested sampling. Multimodal posteriors, and the only one of the six
-       that yields a marginal likelihood — so model comparison.
+     - Nested sampling. Multimodal posteriors, and a marginal likelihood — so
+       model comparison. ``NautilusEngine``, ``UltranestEngine`` and
+       ``NumpyroEngine(method="nested")`` yield one too.
    * - :class:`~ampere.inference.ZeusEngine`
      - ``zeus`` extra
      - Ensemble slice sampling.

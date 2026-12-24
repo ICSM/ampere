@@ -126,7 +126,8 @@ Extras
 
    * - ``jax``
      - jax, numpyro, equinox
-     - :mod:`ampere.backends.jax`, and the same two engines on a jax problem
+     - :mod:`ampere.backends.jax`, the same two engines on a jax problem, and
+       :class:`~ampere.inference.NumpyroEngine`
 
    * - ``zeus``
      - zeus-mcmc

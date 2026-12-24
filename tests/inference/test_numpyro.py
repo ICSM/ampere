@@ -113,7 +113,10 @@ def nuts_summary() -> Any:
 @pytest.fixture(scope="module")
 def chain_runs() -> dict[str, Any]:
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+        # Barker's budget leaves the two kernel hyper-parameters at a bulk ESS
+        # of about 60 (R-hat 1.04), short of the default 100, and says so;
+        # test_the_chains_mixed holds both methods to a looser bound.
+        warnings.filterwarnings("ignore", message="Not converged", category=ResultsWarning)
         return {
             method: NumpyroEngine(m2_problem(), method=method).run(**budget)
             for method, budget in M2_BUDGETS.items()
@@ -131,6 +134,11 @@ class TestTheChainMethodsOnM2:
             assert entry.worst_interval <= study.CI_INTERVAL_TOLERANCE, (
                 f"{method} {name}: {entry!r}"
             )
+
+    def test_the_chains_mixed(self, method: str, chain_runs: dict[str, Any]) -> None:
+        verdict = check_convergence(chain_runs[method], ess=40)
+        assert verdict.applicable
+        assert verdict.passed, str(verdict)
 
     def test_the_run_records_the_method(self, method: str, chain_runs: dict[str, Any]) -> None:
         run = chain_runs[method]
