@@ -1,0 +1,1121 @@
+"""The uv-table reader: radio and millimetre visibilities into a ``VisibilitySet`` (W8.12).
+
+Two families of file are read by :func:`read_uvtable`:
+
+* the **uv table** that the radio tools ``frank`` and ``galario`` consume: a
+  ``.npz`` archive, or a text table (optionally gzipped) of ``u``, ``v``, the
+  real and imaginary parts of the visibility and a weight;
+* **UVFITS** (the AIPS random-groups form, AIPS Memo 117), through
+  :mod:`astropy.io.fits`.
+
+CASA measurement sets are not read: that would cost a heavy dependency for one
+line of CASA, which writes a UVFITS this reader takes::
+
+    exportuvfits(vis="source.ms", fitsfile="source.uvfits", datacolumn="data")
+
+The conventions are those of the container (``ampere/core/results_schema.py``)
+and of the reference ``FourierSample``: ``u`` and ``v`` in wavelengths, the
+``exp(-2 pi i (u x + v y))`` sign (``frank`` and ``galario`` use the opposite
+one; see *conjugate*), and one real uncertainty per complex sample,
+applying to the real and imaginary parts independently.
+"""
+
+from __future__ import annotations
+
+import gzip
+import os
+import re
+import warnings
+import zipfile
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import astropy.units as u
+import numpy as np
+from astropy.io import fits
+
+from ampere.core import VisibilitySet
+
+__all__ = ["UVTableError", "read_uvtable"]
+
+#: The unit of the returned container's spectral axis, as :func:`~.read_oifits`'s.
+SPECTRAL_UNIT = u.micron
+
+#: The unit of the returned container's visibilities.
+FLUX_UNIT = u.Jy
+
+#: The column order of a five-column text table that names no columns: the order
+#: both ``frank`` and ``galario`` document.
+DEFAULT_COLUMNS = ("u", "v", "re", "im", "weight")
+
+_C = 299792458.0  # m/s
+
+#: Column names a header or the ``columns`` argument may use, to canonical names.
+_COLUMN_NAMES = {
+    "u": "u",
+    "v": "v",
+    "re": "re",
+    "re(v)": "re",
+    "real": "re",
+    "vreal": "re",
+    "im": "im",
+    "im(v)": "im",
+    "imag": "im",
+    "vimag": "im",
+    "weight": "weight",
+    "weights": "weight",
+    "wt": "weight",
+    "wgt": "weight",
+    "w": "w",
+    "sigma": "sigma",
+    "uncertainty": "sigma",
+    "vre": "re",
+    "v_re": "re",
+    "vim": "im",
+    "v_im": "im",
+    "freq": "frequency",
+    "freqs": "frequency",
+    "frequency": "frequency",
+    "nu": "frequency",
+    "wavelength": "wavelength",
+    "wle": "wavelength",
+    "spw": "skip",
+    "spwid": "skip",
+    "spw_id": "skip",
+    "chan": "skip",
+    "scan": "skip",
+    "time": "skip",
+    "skip": "skip",
+}
+
+#: Spellings of "the baseline is already in wavelengths", to the multiplier.
+#: Case matters for the prefix (``Mlambda`` is mega, never milli).
+_WAVELENGTH_UNITS = {
+    "lambda": 1.0,
+    "wavelength": 1.0,
+    "wavelengths": 1.0,
+    "λ": 1.0,
+    "klambda": 1e3,
+    "kλ": 1e3,
+    "Mlambda": 1e6,
+    "Mλ": 1e6,
+}
+
+#: AIPS Stokes codes on the UVFITS ``STOKES`` axis.
+_STOKES = {
+    1: "I",
+    2: "Q",
+    3: "U",
+    4: "V",
+    -1: "RR",
+    -2: "LL",
+    -3: "RL",
+    -4: "LR",
+    -5: "XX",
+    -6: "YY",
+    -7: "XY",
+    -8: "YX",
+}
+
+
+class UVTableError(ValueError):
+    """A uv table or UVFITS file this reader cannot turn into a container, with the reason."""
+
+
+def read_uvtable(
+    path: str | os.PathLike[str],
+    *,
+    uv_unit: str | u.UnitBase | None = None,
+    wavelength: u.Quantity | None = None,
+    columns: Sequence[str] | None = None,
+    stokes: str | None = None,
+    conjugate: bool | None = None,
+) -> VisibilitySet:
+    """Read a uv table or a UVFITS file into an ampere ``VisibilitySet``.
+
+    The format is taken from the file: FITS (by its ``SIMPLE`` card) is UVFITS,
+    a name ending ``.npz`` is the archive form, anything else is text.
+
+    **Units of (u, v).** ``frank`` writes wavelengths and ``galario``'s tables are
+    often in metres, a factor of about a thousand apart at millimetre
+    wavelengths, so a table's units are **never guessed**: they come from the
+    header (``u[m]``, ``u [lambda]``, ``u[klambda]``) or from *uv_unit*, and the
+    file is refused when neither says, or when the two disagree. Metres are
+    divided by the wavelength of each sample; UVFITS stores light travel time in
+    seconds and is multiplied by each channel's frequency. The container holds
+    ``u``, ``v`` in wavelengths, dimensionless.
+
+    **The spectral axis** is the wavelength of each sample in micron. A table
+    takes it from a header line such as ``# wavelength[m] = 0.00089`` or
+    ``# frequency = 230 GHz`` (a unit is required), from *wavelength*, or from a
+    ``wavelength`` or ``freq`` column (``.npz``: a ``wavelength`` key in metres or a
+    ``frequency`` key in hertz, scalar or per row; a wavelength outside 100 nm to
+    100 m, or a frequency outside 3 MHz to 3000 THz, is refused). One source is required, and
+    two that disagree are refused. A header statement with no unit, or one that
+    cannot be parsed, is refused unless *wavelength* is given, when it is ignored
+    with a warning. A continuum table is therefore one channel;
+    a per-row column or a UVFITS file with several channels or IFs gives several.
+
+    **Text tables.** Lines starting with ``#`` or ``!`` are comments; values are
+    separated by spaces, tabs or commas. A comment line naming every column,
+    such as ``# u[m] v[m] Re(V)[Jy] Im(V)[Jy] weight freq[Hz] spwid``, sets the
+    order; with exactly five columns and no such line the order is ``u v Re Im
+    weight``. A comment line that starts with ``u`` and ``v`` must be understood
+    in full, names and units, or the file is refused. A ``sigma`` column (the
+    uncertainty of each part) may replace the weights; amplitude and phase are
+    not read. *columns* overrides the names and may use ``"skip"``. ``Re``, ``Im``
+    are in jansky unless the column line gives another flux unit.
+
+    **``.npz``** archives hold ``u``, ``v``, either a complex ``V`` or ``Re`` and ``Im``
+    (jansky), and ``weights`` (or ``weight``, ``w``). Other keys are not loaded
+    and nothing is unpickled: ``frank``'s ``units`` dict is therefore not read, and
+    its archives need *uv_unit*.
+
+    **Before trusting a new file**, check the units of ``u`` and ``v``, the sign,
+    the weights against the scatter of the data (CASA's are inverse variances
+    only up to a constant factor unless ``statwt`` or an equivalent was run) and
+    the counts of masked samples in ``meta``. Frequencies are taken as written,
+    with no correction of the velocity frame, and the whole file is read into
+    memory as float64 (about nine times the size of a UVFITS).
+
+    **Weights to uncertainties.** A weight is the inverse variance of *each* of
+    the real and imaginary parts, so ``uncertainty = 1 / sqrt(weight)``, the
+    container's one real sigma of a circular complex Gaussian. A weight that is
+    zero or negative (how these formats flag), or not a number, masks the
+    sample, as does a non-finite visibility or an infinite weight; masked
+    samples store the placeholders ``0`` and ``1``. ``meta`` counts ``n_flagged``
+    (weight zero or negative), ``n_nonfinite`` and ``n_nonpositive_error``
+    (infinite weight).
+
+    **Sign convention.** The container's is ``V = integral of I exp(-2 pi i (u x
+    + v y))``, with ``x`` east and ``y`` north. Tables in the convention of
+    ``frank`` and ``galario`` are written with the opposite sign, ``exp(+2 pi i
+    (u x + v y))``, and need ``conjugate=True``; read as they stand, an
+    off-centre source appears at its mirror position through the phase centre.
+    Nothing in a file says which it is, so state it: ``conjugate=None`` (the
+    default) reads the values as they stand and warns. ``meta`` records
+    ``conjugated`` and ``conjugate_stated``.
+
+    **UVFITS.** One sample per random group, IF and channel. Each IF's channels
+    are spaced by its own ``CH WIDTH`` from the ``AIPS FQ`` table, signed; a table
+    whose width and ``SIDEBAND`` leave the direction unclear is refused, as are
+    ``UU-L``/``VV-L`` parameters (wavelengths, not seconds). Autocorrelations
+    (both antennas of ``BASELINE`` the same) are masked and counted in
+    ``n_autocorrelation``. A file with several
+    polarisation products is refused until *stokes* says which: a product's
+    name (``"XX"``), or ``"I"``, which takes a Stokes I product if there is one
+    and otherwise averages ``XX``/``YY`` or ``RR``/``LL`` with their weights,
+    summing the weights (a flagged hand contributes nothing; this assumes an
+    unpolarised source). A file holding several sources or frequency setups is
+    refused (split it in CASA first). ``extra_coords`` carry ``channel`` and, when
+    the file has them, ``mjd`` and ``baseline`` (``"DA41-DA42"``).
+
+    Parameters
+    ----------
+    path
+        The file.
+    uv_unit
+        Tables only: the unit of ``u`` and ``v`` — ``"lambda"``, ``"klambda"``,
+        ``"Mlambda"``, or a length such as ``"m"`` (or an astropy unit).
+    wavelength
+        Tables only: the observing wavelength, or frequency, as a scalar
+        :class:`~astropy.units.Quantity`.
+    columns
+        Text tables only: the column names in file order.
+    stokes
+        UVFITS only: the polarisation product to read.
+    conjugate
+        ``True`` to conjugate the visibilities, for a file written with the
+        ``exp(+2 pi i ...)`` sign; ``False`` to take them as they stand;
+        ``None`` (not stated) takes them as they stand with a warning.
+
+    Returns
+    -------
+    VisibilitySet
+        Complex, in jansky.
+
+    Raises
+    ------
+    FileNotFoundError
+        When *path* does not exist.
+    UVTableError
+        When the file does not say (and no argument supplies) the units or the
+        wavelength, lacks a column or axis the data need, is ambiguous without a
+        keyword, or is not a form this reader takes.
+    """
+    source = Path(os.fspath(path))
+    measurement_set = source.suffix.lower() == ".ms" and source.exists()
+    if measurement_set or (source / "table.dat").is_file():
+        raise UVTableError(
+            f"read_uvtable: {source.name} looks like a CASA measurement set, which is not read. "
+            f"Export it with CASA's exportuvfits and read the UVFITS file."
+        )
+    if not source.is_file():
+        raise FileNotFoundError(
+            f"read_uvtable: no uv table at {str(source)!r} (resolved to {str(source.resolve())!r})."
+        )
+    with source.open("rb") as handle:
+        head = handle.read(9)
+    if head[:2] == b"\x1f\x8b":
+        with gzip.open(source, "rb") as handle:
+            head = handle.read(9)
+    if head.startswith(b"SIMPLE  ="):
+        refused = {"uv_unit": uv_unit, "wavelength": wavelength, "columns": columns}
+        given = [name for name, value in refused.items() if value is not None]
+        if given:
+            raise UVTableError(
+                f"read_uvtable: {source.name} is a FITS file, which declares its own units, "
+                f"frequencies and layout; do not pass {', '.join(given)}."
+            )
+        container = _read_uvfits(source, stokes=stokes, conjugate=conjugate)
+        if conjugate is None:
+            _warn_sign(source, uvfits=True)
+        return container
+    if stokes is not None:
+        raise UVTableError(
+            f"read_uvtable: {source.name} is a uv table with no polarisation axis; stokes= "
+            f"applies to UVFITS."
+        )
+    if source.suffix.lower() == ".npz":
+        if columns is not None:
+            raise UVTableError(
+                f"read_uvtable: {source.name} is an .npz archive, whose arrays are named; "
+                f"columns= applies to text tables."
+            )
+        table = _read_npz(source)
+    else:
+        table = _read_text(source, columns)
+    container = _from_table(
+        source, table, uv_unit=uv_unit, wavelength=wavelength, conjugate=conjugate
+    )
+    if conjugate is None:
+        _warn_sign(source, uvfits=False)
+    return container
+
+
+def _warn_sign(file: Path, *, uvfits: bool) -> None:
+    """Warn that the caller did not say which sign the file's phases have."""
+    message = (
+        f"ampere.interferometry.read_uvtable: {file.name}: the phase sign was not stated, and "
+        f"the visibilities are read as they stand. ampere's forward model uses "
+        f"exp(-2 pi i (u x + v y)) with x east; frank and galario model the tables they fit "
+        f"with the opposite sign, so a table made for them needs "
+        f"conjugate=True, or an asymmetric or off-centre source is fitted at its mirror "
+        f"position. To check: the peak of the dirty image, sum w Re[V exp(2 pi i (u x + v y))], "
+        f"of a source of known offset (x east, y north) must be at (x, y), not at (-x, -y). "
+        f"Pass conjugate=True or conjugate=False to say which."
+    )
+    if uvfits:
+        message += (
+            " The sign of a CASA exportuvfits file relative to ampere's has not been verified "
+            "against a real file."
+        )
+    warnings.warn(message, UserWarning, stacklevel=3)
+
+
+# ---------------------------------------------------------------------------
+# Tables
+# ---------------------------------------------------------------------------
+
+
+class _Table:
+    """The columns of a uv table and what the file says about them."""
+
+    def __init__(self) -> None:
+        self.columns: dict[str, np.ndarray] = {}
+        self.uv_unit: str | None = None
+        self.flux_unit: u.UnitBase = FLUX_UNIT
+        #: Wavelengths in metres stated once for the whole file.
+        self.header_wavelength: float | None = None
+        #: Why header statements of the wavelength could not be read.
+        self.unread: list[str] = []
+
+
+#: The keys of an ``.npz`` archive that are read; the others are never loaded, so
+#: ``frank``'s pickled ``units`` dict is left alone.
+_NPZ_KEYS = frozenset(
+    {"u", "v", "V", "vis", "Re", "re", "Im", "im", "weights", "weight", "w"}
+    | {"wavelength", "wle", "frequency", "freq", "freqs"}
+)
+
+
+#: The plausible range and unit of the spectral arrays of an ``.npz`` archive:
+#: 100 nm to 100 m, which catches a frequency in GHz or MHz and a wavelength
+#: in microns beyond 100.
+_NPZ_BOUNDS = {
+    "wavelength": (1e-7, 1e2, "metres"),
+    "frequency": (3e6, 3e15, "hertz"),
+}
+
+
+def _read_npz(file: Path) -> _Table:
+    table = _Table()
+    try:
+        with np.load(file, allow_pickle=False) as archive:
+            present = list(archive.files)
+            arrays = {name: np.asarray(archive[name]) for name in present if name in _NPZ_KEYS}
+    except (ValueError, OSError, zipfile.BadZipFile) as exc:
+        raise UVTableError(f"read_uvtable: {file.name} is not a readable .npz ({exc}).") from exc
+
+    def pick(*names: str) -> np.ndarray | None:
+        for name in names:
+            if name in arrays:
+                return arrays[name]
+        return None
+
+    wanted = {"u": pick("u"), "v": pick("v"), "weight": pick("weights", "weight", "w")}
+    vis = pick("V", "vis")
+    if vis is not None:
+        if not np.iscomplexobj(vis):
+            raise UVTableError(
+                f"read_uvtable: {file.name}'s V is real ({vis.dtype}); it must be complex, or "
+                f"give Re and Im."
+            )
+        wanted["re"], wanted["im"] = vis.real, vis.imag
+    else:
+        wanted["re"], wanted["im"] = pick("Re", "re"), pick("Im", "im")
+    missing = [name for name, value in wanted.items() if value is None]
+    if missing:
+        raise UVTableError(
+            f"read_uvtable: {file.name} has no array for {', '.join(missing)} (it has "
+            f"{sorted(present)}). The form is u, v, V (or Re and Im) and weights."
+        )
+    n = np.atleast_1d(wanted["u"]).size
+    for name, value in wanted.items():
+        assert value is not None
+        column = np.asarray(value, dtype=np.float64)
+        if column.shape != (n,):
+            raise UVTableError(
+                f"read_uvtable: {file.name}'s {name} has shape {column.shape}, not ({n},)."
+            )
+        table.columns[name] = column
+    given = {
+        name: pick(*keys)
+        for name, keys in (
+            ("wavelength", ("wavelength", "wle")),
+            ("frequency", ("frequency", "freq", "freqs")),
+        )
+    }
+    found = {name: value for name, value in given.items() if value is not None}
+    if len(found) > 1:
+        raise UVTableError(
+            f"read_uvtable: {file.name} holds both a wavelength and a frequency array; keep one."
+        )
+    for name, value in found.items():
+        column = np.asarray(value, dtype=np.float64)
+        if column.size != 1 and column.shape != (n,):
+            raise UVTableError(
+                f"read_uvtable: {file.name}'s {name} has shape {column.shape}; give one value "
+                f"or one per row ({n})."
+            )
+        low, high, stated_unit = _NPZ_BOUNDS[name]
+        usable = column[np.isfinite(column) & (column > 0)]
+        if ((usable < low) | (usable > high)).any():
+            raise UVTableError(
+                f"read_uvtable: {file.name}'s {name} array holds values from {usable.min():g} to "
+                f"{usable.max():g}; it is read in {stated_unit}, so it must lie between {low:g} "
+                f"and {high:g}."
+            )
+        table.columns[name] = np.broadcast_to(column.reshape(-1), (n,)).copy()
+    return table
+
+
+_HEADER_SPECTRAL = re.compile(
+    r"\b(wavelength|wle|frequency|freq)\b\s*(?:[\[(]\s*([^\])]+?)\s*[\])])?\s*[=:]\s*"
+    r"([-+]?[0-9.]+(?:[eE][-+]?[0-9]+)?)\s*([A-Za-zµμ]+)?",
+    re.IGNORECASE,
+)
+_HEADER_TOKEN = re.compile(
+    r"([A-Za-z_]+(?:\s*\(\s*[Vv]\s*\))?)\s*(?:\[\s*([^\]]*?)\s*\]|\(\s*([^)]*?)\s*\))?"
+)
+#: The start of a line that is meant to name columns: ``u`` and ``v``, in either order.
+_UNIT_SUFFIX = r"\s*(?:\[[^\]]*\]|\([^)]*\))?[\s,;]+"
+_HEADER_UV = re.compile(
+    rf"(?:u(?![A-Za-z_]){_UNIT_SUFFIX}v|v(?![A-Za-z_]){_UNIT_SUFFIX}u)(?![A-Za-z_])",
+    re.IGNORECASE,
+)
+
+
+class _ColumnLine:
+    """A comment line that names the columns."""
+
+    def __init__(self, entries: list[tuple[str | None, str | None]], unknown: list[str]) -> None:
+        #: ``(column, unit)`` per name in the line; the column is None when not understood.
+        self.entries = entries
+        #: What in the line was not understood.
+        self.unknown = unknown
+
+
+def _column_line(line: str) -> _ColumnLine | None:
+    """A comment line as the columns it names, or None if it is prose.
+
+    A line starting with ``u`` and ``v`` is taken to name columns whatever else
+    it holds, so that what is not understood is reported rather than dropped.
+    """
+    body = re.sub(r"^\s*columns?\b\s*:?", "", line, flags=re.IGNORECASE).strip()
+    named: list[tuple[str | None, str | None]] = []
+    unknown: list[str] = []
+    for match in _HEADER_TOKEN.finditer(body):
+        token, bracketed, parenthesised = match.groups()
+        name = _COLUMN_NAMES.get("".join(token.split()).lower())
+        named.append((name, bracketed if bracketed is not None else parenthesised))
+        if name is None:
+            unknown.append(token)
+    unknown += _HEADER_TOKEN.sub(" ", body).replace(",", " ").replace(";", " ").split()
+    entries = _resolve_w(named)
+    names = [name for name, _ in entries]
+    if _HEADER_UV.match(body):
+        return _ColumnLine(entries, unknown)
+    if unknown or "u" not in names or "v" not in names:
+        return None
+    return _ColumnLine(entries, unknown)
+
+
+def _resolve_w(
+    entries: list[tuple[str | None, str | None]],
+) -> list[tuple[str | None, str | None]]:
+    """``w`` is the weight, unless another column already gives the uncertainties."""
+    given = any(name in ("weight", "sigma") for name, _ in entries)
+    meaning = "skip" if given else "weight"
+    return [(meaning if name == "w" else name, unit) for name, unit in entries]
+
+
+def _header_units(
+    file: Path, line: _ColumnLine, columns: Sequence[str] | None, names: Sequence[str]
+) -> dict[str, str | None]:
+    """The unit the column line states for each column, by canonical name.
+
+    With *columns* given, the unit of a name the line spells in a way this reader
+    does not understand belongs to the column in the same position.
+    """
+    if line.unknown and columns is None:
+        raise UVTableError(
+            f"read_uvtable: {file.name}'s column line has {', '.join(map(repr, line.unknown))}, "
+            f"which this reader does not understand (amplitude and phase are not read). Name "
+            f"the columns with columns=, using {sorted(_COLUMN_NAMES)}."
+        )
+    units = {name: unit for name, unit in line.entries if name is not None}
+    for position, (name, unit) in enumerate(line.entries):
+        if name is None and unit:
+            if len(line.entries) != len(names):
+                raise UVTableError(
+                    f"read_uvtable: {file.name}'s column line states the unit {unit!r} for a "
+                    f"column this reader cannot identify; correct the header line."
+                )
+            units[names[position]] = unit
+    return units
+
+
+def _header_quantity(file: Path, kind: str, unit: str | None, number: str) -> float:
+    """A header's wavelength or frequency statement as a wavelength in metres."""
+    if unit is None:
+        raise UVTableError(
+            f"read_uvtable: {file.name}'s header gives a {kind} of {number} with no unit. "
+            f"Write it as, say, 'wavelength[m] = ...', or pass wavelength=."
+        )
+    try:
+        quantity = float(number) * u.Unit(unit)
+        return float(quantity.to_value(u.m, equivalencies=u.spectral()))
+    except (ValueError, u.UnitConversionError) as exc:
+        raise UVTableError(
+            f"read_uvtable: {file.name}'s header {kind} unit {unit!r} is not a length or a "
+            f"frequency. ({exc})"
+        ) from exc
+
+
+def _read_text(file: Path, columns: Sequence[str] | None) -> _Table:
+    raw = file.read_bytes()
+    try:
+        if raw[:2] == b"\x1f\x8b":
+            raw = gzip.decompress(raw)
+        text = raw.decode("utf-8-sig")
+    except (UnicodeDecodeError, OSError) as exc:
+        raise UVTableError(
+            f"read_uvtable: {file.name} is not text, .npz or UVFITS. ({exc})"
+        ) from exc
+
+    table = _Table()
+    named: _ColumnLine | None = None
+    stated: list[float] = []
+    rows: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped[0] not in "#!":
+            rows.append(stripped.replace(",", " "))
+            continue
+        comment = stripped.lstrip("#! \t")
+        for match in _HEADER_SPECTRAL.finditer(comment):
+            kind, bracketed, number, trailing = match.groups()
+            try:
+                stated.append(_header_quantity(file, kind, bracketed or trailing, number))
+            except UVTableError as exc:
+                table.unread.append(str(exc))
+        found = _column_line(comment)
+        if found is not None:
+            named = found
+    if not rows:
+        raise UVTableError(f"read_uvtable: {file.name} holds no data rows.")
+    if stated:
+        if not np.allclose(stated, stated[0], rtol=1e-6, atol=0.0):
+            raise UVTableError(
+                f"read_uvtable: {file.name}'s header states more than one wavelength "
+                f"({stated} m); give a per-row wavelength or freq column instead."
+            )
+        table.header_wavelength = stated[0]
+    try:
+        values = np.loadtxt(rows, dtype=np.float64, ndmin=2, comments="#")
+    except ValueError as exc:
+        raise UVTableError(
+            f"read_uvtable: {file.name}'s data rows are not a numeric table ({exc}). Header "
+            f"lines must start with '#'."
+        ) from exc
+    n_columns = values.shape[1]
+
+    if columns is not None:
+        unknown = [name for name in columns if name.lower() not in _COLUMN_NAMES]
+        if unknown:
+            raise UVTableError(
+                f"read_uvtable: columns= names {unknown}; the names are {sorted(_COLUMN_NAMES)}."
+            )
+        names = [
+            str(name) for name, _ in _resolve_w([(_COLUMN_NAMES[c.lower()], None) for c in columns])
+        ]
+        if len(names) != n_columns:
+            raise UVTableError(
+                f"read_uvtable: columns= names {len(names)} columns but {file.name} has "
+                f"{n_columns}."
+            )
+    elif named is not None and named.unknown:
+        _header_units(file, named, columns, [])  # refuses, naming what it could not read
+        raise AssertionError("unreachable")
+    elif named is not None and len(named.entries) == n_columns:
+        names = [str(name) for name, _ in named.entries]
+    elif named is None and n_columns == len(DEFAULT_COLUMNS):
+        names = list(DEFAULT_COLUMNS)
+    else:
+        described = (
+            f"its header names {len(named.entries)} columns"
+            if named
+            else "no comment line names them"
+        )
+        raise UVTableError(
+            f"read_uvtable: {file.name} has {n_columns} columns and {described}. Pass columns=, "
+            f"or head the file with a line such as '# u[m] v[m] Re Im weight freq[Hz]'."
+        )
+
+    real = [name for name in names if name != "skip"]
+    repeated = sorted({name for name in real if real.count(name) > 1})
+    missing = [name for name in ("u", "v", "re", "im") if name not in real]
+    both = "weight" in real and "sigma" in real
+    neither = "weight" not in real and "sigma" not in real
+    if repeated or missing or both or neither or ("wavelength" in real and "frequency" in real):
+        raise UVTableError(
+            f"read_uvtable: {file.name}'s columns {names} need each of u, v, re and im once, "
+            f"one of weight or sigma, and at most one of wavelength or frequency."
+        )
+    table.columns = {name: values[:, i] for i, name in enumerate(names) if name != "skip"}
+    if named is not None:
+        _column_units(file, table, _header_units(file, named, columns, names))
+    return table
+
+
+def _column_units(file: Path, table: _Table, units: Mapping[str, str | None]) -> None:
+    """Apply the units a column line declares to *table*."""
+    uv = {units.get(name) for name in ("u", "v")}
+    if len(uv) > 1:
+        raise UVTableError(
+            f"read_uvtable: {file.name}'s header gives u and v different units "
+            f"({units.get('u')!r}, {units.get('v')!r})."
+        )
+    table.uv_unit = uv.pop() or None
+
+    def parse(label: str) -> u.UnitBase:
+        try:
+            return u.Unit(label)
+        except ValueError as exc:
+            raise UVTableError(
+                f"read_uvtable: {file.name}'s header unit {label!r} is not understood."
+            ) from exc
+
+    flux = {units.get(name) for name in ("re", "im")}
+    if len(flux) > 1:
+        raise UVTableError(f"read_uvtable: {file.name}'s header gives Re and Im different units.")
+    label = flux.pop()
+    if label:
+        table.flux_unit = parse(label)
+        if not table.flux_unit.is_equivalent(FLUX_UNIT):
+            raise UVTableError(
+                f"read_uvtable: {file.name}'s visibilities are in {label!r}, not a flux density."
+            )
+    for name, column_unit, expected in (
+        ("sigma", units.get("sigma"), table.flux_unit),
+        ("weight", units.get("weight"), table.flux_unit**-2),
+        ("frequency", units.get("frequency"), u.Hz),
+        ("wavelength", units.get("wavelength"), u.m),
+    ):
+        if not column_unit or name not in table.columns:
+            continue
+        declared = parse(column_unit)
+        try:
+            if name == "weight":
+                # sigma = 1/sqrt(w) is in the visibility's unit, so w is its inverse square.
+                table.columns[name] = table.columns[name] * declared.to(expected)
+            else:
+                table.columns[name] = (table.columns[name] * declared).to_value(expected)
+        except u.UnitConversionError as exc:
+            raise UVTableError(
+                f"read_uvtable: {file.name}'s {name} column is in {column_unit!r}, which is not "
+                f"convertible to {expected}."
+            ) from exc
+
+
+def _uv_scale(file: Path, label: str | u.UnitBase) -> tuple[bool, float]:
+    """``(in_metres, factor)``: what multiplies ``u`` to give wavelengths, or metres."""
+    text = str(label).strip()
+    for spelling in (text, text.lower()):
+        if spelling in _WAVELENGTH_UNITS:
+            return False, _WAVELENGTH_UNITS[spelling]
+    try:
+        return True, float(u.Unit(label).to(u.m))
+    except (ValueError, u.UnitConversionError) as exc:
+        raise UVTableError(
+            f"read_uvtable: {file.name}: {text!r} is not a unit of u and v this reader knows. "
+            f"Use 'lambda', 'klambda', 'Mlambda' or a length such as 'm'."
+        ) from exc
+
+
+def _wavelengths(file: Path, table: _Table, wavelength: u.Quantity | None) -> np.ndarray:
+    """One wavelength in metres per row, from the column, the header or the argument."""
+    n = table.columns["u"].size
+    per_row: np.ndarray | None = None
+    if "wavelength" in table.columns:
+        per_row = table.columns["wavelength"]
+    elif "frequency" in table.columns:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            per_row = _C / table.columns["frequency"]
+
+    single = table.header_wavelength
+    if table.unread:
+        if wavelength is None:
+            raise UVTableError(table.unread[0])
+        warnings.warn(
+            f"ampere.interferometry.read_uvtable: ignoring a header statement in favour of "
+            f"wavelength={wavelength}. {table.unread[0]}",
+            UserWarning,
+            stacklevel=4,
+        )
+    if wavelength is not None:
+        try:
+            value = np.asarray(wavelength.to_value(u.m, equivalencies=u.spectral()), dtype=float)
+        except (AttributeError, u.UnitConversionError) as exc:
+            raise UVTableError(
+                f"read_uvtable: wavelength= must be a Quantity of length or frequency, got "
+                f"{wavelength!r}."
+            ) from exc
+        if value.ndim != 0:
+            raise UVTableError("read_uvtable: wavelength= is one value for the whole table.")
+        if single is not None and not np.isclose(single, value, rtol=1e-6, atol=0.0):
+            raise UVTableError(
+                f"read_uvtable: wavelength= is {float(value)} m but {file.name}'s header says "
+                f"{single} m."
+            )
+        single = float(value)
+    if per_row is not None:
+        if single is not None and not np.allclose(per_row, single, rtol=1e-6, atol=0.0):
+            raise UVTableError(
+                f"read_uvtable: {file.name} has a per-row spectral column that disagrees with "
+                f"the single wavelength given ({single} m)."
+            )
+        return per_row
+    if single is None:
+        raise UVTableError(
+            f"read_uvtable: {file.name} states no observing wavelength. Pass wavelength= (a "
+            f"Quantity of length or frequency) or head the file with 'wavelength[m] = ...'."
+        )
+    return np.full(n, single)
+
+
+def _from_table(
+    file: Path,
+    table: _Table,
+    *,
+    uv_unit: str | u.UnitBase | None,
+    wavelength: u.Quantity | None,
+    conjugate: bool | None,
+) -> VisibilitySet:
+    stated = None if table.uv_unit is None else _uv_scale(file, table.uv_unit)
+    asked = None if uv_unit is None else _uv_scale(file, uv_unit)
+    if stated is not None and asked is not None and stated != asked:
+        raise UVTableError(
+            f"read_uvtable: uv_unit={str(uv_unit)!r} contradicts {file.name}'s header, which "
+            f"says {table.uv_unit!r}."
+        )
+    scale = asked or stated
+    if scale is None:
+        raise UVTableError(
+            f"read_uvtable: {file.name} does not say what units u and v are in, and frank "
+            f"(wavelengths) and galario (often metres) differ. Pass uv_unit='lambda' or "
+            f"uv_unit='m'."
+        )
+    waves = _wavelengths(file, table, wavelength)
+    in_metres, factor = scale
+    ucoord = table.columns["u"] * factor
+    vcoord = table.columns["v"] * factor
+    if in_metres:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ucoord, vcoord = ucoord / waves, vcoord / waves
+    to_jansky = table.flux_unit.to(FLUX_UNIT)
+    vis = (table.columns["re"] + 1j * table.columns["im"]) * to_jansky
+    if "sigma" in table.columns:
+        sigma = table.columns["sigma"] * to_jansky
+        with np.errstate(divide="ignore", over="ignore"):
+            # A sigma of zero or less flags, as a weight of zero or less does.
+            weight = np.where(sigma <= 0, -1.0, 1.0 / np.square(sigma))
+    else:
+        weight = table.columns["weight"] / to_jansky**2
+    _, channel = np.unique(waves, return_inverse=True)
+    return _container(
+        file,
+        ucoord,
+        vcoord,
+        waves,
+        vis,
+        weight,
+        conjugate=conjugate,
+        extra={"channel": channel},
+        meta={"format": "npz" if file.suffix.lower() == ".npz" else "text"},
+    )
+
+
+def _container(
+    file: Path,
+    ucoord: np.ndarray,
+    vcoord: np.ndarray,
+    waves: np.ndarray,
+    vis: np.ndarray,
+    weight: np.ndarray,
+    *,
+    conjugate: bool | None,
+    extra: Mapping[str, np.ndarray],
+    meta: Mapping[str, Any],
+    auto: np.ndarray | None = None,
+) -> VisibilitySet:
+    """Mask what is not data, turn weights into sigmas and build the container."""
+    if not (np.isfinite(waves).all() and (waves > 0).all()):
+        raise UVTableError(
+            f"read_uvtable: {file.name} has a wavelength or frequency that is not finite and "
+            f"positive."
+        )
+    # An autocorrelation is a total power, not a visibility; each sample is counted once.
+    auto = np.zeros(weight.shape, dtype=bool) if auto is None else auto
+    flagged = ~auto & (weight <= 0)
+    nonfinite = ~auto & ~flagged & ~(np.isfinite(vis) & ~np.isnan(weight))
+    infinite = ~auto & ~flagged & ~nonfinite & np.isinf(weight)
+    mask = auto | flagged | nonfinite | infinite
+    unplaced = ~(np.isfinite(ucoord) & np.isfinite(vcoord))
+    if (unplaced & ~mask).any():
+        raise UVTableError(f"read_uvtable: {file.name} has a u or v that is not finite.")
+    ucoord, vcoord = np.where(unplaced, 0.0, ucoord), np.where(unplaced, 0.0, vcoord)
+    sigma = np.ones_like(weight)
+    sigma[~mask] = 1.0 / np.sqrt(weight[~mask])
+    values = np.where(mask, 0.0, vis)
+    if conjugate:
+        values = np.conj(values)
+    return VisibilitySet(
+        ucoord,
+        vcoord,
+        (waves * u.m).to(SPECTRAL_UNIT),
+        values,
+        unit=FLUX_UNIT,
+        uncertainty=sigma,
+        mask=mask,
+        extra_coords=dict(extra),
+        meta={
+            "file": file.name,
+            **meta,
+            "observable": "complex_visibility",
+            "conjugated": bool(conjugate),
+            "conjugate_stated": conjugate is not None,
+            "n_flagged": int(flagged.sum()),
+            "n_nonfinite": int(nonfinite.sum()),
+            "n_nonpositive_error": int(infinite.sum()),
+            "n_autocorrelation": int(auto.sum()),
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# UVFITS
+# ---------------------------------------------------------------------------
+
+
+def _axis_values(header: fits.Header, number: int) -> np.ndarray:
+    """The world coordinates of FITS axis *number*."""
+    pixels = np.arange(header[f"NAXIS{number}"]) + 1.0
+    crval = float(header.get(f"CRVAL{number}", 0.0))
+    crpix = float(header.get(f"CRPIX{number}", 1.0))
+    cdelt = float(header.get(f"CDELT{number}", 1.0))
+    return crval + (pixels - crpix) * cdelt
+
+
+def _parameter(data: Any, prefix: str) -> np.ndarray | None:
+    """The random parameter whose name starts with *prefix* (``UU``, ``UU---SIN``), if any."""
+    for name in data.parnames:
+        if name.upper() == prefix or name.upper().startswith(prefix + "-"):
+            return np.asarray(data.par(name), dtype=np.float64)
+    return None
+
+
+def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool | None) -> VisibilitySet:
+    with fits.open(file, memmap=False) as hdus:
+        primary = hdus[0]
+        if not isinstance(primary, fits.GroupsHDU) or primary.header.get("GCOUNT", 0) < 1:
+            raise UVTableError(
+                f"read_uvtable: {file.name} is a FITS file but not a random-groups UVFITS file. "
+                f"FITS-IDI and image files are not read; OIFITS is read_oifits'."
+            )
+        header = primary.header
+        data = primary.data
+
+        cube = np.asarray(data.data, dtype=np.float64)
+        n_axes = int(header["NAXIS"])
+        # FITS axis k (2..NAXIS) is numpy dimension 1 + NAXIS - k of the group array.
+        dims: dict[str, tuple[int, int]] = {}
+        for number in range(2, n_axes + 1):
+            kind = str(header.get(f"CTYPE{number}", "")).strip().upper()
+            dims[kind] = (number, 1 + n_axes - number)
+        missing = [kind for kind in ("COMPLEX", "STOKES", "FREQ") if kind not in dims]
+        if missing:
+            raise UVTableError(f"read_uvtable: {file.name} has no {', '.join(missing)} axis.")
+        wanted = [kind for kind in ("IF", "FREQ", "STOKES", "COMPLEX") if kind in dims]
+        extra = [k for k, (_, dim) in dims.items() if k not in wanted and cube.shape[dim] != 1]
+        if extra:
+            raise UVTableError(
+                f"read_uvtable: {file.name} has more than one value along {extra}; one pointing "
+                f"per file is read."
+            )
+        order = [0, *(dims[k][1] for k in wanted)]
+        rest = [d for d in range(cube.ndim) if d not in order]
+        cube = cube.transpose(order + rest).reshape([cube.shape[d] for d in order])
+        if "IF" not in dims:
+            cube = cube[:, np.newaxis]
+        n_groups, n_if, n_freq, _, n_complex = cube.shape
+        if n_complex != 3:
+            raise UVTableError(
+                f"read_uvtable: {file.name}'s COMPLEX axis has {n_complex} elements, not the "
+                f"real, imaginary and weight this reader needs."
+            )
+
+        in_wavelengths = [n for n in data.parnames if n.upper().startswith(("UU-L", "VV-L"))]
+        if in_wavelengths:
+            raise UVTableError(
+                f"read_uvtable: {file.name} gives u and v as {', '.join(in_wavelengths)}, which "
+                f"are wavelengths at the reference frequency and are not read; re-export with "
+                f"CASA's exportuvfits, which writes seconds."
+            )
+        ucoord, vcoord = _parameter(data, "UU"), _parameter(data, "VV")
+        if ucoord is None or vcoord is None:
+            raise UVTableError(
+                f"read_uvtable: {file.name} has no UU and VV parameters (it has "
+                f"{list(data.parnames)})."
+            )
+        sources = _parameter(data, "SOURCE")
+        if sources is not None and np.unique(sources).size > 1:
+            raise UVTableError(
+                f"read_uvtable: {file.name} holds {np.unique(sources).size} sources; split it "
+                f"in CASA and export one per file."
+            )
+        axis = dims["FREQ"][0]
+        offsets, widths = _if_setup(file, hdus, data, n_if, float(header.get(f"CDELT{axis}", 1.0)))
+        pixels = np.arange(n_freq) + 1.0 - float(header.get(f"CRPIX{axis}", 1.0))
+        channel_freqs = (
+            float(header.get(f"CRVAL{axis}", 0.0))
+            + offsets[:, np.newaxis]
+            + pixels[np.newaxis, :] * widths[:, np.newaxis]
+        ).reshape(-1)
+        if not (channel_freqs > 0).all():
+            raise UVTableError(f"read_uvtable: {file.name} has a non-positive channel frequency.")
+
+        products = [
+            _STOKES.get(round(float(code)), f"code {code:g}")
+            for code in _axis_values(header, dims["STOKES"][0])
+        ]
+        by_product = cube.reshape(n_groups, n_if * n_freq, len(products), 3)
+        vis, weight, product = _select_stokes(file, by_product, products, stokes)
+
+        n_channels = channel_freqs.size
+        coords = {"channel": np.tile(np.arange(n_channels), n_groups)}
+        jd = _parameter(data, "DATE")
+        if jd is not None:
+            fraction = _parameter(data, "_DATE")  # the other spelling of the second half
+            if fraction is not None:
+                jd = jd + fraction
+            coords["mjd"] = np.repeat(jd - 2400000.5, n_channels)
+        baselines = _parameter(data, "BASELINE")
+        auto = None
+        if baselines is not None:
+            first, second = _antenna_numbers(baselines)
+            coords["baseline"] = np.repeat(_baseline_labels(hdus, first, second), n_channels)
+            auto = np.repeat(first == second, n_channels)
+
+        unit = str(header.get("BUNIT", "JY")).strip()
+        if unit.upper() not in ("JY", ""):
+            raise UVTableError(
+                f"read_uvtable: {file.name} has BUNIT = {unit!r}; calibrated visibilities in Jy "
+                f"are read."
+            )
+        meta = {
+            "format": "uvfits",
+            "target": str(header.get("OBJECT", "")).strip() or None,
+            "stokes": product,
+        }
+
+    freq_grid = np.tile(channel_freqs, n_groups)
+    return _container(
+        file,
+        np.repeat(ucoord, n_channels) * freq_grid,
+        np.repeat(vcoord, n_channels) * freq_grid,
+        _C / freq_grid,
+        vis.reshape(-1),
+        weight.reshape(-1),
+        conjugate=conjugate,
+        extra=coords,
+        meta=meta,
+        auto=auto,
+    )
+
+
+def _if_setup(
+    file: Path, hdus: fits.HDUList, data: Any, n_if: int, cdelt: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """The frequency offset and channel width of each IF, from the ``AIPS FQ`` table."""
+    selections = _parameter(data, "FREQSEL")
+    if selections is not None and np.unique(selections).size > 1:
+        raise UVTableError(
+            f"read_uvtable: {file.name} holds several frequency setups (FREQSEL); split them in "
+            f"CASA and export one per file."
+        )
+    tables = [h for h in hdus[1:] if h.name == "AIPS FQ"]
+    if not tables:
+        if n_if > 1:
+            raise UVTableError(
+                f"read_uvtable: {file.name} has {n_if} IFs and no AIPS FQ table giving their "
+                f"frequencies."
+            )
+        return np.zeros(1), np.full(1, cdelt)
+    rows = tables[0].data
+    if selections is not None and "FRQSEL" in rows.names:
+        rows = rows[np.asarray(rows["FRQSEL"]) == int(selections[0])]
+    if len(rows) != 1:
+        raise UVTableError(
+            f"read_uvtable: {file.name}'s AIPS FQ table has {len(rows)} rows for this data; "
+            f"one frequency setup per file is read."
+        )
+    offsets = np.asarray(rows["IF FREQ"], dtype=np.float64).reshape(-1)
+    if offsets.size != n_if:
+        raise UVTableError(
+            f"read_uvtable: {file.name}'s AIPS FQ table gives {offsets.size} IF frequencies for "
+            f"{n_if} IFs."
+        )
+    return offsets, _if_widths(file, rows, n_if, cdelt)
+
+
+def _if_widths(file: Path, rows: Any, n_if: int, cdelt: float) -> np.ndarray:
+    """The signed channel width of each IF in hertz, or a refusal when its sign is unclear.
+
+    ``CH WIDTH`` is taken with its own sign. That sign must agree with ``SIDEBAND``,
+    except that a width equal to the header's ``CDELT`` may be negative with an
+    upper sideband (a file whose channels run downwards).
+    """
+    if "CH WIDTH" not in rows.names:
+        return np.full(n_if, cdelt)
+    widths = np.asarray(rows["CH WIDTH"], dtype=np.float64).reshape(-1)
+    sidebands = (
+        np.asarray(rows["SIDEBAND"], dtype=np.float64).reshape(-1)
+        if "SIDEBAND" in rows.names
+        else np.sign(widths)
+    )
+    if widths.size != n_if or sidebands.size != n_if:
+        raise UVTableError(
+            f"read_uvtable: {file.name}'s AIPS FQ table does not give one CH WIDTH and SIDEBAND "
+            f"for each of the {n_if} IFs."
+        )
+    # CH WIDTH is single precision, CDELT double: keep CDELT where they agree.
+    same = np.isclose(widths, cdelt, rtol=1e-6, atol=0.0)
+    widths = np.where(same, cdelt, widths)
+    lower_but_rising = (sidebands < 0) & (widths > 0)
+    unconfirmed = (sidebands > 0) & (widths < 0) & ~same
+    if (widths == 0).any() or lower_but_rising.any() or unconfirmed.any():
+        raise UVTableError(
+            f"read_uvtable: {file.name}'s AIPS FQ table gives CH WIDTH {widths.tolist()} Hz with "
+            f"SIDEBAND {sidebands.astype(int).tolist()} (CDELT {cdelt} Hz), from which the "
+            f"direction of the channels cannot be told. Re-export with CASA's exportuvfits, one "
+            f"spectral window per file."
+        )
+    return widths
+
+
+def _select_stokes(
+    file: Path, cube: np.ndarray, products: Sequence[str], stokes: str | None
+) -> tuple[np.ndarray, np.ndarray, str]:
+    """``(visibility, weight, product)`` of *cube* ``(group, channel, product, 3)``."""
+    vis = cube[..., 0] + 1j * cube[..., 1]
+    weight = cube[..., 2]
+    if stokes is None:
+        if len(products) > 1:
+            raise UVTableError(
+                f"read_uvtable: {file.name} holds the polarisation products {list(products)} "
+                f"and a container holds one. Pass stokes= one of them, or stokes='I'."
+            )
+        return vis[..., 0], weight[..., 0], products[0]
+    wanted = stokes.upper()
+    if wanted in products:
+        i = list(products).index(wanted)
+        return vis[..., i], weight[..., i], wanted
+    if wanted == "I":
+        for pair in (("XX", "YY"), ("RR", "LL")):
+            if not all(p in products for p in pair):
+                continue
+            index = [list(products).index(p) for p in pair]
+            hands, weights = vis[..., index], weight[..., index]
+            good = np.isfinite(hands) & np.isfinite(weights) & (weights > 0)
+            kept = np.where(good, weights, 0.0)
+            total = kept.sum(axis=-1)
+            summed = (np.where(good, hands, 0.0) * kept).sum(axis=-1)
+            combined = np.divide(summed, total, out=np.zeros_like(summed), where=total > 0)
+            return combined, total, f"I ({pair[0]}+{pair[1]})"
+    raise UVTableError(
+        f"read_uvtable: {file.name} holds {list(products)}, from which stokes={stokes!r} cannot "
+        f"be had."
+    )
+
+
+def _antenna_numbers(codes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The two antenna numbers of each AIPS ``BASELINE`` code."""
+    # 256*a1 + a2 (+ subarray/100), or 2048*a1 + a2 + 65536 beyond 255 antennas.
+    whole = codes.astype(np.int64)
+    extended = whole > 65536
+    first, second = np.divmod(np.where(extended, whole - 65536, whole), 256)
+    wide_first, wide_second = np.divmod(whole - 65536, 2048)
+    return np.where(extended, wide_first, first), np.where(extended, wide_second, second)
+
+
+def _baseline_labels(hdus: fits.HDUList, first: np.ndarray, second: np.ndarray) -> np.ndarray:
+    """``"A-B"`` per group from the antenna numbers and the ``AIPS AN`` names."""
+    names: dict[int, str] = {}
+    antennas = [h for h in hdus[1:] if h.name == "AIPS AN"]
+    if len(antennas) == 1:
+        rows = antennas[0].data
+        names = {
+            int(number): str(name).strip()
+            for number, name in zip(rows["NOSTA"], rows["ANNAME"], strict=True)
+        }
+    return np.array(
+        [
+            f"{names.get(a, a)}-{names.get(b, b)}"
+            for a, b in zip(first.tolist(), second.tolist(), strict=True)
+        ]
+    )

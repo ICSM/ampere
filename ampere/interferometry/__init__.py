@@ -9,6 +9,9 @@ fills the containers from a file::
         read_oifits, FourierSample, ClosurePhase, SquaredAmplitude, Binary,
     )
 
+Radio and millimetre data come in as uv tables or UVFITS through
+:func:`read_uvtable`.
+
 **What this package is.** The placement memo's option D
 (``docs/design/phase4_placement_memo.md`` §2.2 to 2.4), reserved at Phase 4 and
 created here with the first reader: a user-facing home *layered over* the
@@ -16,8 +19,9 @@ placement that the contracts fix, not a place code moves to. The kinds stay in
 :mod:`ampere.core`, where every backend reads them; the steps and models stay
 in each backend's ``interferometry`` module, under the backend rule (one name
 per backend, a native problem composed entirely from one backend's pieces).
-What is defined here and nowhere else is the reader, :func:`read_oifits`
-(:mod:`ampere.interferometry.oifits`).
+What is defined here and nowhere else is the readers, :func:`read_oifits`
+(:mod:`ampere.interferometry.oifits`) and :func:`read_uvtable`
+(:mod:`ampere.interferometry.uvtable`).
 
 **Torch and jax users** compose from their own backend's pieces, as before:
 ``ampere.backends.torch.FourierSample``, ``ampere.backends.jax.ClosurePhase``
@@ -62,6 +66,7 @@ from ampere.core import (
 )
 
 from .oifits import OIFITSData, OIFITSError, read_oifits
+from .uvtable import UVTableError, read_uvtable
 
 __all__ = [
     "Amplitude",
@@ -80,9 +85,11 @@ __all__ = [
     "RiceFamily",
     "SquaredAmplitude",
     "TimeSmearing",
+    "UVTableError",
     "UniformDisc",
     "UniformDiscVisibilities",
     "VisibilitySet",
     "VonMisesFamily",
     "read_oifits",
+    "read_uvtable",
 ]
