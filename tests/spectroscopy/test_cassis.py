@@ -246,6 +246,36 @@ class TestTheMasks:
 
 
 class TestTheRefusals:
+    def test_separate_nods_or_repeated_rows(self, sample: Path, tmp_path: Path) -> None:
+        def edit(hdu: fits.PrimaryHDU) -> None:
+            nod = hdu.data.copy()
+            nod[:, 10] = 2.0
+            hdu.data = np.vstack([hdu.data, nod]).astype(hdu.data.dtype)
+
+        path = _rewrite(sample, tmp_path / "nods.fits", edit)
+        for module in (None, "LL2"):
+            with pytest.raises(CASSISError, match="separate nods or repeated rows"):
+                read_cassis(path, module=module)
+
+    def test_a_file_that_is_not_fits(self, sample: Path, tmp_path: Path) -> None:
+        text = tmp_path / "table.tbl"
+        text.write_text("wavelength flux\n1 2\n")
+        cut = tmp_path / "cut.fits"
+        cut.write_bytes(sample.read_bytes()[:12000])
+        for path in (text, cut):
+            with pytest.raises(CASSISError, match=f"{path.name} cannot be read as a FITS"):
+                read_cassis(path)
+
+    @pytest.mark.parametrize("value", ["s", "MJy/sr", "um"])
+    def test_a_unit_that_is_no_flux_density(
+        self, sample: Path, tmp_path: Path, value: str
+    ) -> None:
+        def edit(hdu: fits.PrimaryHDU) -> None:
+            hdu.header["BUNIT"] = value
+
+        with pytest.raises(CASSISError, match="not a spectral flux density"):
+            read_cassis(_rewrite(sample, tmp_path / "unit.fits", edit))
+
     def test_a_missing_file(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError, match="no CASSIS file"):
             read_cassis(tmp_path / "nothing.fits")

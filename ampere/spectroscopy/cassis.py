@@ -108,7 +108,7 @@ def read_cassis(
     one at a time to keep both.
 
     **Columns and units.** The values are ``flux`` in the unit of ``BUNIT``
-    (refused when absent or unparseable), the uncertainties ``error (RMS+SYS)``,
+    (refused when absent, unparseable or not a spectral flux density), the uncertainties ``error (RMS+SYS)``,
     the statistical and systematic terms CASSIS has combined, and the spectral
     axis ``wavelength`` in micron. The flux offset uncertainty of the
     calibration (``offset uncertainty (CAL)``) and the sky columns are not
@@ -158,10 +158,12 @@ def read_cassis(
     FileNotFoundError
         When *path* does not exist.
     CASSISError
-        When the file is not a low-resolution CASSIS product (no named columns,
-        a column missing, an unknown module number, such as in a high-resolution
-        product), has no usable flux unit, holds no sample of the module asked
-        for, or *module* or *mask_flags* names something unknown.
+        When the file cannot be read as FITS, is not a low-resolution CASSIS
+        product (no named columns, a column missing, an unknown module number,
+        such as in a high-resolution product), has no flux-density unit, repeats
+        a wavelength within one module and order (separate nods or repeated
+        rows, which are not combined), holds no sample of the module asked for,
+        or *module* or *mask_flags* names something unknown.
     """
     wanted = None if module is None else module.strip().upper()
     if wanted is not None and wanted not in MODULES:
@@ -181,10 +183,7 @@ def read_cassis(
         raise FileNotFoundError(
             f"read_cassis: no CASSIS file at {str(file)!r} (resolved to {str(file.resolve())!r})."
         )
-    with fits.open(file, memmap=False) as hdus:
-        header = hdus[0].header
-        data = hdus[0].data
-        columns = _columns(file, header, data)
+    header, columns = _read_table(file)
     unit = _flux_unit(file, header)
 
     finite = np.isfinite(columns["wavelength"])
@@ -196,6 +195,7 @@ def read_cassis(
             if wanted is not None
             else f"read_cassis: {file.name} holds no sample with a finite wavelength."
         )
+    _refuse_repeats(file, columns, rows)
     values = columns[_VALUE_COLUMN]
     errors = columns[_ERROR_COLUMN]
     flagged = np.zeros(values.size, dtype=bool)
@@ -248,6 +248,36 @@ def _card(header: fits.Header, card: str) -> Any:
     return value
 
 
+def _read_table(file: Path) -> tuple[fits.Header, dict[str, np.ndarray]]:
+    """The primary header and the required columns; refuses a file astropy cannot read."""
+    try:
+        with fits.open(file, memmap=False) as hdus:
+            header = hdus[0].header
+            return header, _columns(file, header, hdus[0].data)
+    except (CASSISError, PermissionError):
+        raise
+    except (OSError, TypeError, ValueError) as exc:
+        raise CASSISError(
+            f"read_cassis: {file.name} cannot be read as a FITS file: it is another format, "
+            f"truncated or damaged. ({exc})"
+        ) from exc
+
+
+def _refuse_repeats(file: Path, columns: dict[str, np.ndarray], rows: np.ndarray) -> None:
+    """Refuse a wavelength that repeats within one (module, order), as separate nods would."""
+    keys = np.column_stack([columns[name][rows] for name in ("module", "order", "wavelength")])
+    unique, counts = np.unique(keys, axis=0, return_counts=True)
+    repeated = unique[counts > 1]
+    if repeated.size:
+        module, order, wavelength = repeated[0]
+        raise CASSISError(
+            f"read_cassis: {file.name} repeats {len(repeated)} wavelength(s) within one "
+            f"(module, order), first {wavelength:.4f} micron in module {module:g}, order "
+            f"{order:g}: the file appears to carry separate nods or repeated rows, and the "
+            f"reader does not combine them."
+        )
+
+
 def _columns(file: Path, header: fits.Header, data: Any) -> dict[str, np.ndarray]:
     """The required columns, named by the ``COLnnDEF`` cards, as float64 vectors."""
     names: list[str] = []
@@ -269,7 +299,7 @@ def _columns(file: Path, header: fits.Header, data: Any) -> dict[str, np.ndarray
 
 
 def _flux_unit(file: Path, header: fits.Header) -> u.UnitBase:
-    """``BUNIT`` as an astropy unit, refused by name when absent or unparseable."""
+    """``BUNIT`` as a flux-density unit, refused when absent, unparseable or another quantity."""
     text = _card(header, "BUNIT")
     if text is None:
         raise CASSISError(
@@ -277,12 +307,19 @@ def _flux_unit(file: Path, header: fits.Header) -> u.UnitBase:
             f"the file and does not assume one."
         )
     try:
-        return u.Unit(str(text))
+        unit = u.Unit(str(text))
     except ValueError as exc:
         raise CASSISError(
             f"read_cassis: {file.name} declares the unit {text!r} (BUNIT), which astropy cannot "
             f"parse. ({exc})"
         ) from exc
+    # Per unit frequency (Jy) or per unit wavelength.
+    if not (unit.is_equivalent(u.Jy) or unit.is_equivalent(u.W / u.m**3)):
+        raise CASSISError(
+            f"read_cassis: {file.name} declares the unit {text!r} (BUNIT), which is not a "
+            f"spectral flux density such as Jy."
+        )
+    return unit
 
 
 def _selection(file: Path, columns: dict[str, np.ndarray], wanted: str | None) -> np.ndarray:
