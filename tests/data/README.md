@@ -82,7 +82,10 @@ project's own public issue for inclusion in ampere.
 Virtual Observatory and asks for an acknowledgement and citations; the page that
 says so states no licence, for or against redistribution. The snapshot is a small
 test fixture, attributed here, called for by the W8.5 item text. **Not yet
-confirmed by Peter Scicluna.**
+confirmed by Peter Scicluna, so the files are not in this branch: they are
+held on the local branch `w8.5-photometry-filter-library` and join the
+repository on his word. Until then the tests that read them download the
+same data to a cache, or skip when offline.**
 
 *This research has made use of the SVO Filter Profile Service "Carlos Rodrigo",
 funded by MCIN/AEI/10.13039/501100011033/ through grant PID2023-146210NB-I00*
@@ -105,4 +108,7 @@ download the same filters to a cache, or skip when offline.
 **Redistribution basis.** Published flux measurements of one star, compiled by
 the CDS from public catalogues. VizieR asks that the service and the catalogues
 used be cited (Ochsenbein, Bauer & Marcout 2000, *A&AS* 143, 23). **Not yet
-confirmed by Peter Scicluna.**
+confirmed by Peter Scicluna, so the files are not in this branch: they are
+held on the local branch `w8.5-photometry-filter-library` and join the
+repository on his word. Until then the tests that read them download the
+same data to a cache, or skip when offline.**
