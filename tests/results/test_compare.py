@@ -369,7 +369,9 @@ class TestSavageDickey:
         exact = conjugate(offset=0.0)[0] - conjugate()[0]
         pulls = []
         for seed in range(40):
-            result = savage_dickey(exact_run(target, draws=1000, seed=seed), target, nested)
+            # The value is two standard deviations out: 1000 draws leave 27 to 53
+            # effective ones near it, on both sides of the refusal floor.
+            result = savage_dickey(exact_run(target, draws=2000, seed=seed), target, nested)
             pulls.append((result.log_bayes_factor - exact) / result.log_bayes_factor_err)
         assert 0.5 < np.sqrt(np.mean(np.square(pulls))) < 1.4
 

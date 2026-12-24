@@ -96,8 +96,11 @@ MAX_PROPOSAL_DRAWS = 5000
 BRIDGE_ERROR_WARNING = 0.3
 
 #: Effective draws within the kernel's reach of the fixed value that a density
-#: estimate must rest on.
-MIN_DRAWS_NEAR_POINT = 10.0
+#: estimate must rest on. When a value is far enough out that only some runs
+#: pass, those are the runs with a chance excess of draws there, so their
+#: estimates favour the narrower model. At a floor of 10 the runs that passed were
+#: high by about one stated error on average; at 40 by about a third of one.
+MIN_DRAWS_NEAR_POINT = 40.0
 
 #: The largest share of a density estimate that may come from one side of the
 #: fixed value before ``savage_dickey`` warns. It is a half where the posterior is
@@ -867,8 +870,11 @@ def savage_dickey(
         if the two problems are over different data or are not nested; if a
         fixed parameter has a hierarchical prior, whose density at a point is
         not available; if the value lies outside the prior's support or on its
-        edge; if more than three values are fixed at once; or if too few draws
-        lie near the value for a density.
+        edge; if more than three values are fixed at once; or if fewer than
+        :data:`MIN_DRAWS_NEAR_POINT` effective draws lie near the value. The floor
+        is that high because a run passes a low one partly by luck: the runs
+        that pass are those with a chance excess of draws near the value, and
+        their ratios favour the narrower model.
 
     Warns
     -----
@@ -973,8 +979,8 @@ def savage_dickey(
     if smoothing > sampling:
         warnings.warn(
             f"ampere's Savage-Dickey ratio at {dict(fixed)}: the smoothing part of its error "
-            f"({smoothing:.2g}) exceeds the sampling part ({sampling:.2g}), and it estimates a bias "
-            f"rather than bounding it, so the ratio may be off by more than its error. Run the "
+            f"({smoothing:.2g}) exceeds the sampling part ({sampling:.2g}), and it estimates a "
+            f"bias rather than bounding it, so the ratio may be off by more than its error. Run the "
             f"sampler for longer, or estimate both evidences instead (bridge_evidence, or a "
             f"nested engine).",
             ResultsWarning,
