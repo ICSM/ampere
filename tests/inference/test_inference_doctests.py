@@ -24,6 +24,7 @@ import pytest
 
 import ampere.inference
 import ampere.inference._blackjax
+import ampere.inference._numpyro
 import ampere.inference._dynesty
 import ampere.inference._emcee
 import ampere.inference._nested
@@ -115,6 +116,15 @@ def test_the_nautilus_example_runs() -> None:
     results = doctest.testmod(ampere.inference._nested, optionflags=OPTIONS, verbose=False)
     assert results.failed == 0
     assert results.attempted > 0
+
+
+def test_the_numpyro_example_runs() -> None:
+    """Separate, and skipped where the ``jax`` extra is absent (W8.1)."""
+    pytest.importorskip("jax")
+    pytest.importorskip("numpyro")
+    results = doctest.testmod(ampere.inference._numpyro, optionflags=OPTIONS, verbose=False)
+    assert results.attempted > 0
+    assert results.failed == 0
 
 
 def test_the_blackjax_example_runs() -> None:

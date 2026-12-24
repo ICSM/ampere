@@ -1,0 +1,308 @@
+"""``NumpyroEngine(method=)``: numpyro's SA, Barker and nested kernels (**W8.1**).
+
+The agreement rows are on milestone M2's flexible problem
+(``examples/m2_misspecification``, the ``strong_smooth`` scenario), against
+NUTS on the same backend, at the study's own per-PR tolerances. The nested
+method's evidence is held against dynesty's at the nested engines' tolerance
+(``test_nested.py``'s).
+
+``nested`` needs jaxns 2.x, which no locked environment has, so its real rows
+skip there. A stand-in sampler (importance sampling from the prior) exercises
+ampere's side of that path -- the model handed to numpyro, the site renaming,
+the resampling and the evidence attributes -- in every jax environment. It says
+nothing about jaxns.
+"""
+
+from __future__ import annotations
+
+import importlib
+import math
+import sys
+import types
+import warnings
+from typing import Any
+
+import astropy.units as u
+import numpy as np
+import pytest
+import scipy.stats as st
+
+pytest.importorskip("jax")
+pytest.importorskip("numpyro")
+
+import ampere.backends.jax as backend
+from ampere.core import (
+    Dataset,
+    FittingProblem,
+    GaussianFamily,
+    Likelihood,
+    OptionalDependencyError,
+    Spectrum,
+)
+from ampere.inference import (
+    NUMPYRO_METHODS,
+    DynestyEngine,
+    EngineError,
+    NumpyroEngine,
+)
+from ampere.results import ResultsWarning
+from examples.m2_misspecification import study
+from examples.m2_misspecification.generators import generate
+
+backend.configure_x64()
+
+SEED = 20260910
+GRID = np.geomspace(1.0, 10.0, 24)
+SIGMA = 0.05
+DATA = Spectrum(
+    GRID * u.um,
+    (2.0 / GRID + np.random.default_rng(3).normal(0.0, SIGMA, GRID.size)) * u.Jy,
+    uncertainty=np.full(GRID.size, SIGMA) * u.Jy,
+)
+
+#: The budgets on the M2 flexible problem. SA pays one density evaluation per
+#: step and moves slowly, hence the long warm-up and the thinning.
+M2_BUDGETS: dict[str, dict[str, Any]] = {
+    "sa": {"draws": 1000, "warmup": 20_000, "thin": 50, "chains": 2},
+    "barker": {"draws": 1000, "warmup": 2000, "thin": 5, "chains": 2},
+}
+#: ``test_nested.py``'s cross-engine evidence tolerance, in nats.
+EVIDENCE_TOLERANCE = 0.8
+
+
+def _has_nested() -> bool:
+    try:
+        importlib.import_module("numpyro.contrib.nested_sampling")
+    except ImportError:
+        return False
+    return True
+
+
+def m2_problem() -> FittingProblem:
+    data = generate("strong_smooth", size=200)
+    return study.build_problem(data, backend="jax", likelihood="flexible")
+
+
+class RigidPowerLaw(backend.PowerLaw):
+    """A traceable model that declares it cannot be differentiated."""
+
+    DIFFERENTIABLE = False
+
+
+def small_problem(model: type = backend.PowerLaw) -> FittingProblem:
+    return FittingProblem(
+        model(GRID, norm=st.norm(2.0, 0.5), index=st.norm(-1.0, 0.3)),
+        [Dataset(DATA, likelihood=Likelihood(GaussianFamily(), backend.IndependentNoise()))],
+        seed=SEED,
+    )
+
+
+# ---------------------------------------------------------------------------
+# sa and barker on M2, against NUTS
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def nuts_summary() -> Any:
+    run = study.run(m2_problem(), study.AGREEMENT_NUTS)
+    return study.summarise(run, names=study.PHYSICAL_NAMES)
+
+
+@pytest.fixture(scope="module")
+def chain_runs() -> dict[str, Any]:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return {
+            method: NumpyroEngine(m2_problem(), method=method).run(**budget)
+            for method, budget in M2_BUDGETS.items()
+        }
+
+
+@pytest.mark.parametrize("method", list(M2_BUDGETS))
+class TestTheChainMethodsOnM2:
+    def test_the_posterior_agrees_with_nuts(
+        self, method: str, chain_runs: dict[str, Any], nuts_summary: Any
+    ) -> None:
+        mine = study.summarise(chain_runs[method], names=study.PHYSICAL_NAMES)
+        for name, entry in study.agreement(nuts_summary, mine).items():
+            assert entry.median <= study.CI_MEDIAN_TOLERANCE, f"{method} {name}: {entry!r}"
+            assert entry.worst_interval <= study.CI_INTERVAL_TOLERANCE, (
+                f"{method} {name}: {entry!r}"
+            )
+
+    def test_the_run_records_the_method(self, method: str, chain_runs: dict[str, Any]) -> None:
+        run = chain_runs[method]
+        budget = M2_BUDGETS[method]
+        attrs = run.attrs
+        assert attrs["ampere_engine"] == "numpyro"
+        assert attrs["ampere_backend"] == "jax"
+        assert attrs["ampere_numpyro_method"] == method
+        assert attrs["ampere_approximation"] == "none"
+        assert attrs["ampere_realised"] == 1
+        assert attrs["ampere_engine_draws_recomputed"] == 0
+        assert attrs["ampere_numpyro_thin"] == budget["thin"]
+        assert 0.0 < attrs["ampere_numpyro_mean_accept_prob"] <= 1.0
+        assert "ampere_log_evidence" not in attrs
+        assert run["posterior"]["model.A"].shape == (budget["chains"], budget["draws"])
+        assert {"lp", "log_prior", "log_likelihood"} <= set(run["sample_stats"].dataset.data_vars)
+
+
+# ---------------------------------------------------------------------------
+# Gradient-free, reproducibility and refusals
+# ---------------------------------------------------------------------------
+
+
+def test_sa_runs_a_problem_that_declares_itself_not_differentiable() -> None:
+    problem = small_problem(RigidPowerLaw)
+    assert problem.differentiable is False
+    with pytest.raises(EngineError, match="differentiable"):
+        NumpyroEngine(problem, method="barker")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        run = NumpyroEngine(problem, method="sa").run(draws=500, warmup=5000, thin=10)
+    assert abs(float(run["posterior"]["model.norm"].mean()) - 2.0) < 0.2
+
+
+@pytest.mark.parametrize("method", ["sa", "barker"])
+def test_a_seeded_problem_repeats_in_process(method: str) -> None:
+    def draws() -> np.ndarray:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            run = NumpyroEngine(small_problem(), method=method).run(draws=50, warmup=50)
+        return np.asarray(run["posterior"]["model.norm"])
+
+    assert draws() == pytest.approx(draws())
+
+
+class TestRefusals:
+    def test_the_methods_are_listed(self) -> None:
+        assert set(NUMPYRO_METHODS) == {"sa", "barker", "nested"}
+        with pytest.raises(EngineError, match="'barker'"):
+            NumpyroEngine(small_problem(), method="nuts")
+
+    def test_a_reference_problem(self) -> None:
+        from ampere.backends import reference
+
+        problem = FittingProblem(
+            reference.PowerLaw(GRID, norm=st.norm(2.0, 0.5), index=-1.0),
+            [Dataset(DATA)],
+            seed=SEED,
+        )
+        with pytest.raises(EngineError, match="'reference' backend"):
+            NumpyroEngine(problem)
+
+    @pytest.mark.parametrize(
+        ("method", "options"),
+        [("sa", {"live_points": 10}), ("barker", {"draws": 5, "adapt_state_size": 9})],
+    )
+    def test_another_methods_argument(self, method: str, options: dict[str, Any]) -> None:
+        with pytest.raises(EngineError, match="does not take"):
+            NumpyroEngine(small_problem(), method=method).run(**options)
+
+    def test_no_draws(self) -> None:
+        with pytest.raises(EngineError, match="at least one draw"):
+            NumpyroEngine(small_problem()).run()
+
+    def test_nested_without_jaxns_says_how_to_install_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # None in sys.modules is Python's spelling of "this import fails".
+        monkeypatch.setitem(sys.modules, "numpyro.contrib.nested_sampling", None)
+        with pytest.raises(OptionalDependencyError, match=r'pip install "jaxns<3"') as error:
+            NumpyroEngine(small_problem(), method="nested")
+        assert error.value.package == "jaxns"
+
+
+# ---------------------------------------------------------------------------
+# nested: ampere's side of it, with a stand-in sampler
+# ---------------------------------------------------------------------------
+
+
+class _PriorImportanceSampler:
+    """The part of numpyro's ``NestedSampler`` the engine uses, without jaxns."""
+
+    SIZE = 4000
+
+    def __init__(self, model: Any, **kwargs: Any) -> None:
+        self.model = model
+
+    def run(self, key: Any) -> None:
+        import jax
+        from numpyro.handlers import seed, trace
+
+        def one(subkey: Any) -> Any:
+            sites = trace(seed(self.model, subkey)).get_trace()
+            values = {
+                name: site["value"]
+                for name, site in sites.items()
+                if site["type"] == "sample" and not site["is_observed"]
+            }
+            return values, sites["likelihood"]["fn"].log_factor
+
+        samples, weights = jax.vmap(one)(jax.random.split(key, self.SIZE))
+        assert all(name.isidentifier() for name in samples)
+        self._samples, self._log_weights = samples, weights
+        log_z = jax.scipy.special.logsumexp(weights) - math.log(self.SIZE)
+        self._results = types.SimpleNamespace(
+            total_num_samples=self.SIZE,
+            total_num_likelihood_evaluations=self.SIZE,
+            log_Z_mean=log_z,
+            log_Z_uncert=0.1,
+        )
+
+    def get_weighted_samples(self) -> Any:
+        return self._samples, self._log_weights
+
+
+def test_nested_bookkeeping_with_a_stand_in_sampler(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = types.ModuleType("numpyro.contrib.nested_sampling")
+    fake.NestedSampler = _PriorImportanceSampler  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "numpyro.contrib.nested_sampling", fake)
+    monkeypatch.setitem(sys.modules, "jaxns", types.ModuleType("jaxns"))
+    # A two-parameter problem with a broad enough posterior for the prior to
+    # be a usable proposal.
+    values = np.asarray(DATA.values) * u.Jy
+    observed = Spectrum(GRID * u.um, values, uncertainty=np.full(GRID.size, 0.5) * u.Jy)
+    problem = FittingProblem(
+        backend.PowerLaw(GRID, norm=st.norm(2.0, 0.5), index=st.norm(-1.0, 0.3)),
+        [Dataset(observed, likelihood=Likelihood(GaussianFamily(), backend.IndependentNoise()))],
+        seed=SEED,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ResultsWarning)
+        run = NumpyroEngine(problem, method="nested").run()
+    reference = DynestyEngine(problem, live_points=200).run()
+    attrs = run.attrs
+    assert attrs["ampere_numpyro_method"] == "nested"
+    assert attrs["ampere_evidence_method"] == "nested_sampling"
+    assert attrs["ampere_log_evidence_err"] > 0.0
+    assert attrs["ampere_log_evidence"] == pytest.approx(
+        reference.attrs["ampere_log_evidence"], abs=EVIDENCE_TOLERANCE
+    )
+    for name in ("model.norm", "model.index"):
+        theirs = np.asarray(reference["posterior"][name])
+        mine = np.asarray(run["posterior"][name])
+        assert abs(mine.mean() - theirs.mean()) < 0.5 * theirs.std()
+
+
+# ---------------------------------------------------------------------------
+# nested, for real
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(not _has_nested(), reason="jaxns 2.x is not installed here (W8.1)")
+def test_nested_agrees_with_dynesty_on_m2() -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ResultsWarning)
+        run = NumpyroEngine(m2_problem(), method="nested").run()
+    reference = DynestyEngine(m2_problem(), live_points=200).run()
+    assert run.attrs["ampere_log_evidence"] == pytest.approx(
+        reference.attrs["ampere_log_evidence"], abs=EVIDENCE_TOLERANCE
+    )
+    agreement = study.agreement(
+        study.summarise(reference, names=study.PHYSICAL_NAMES),
+        study.summarise(run, names=study.PHYSICAL_NAMES),
+    )
+    for name, entry in agreement.items():
+        assert entry.median <= study.CI_MEDIAN_TOLERANCE, f"nested {name}: {entry!r}"
+        assert entry.worst_interval <= study.CI_INTERVAL_TOLERANCE, f"nested {name}: {entry!r}"
