@@ -12,11 +12,10 @@ or a frozen contract — §6 lists the decisions and §5 drafts the texts for
 Peter to lift once ruled. ENFR and CF-NPE are ruled
 (`amortised_evidence_memo.md`, D1–D13) and are not reopened.*
 
-***Part 1 of 2.** This part covers crosswalk findings 1–3 and 7 (which feed
-W8.3, the emulator memo) and finding 6 (the `saturated_bounds` defect). It
-stops there for Peter's read, as the brief asks. Findings 4 and 5 (the exact
-GP solvers), 8–11 and the four unassessed papers of the reading list follow
-in part 2; §7 lists them.*
+*Written in two parts on the same day. Part 1 (findings 1–3, 6 and 7) was
+read by Peter before part 2 (findings 4, 5 and 8–11, and the reading list)
+was added; §2.1a was added between them when the folder gained the October
+prototypes. Decisions D1–D8 are part 1's and D9–D16 part 2's.*
 
 ## 0. The short answer
 
@@ -51,6 +50,22 @@ refused by the training-set writer by design (`results.md` §11), and the
 refusal's own message gives the route — one set per grid. The recommendation
 is to keep it. Noise-free channel outputs are already stored. ENFR and
 CF-NPE are ruled.
+
+**From part 2.** The three exact GP solver additions are sound — both of
+the note's identities reproduce here against a dense Cholesky, and the
+third, which the folder had not checked, does too — and none belongs in
+Phase 8. The first two (proportional-noise whitening; a semiseparable
+route for joint channels on any 1-D sampling) lift limits
+`likelihoods.md` §15 records by name and reuse the quasiseparable
+recursions unchanged; they are Phase 9's, and the second is also the
+noise-side answer to finding 1's cross-dataset question. The third (an
+exact Kronecker solver) is the IFU cube's solve, with one caveat the note
+states and the crosswalk does not carry: it is exact only for *separable*
+noise, which a per-pixel variance map is not. A stored noise-free
+prediction per draw is a real gap and a small item. The run viewer is
+better outside the package. "Fit native pixels" is a docs paragraph. Of
+the four unassessed papers, two are reading for Phase 9's drafting, one is
+a small diagnostics idea, and one does not bear on ampere.
 
 **Not worth taking.** The retrieval-augmented plans of June (overtaken; one
 row survives as a no-training baseline), and any reading of the PoC rankings
@@ -183,7 +198,7 @@ The December note's "What ampere does today" table, checked:
 | The encoding has `layout="flat"`, `"set"` and `"transformer"` | **Corrected.** The encoding contract's layouts are `"set"` and `"flat"` (`encoding.md:76–77`, `:238`); `"transformer"` is an *embedding network* over the `"set"` layout (`ampere/inference/_sbi.py:351–358`), not a third layout |
 | "The model's output grid is fixed at composition by requirements negotiation", so "the PHOENIX prototype's fixed grid cannot" take part | **Half right, and it matters.** The twin *does* answer on any requested grid — by interpolating its fixed-grid output (`emulator.py:25`). What a fixed grid cannot do is answer *without an interpolation error set by its native sampling*. PoC 1 and PoC 2 measured that error as negligible when the native grid resolves the features (0.0007 dex; 1–2 × 10⁻⁵ dex) and dominant when it does not. So "answers on any sampling" is a property two designs can have; W8.3's text (`WORK_ITEMS.md:4438`) reads as though only a coordinate decoder has it |
 | "Cost per likelihood call is small" for the separable network | **Unmeasured.** Plausible for this form (a cached K × N basis and one branch pass), but no fit was run with it; PoC 2's generic coordinate fields took 15–23 minutes per fit on CPU against 15–30 s for PCA |
-| W5.10 left grid and instrument settings open for `ObservationContext` | **Not checked** in this part |
+| W5.10 left grid and instrument settings open for `ObservationContext` | **Confirmed** in part 2 (§2.11) |
 | Coordinate networks vary 50–200 % between seeds (from arXiv:2612.24439) | **Unverified** — the paper postdates what I can check, and the December runs used one seed |
 
 ### 2.3 Finding 3 — mismatched banks are refused: **confirmed, with two additions**
@@ -290,6 +305,147 @@ I have not established; the fix's acceptance re-derives it (§5.2).
   second-stage model that reads stored state and applies new opacities —
   is the user's model; nothing in the package does it.
 
+### 2.6 Findings 4 and 5 — the exact GP solvers: **confirmed; one identity checked here for the first time; one limit the crosswalk drops**
+
+`code/offgrid_checks.py` rerun here (dev environment, numpy only): the four
+log-likelihoods of the note's table to every printed digit — semiseparable
+rank-1 −88.14262899, full ICM −534.65320748, the rank-1 rescaling
+−291.77121133, Kronecker with a Schur complement −1315.93772461 — with
+differences from the dense route of 9 × 10⁻¹³, 2 × 10⁻¹³, 2 × 10⁻¹² and
+8 × 10⁻¹¹ (the note says "about 1e-12"; the last is looser here and still
+at rounding). **Item 1's own identity is not among those checks** — the
+"rank-1 rescaling" row is a different shortcut — so I checked it: four
+channels with a full coupling and proportional variances `S ⊗ D`, whitened
+by `S^(-1/2)` and rotated, against the dense `B ⊗ K_x + S ⊗ D`:
+−270.35167369 both ways, difference 3 × 10⁻¹³ (Appendix A.4).
+
+| Claim (the note's "Where ampere stands") | Against the repository |
+| --- | --- |
+| `JointGaussianProcessNoise`: `"rotated"`, `"dense"`, `"reduced_rank"` routes; unequal variances under `QuasisepGP` refused by name | **Confirmed** — `ampere/core/likelihood.py:2774–2776`, `route` at `:3144–3163` |
+| `route()` compares columns exactly, so the fast path is never silently approximate | **Confirmed**, and stated as policy — `_columns_agree` (`:2786–2791`, `np.array_equal`); the docstring: "a tolerance would make it silently approximate" (`:3148–3150`). This settles the note's first open question in favour of a **declared** `channel_scale=` |
+| The general LMC and mismatched grids are refused (`likelihoods.md` §15) | **Confirmed** — `likelihoods.md:2733–2738`; the shared-grid refusal at `likelihood.py:3302–3313` |
+| The quasiseparable recursions take arbitrary generators: `factor(t, c, a, U, V)` | **Confirmed** — `ampere/backends/jax/_quasisep.py:182`, `:210`, `:273` (three providers); `ampere/backends/torch/_celerite.py:285` |
+| Images: 64 × 64 under `DenseGP` at 640 MiB; 128 × 128 not run, projected ≈ 10 GiB; "neither solver exploits the grid" | **Confirmed** — `docs/source/image.rst:298–312` |
+| `StructuredGridGP` (SKI) is an empty slot | **Confirmed** — `likelihood.py:1890–1894`, with `EXACT = False`: an exact solver cannot fill it without changing what the slot promises, which answers the note's fourth open question (a new class) |
+| The IFU cube needs a separable spatial ⊗ spectral kernel with a Kronecker solve; Phase 9 | **Confirmed** — `horizon_beyond_phase7.md:333–341`; the plan already names "the Kronecker structure of dispersed data as the structured-solver route" (`DEVELOPMENT_PLAN.md:701`) |
+| Masks are applied by excision before the noise model sees the data | **Confirmed** — `likelihood.py:2400–2401` |
+| The source has not changed since `82dd5af` | **Confirmed** — the commits since are documentation and example scripts |
+| arXiv:2611.09198 is not cited in the repository | **Confirmed** (searched for the number, `luas` and "Kronecker") |
+| `luas`: licence and maintenance to check | **Checked, second-hand** (the repository page read by a fetch agent, not by me): MIT; jax only; last commit 9 November 2026, a `v0.0.1` docs build in October; its README says the 2-D method "assumes the data is rectangular and without missing values" |
+
+**The limit the crosswalk drops.** Finding 5 is headed "exact Kronecker
+solver for images and cubes… with masked pixels handled exactly". The note
+is careful where the crosswalk is not: the solver is exact for *separable*
+white noise `σ²(x) ⊗ σ²(y)`, which includes homoscedastic noise and
+excludes a per-pixel variance map. Most of what ampere's `Image` and `Cube`
+kinds will carry in practice — a JWST `s3d` cube's `ERR` extension, a
+primary-beam-corrected ALMA map — is not separable. The note's own routing
+table sends that case to "none" (fit a separable approximation, or
+conjugate gradients preconditioned by the Kronecker solve, with an
+approximate log-determinant). So the exact solver's customers are
+uniform-noise maps and dispersed 2-D spectra, and the cube needs a
+decision about its noise before it needs the solver.
+
+**A connection the notes do not make.** Item 2's fourth listed use — "one
+object's spectra from two instruments on different wavelength grids
+sharing a model-error term" — is finding 1's question from the noise side:
+a GP component correlated *across datasets*. Today that needs a joint group
+on a shared grid; the semiseparable route would give it on native grids.
+It is the form in which ampere's own mechanism (the GP that absorbs model
+error) could carry emulator error across instruments, where §2.1a's modes
+do it from the model side. It serves only spectra-like datasets on one
+1-D axis with a quasiseparable kernel; photometry, being band integrals,
+is outside it.
+
+### 2.7 Finding 8 — a stored noise-free prediction per draw: **confirmed**
+
+`results.md` §7 (`:574–`) reserves `posterior_predictive` (noisy
+replicates, `add_posterior_predictive`, `ampere/results/derived.py:276`),
+`residuals` (`add_residuals`, `:414`), `gp_localisation` and
+`calibration`. None holds `predicted_d(θ_k)` itself, though `add_residuals`
+computes it for every retained draw (`simulation.predicted`, `:522`) and
+discards it after forming `(observed − predicted) / σ`. The viewer's
+reconstruction (`ampere_run_explorer.py:129–135`,
+`predicted = observed − residual · σ`) is therefore correct and lossy in the
+two ways one would expect: masked samples are NaN, and it exists only at
+the observed coordinates. Nothing stores the model's own channels per draw
+(the intrinsic curve on the model's grid), which is what a "model over
+data" plot wants. W8.17's check uses `D(y_obs, θ)` and `D(y_rep, θ)` —
+scalars per draw — so it neither needs nor supplies this.
+
+### 2.8 Finding 9 — the run viewer and the docs companions: **the audit's facts confirmed; the prototypes not run**
+
+`nbsphinx_execute = "auto"` (`docs/source/conf.py:172`), the docs build
+under `-W` (`pyproject.toml:698`) and the 72 MB `ampere_allfilters.hd5` in
+the package are as the audit says. I did not run `make_ampere_runs.py` or
+the notebooks against `519ceaa` (they write into the folder); the
+viewer's premise — a run opens with xarray and h5netcdf alone — is what
+`results.md` §10 promises. One link the audit could not have made: the
+slim, Pyodide-sized install it asks for is what W8.5's open D13 (the
+filter library relocated out of the wheel) would deliver.
+
+### 2.9 Finding 10 — fit native pixels: **confirmed as a toy result; nothing in the docs says it**
+
+`code/emulator_poc2/results/t3.json` reproduces the note's table (read
+here, not rerun): regrid-and-coadd with the exact model gives rms z of
+3.4, 3.0, 6.4, 0.9, 2.2 against 0.97–1.16 grid-free, the line-width shift
+a median 2.1σ and at most 14.4σ. Twelve stars, one coadd recipe (cubic
+spline, no covariance propagated), MAP plus Laplace. No page under
+`docs/source/` mentions coadding or regridding observed data (searched).
+W8.16's text already names "a binned spectrum with a resampling
+covariance" as a customer of `FixedCovarianceNoise`, which is the honest
+route for data that arrive already resampled.
+
+### 2.10 Finding 11 — composing separately trained posteriors: **confirmed as out of scope today; one place it already touches**
+
+ampere fits one object's datasets jointly, so the note's failure modes
+(shared photons, shared calibration, shared phase) do not arise within an
+object. They arise wherever per-object results are multiplied:
+`Population` by reweighting archived fits (W5.13) assumes the per-object
+posteriors are independent given the hyperparameters, and a calibration
+zero-point shared by every star in a survey is the note's "shared
+calibration also couples stars". That is a caveat for the population
+page, not a defect. The December classifier's disjoint-coverage result
+(0.908 and 0.914 separately, 0.975 combined, 21 of 1,722 confident pairs
+contradicting) is an instance of the composition the note audits.
+Everything else — lineage records, seeds split three ways, the `AC-*` and
+`VA-*` gates — is another pipeline's architecture.
+
+### 2.11 The December note's W5.10 claim, and the reading list
+
+**W5.10.** "`ObservationContext` amortises over the σ pattern; grid and
+instrument settings are still open" — **confirmed**: W5.10's row
+(`WORK_ITEMS.md:5042`) lands per-dataset σ arrays only, and
+`horizon_notes.md:274–280` records the instrument's own settings and a
+per-context grid as the next level, unbuilt.
+
+**The four unassessed papers.** From their abstracts only, fetched today
+by a fetch agent; I have read none of them, and each summary below is the
+authors' claim.
+
+| Paper | What it is | For ampere | Verdict |
+| --- | --- | --- | --- |
+| Gu, Lakatos & Hamis, arXiv:2609.37352, *The MCMC convergence graph* | Pairwise R-hat between chains drawn as a graph, so chains sharing a mode form a set and multimodality is not read as poor mixing; an R package | The convergence verdict (W7.12, W7.17) reads split-R̂ over all chains and so calls a well-sampled bimodal posterior unconverged — the periodic-model case W5.15 documents. A pairwise-R̂ clustering inside the verdict is a few dozen lines of numpy; the R package is not a dependency | **Defer** — an S idea for Phase 9's diagnostics strand |
+| Egidi & Ntzoufras, arXiv:2608.29154, *Stochastic Bayes factors* | The Bayes factor's distribution over posterior-predictive replicates of the data, as a robustness statement | It needs an evidence per replicate, which is unaffordable with nested sampling and cheap with an amortised evidence — so it is a reading for **W9.D** (the noise-model selection study), not for W8.6, whose scope is ruled (D8) | **Defer** — reading at Phase 9's drafting; no hook into W8.6 |
+| Ye et al., arXiv:2609.33114, *Can tabular foundation models amortize statistical inference?* | Confidence intervals for tabular datasets from a foundation model in one pass | Frequentist intervals on tables; no connection to a forward model or a likelihood. The triage's guess (a tabular-foundation-model posterior estimator) is a different line of work | **Reject** |
+| Stevenson, Bürkner, Heathcote & Radev, arXiv:2610.18945, *Semi-amortized Bayesian inference with reusable local posteriors* | Neural estimators for the expensive or repeated blocks' full conditionals inside a Gibbs-style chain; one estimator reused wherever the conditional structure recurs | The shape of Phase 9's hierarchical SBI: an amortised per-object conditional reused across a `Population`'s members, conventional updates on the hyperparameters. It is the alternative to reweighting archived fits when the hyperprior moves far | **Read at Phase 9's drafting**; a candidate probe there |
+
+The truncated entry: `arxiv.org/abs/2610.18` completes to 2610.18945, which
+exists under the title the triage gives; whether it is the paper Peter
+meant is his to confirm (D16).
+
+**The nine already assessed for the other pipeline, re-judged for ampere
+in one line each.** *Training outside the prior* (2608.12470): bears on
+W8.3 now — PoC 1 measured the trade on its toy (error 37 % lower outside
+the box, twice as large inside, at fixed capacity), so a tailed training
+proposal is a question for the emulator memo, not a default (H5).
+*Compositional SBI* (2609.36950), *latent SBI* (2609.37381), *neural
+summaries* (2610.13031), *OASIS* (2606.22572): Phase 9 drafting reading
+(hierarchical SBI, function-valued parameters, the refinement tier,
+selection). *GenSBI* (2605.27499): already answered "not yet" by the
+October survey; nothing here changes it. *MA-SBI* (2606.16923), *robust
+OT* (2605.18741), *compressed active subspaces* (2609.19539): no item.
+
 ## 3. Verdict per finding
 
 | # | Finding | Verdict | Why | Size | Home |
@@ -306,6 +462,15 @@ I have not established; the fix's acceptance re-derives it (§5.2).
 | 7a | Unobserved state channels in the bank | **Adopt as a recipe** | Works today on the reference path | S (a docs paragraph and one conformance-style row per backend) | W8.4's docs, or W8.13's successor; question for W8.3 (H4) |
 | 7b | Emulate `T_d(r)` and optical depth beside the spectrum | **Question for W8.3** | Plan horizon (c) already says an emulator "satisfies the same contract (channels included)" (`DEVELOPMENT_PLAN.md:1082–1083`), so a multi-channel emulator is in scope; whether the first cut builds it is the memo's call | — | W8.3 (H4) |
 | 7c | The NESS sub-mm opacity test | **Not a plan item** | A science experiment on user data; it becomes possible once 7a is documented | — | Peter's (the U Ant / NESS work) |
+| 4a | Proportional-noise whitening on the rotated route, with a declared `channel_scale=` | **Adopt** | Exact (checked here), small, no new solver; lifts the commonest reason a joint group falls off the O(N) path — a per-channel inflation | S | Phase 9, with 4b (§5.4); a Phase 8 filler only if a Phase 8 example needs it, and none does |
+| 4b | The semiseparable route for joint channels on any 1-D sampling | **Adopt, reference backend first** | Exact (reproduced here), reuses the recursions unchanged, lifts three recorded §15 limits, and is the noise-side route to a model-error term shared across instruments | M–L | Phase 9, first wave (§5.4) |
+| 5 | The exact Kronecker solver, with the Schur complement for masks | **Probe first** | The algebra is right; the question is the customer — exact only for separable noise, so the cube's noise model decides whether this, a preconditioned iterative solve, or both are built | L | Phase 9, with the IFU cube (§5.5); in-house, a new class, not `luas` and not the SKI slot |
+| 8 | A stored noise-free prediction per draw | **Adopt** | A real gap in the derived groups, found by a real consumer; the values are already computed and thrown away | S | Phase 9's first housekeeping, or a Phase 8 filler on Peter's word (§5.6) |
+| 9a | The run viewer | **Keep outside the package** | Its point is that a collaborator needs no ampere install; in the package it would add marimo and altair to nobody's benefit | — | Peter's repository of choice; the docs link to it |
+| 9b | The kernel-priors companion and the marimo audit | **Defer** | The audit's own answer is "most pages stay static"; the one strong candidate needs a slim install (W8.5's D13) and a `-W`-safe embedding first | M when taken | Phase 10's cookbook, revisited after D13 |
+| 10 | "Fit native pixels; do not regrid or coadd resolved spectra" | **Adopt** | True for a reason that needs no toy (interpolation smooths lines and correlates noise), and ampere's chain already supports the right thing | XS | A hook on W8.11 (§5.7) |
+| 11 | The composition audit | **Defer** | No composition of separately trained posteriors exists in ampere; the one live caveat is a sentence for the population page | XS now | Phase 9's drafting; the sentence with W8.13's successor |
+| — | Tailed training proposals (reading list; PoC 1) | **Question for W8.3** | Measured as a trade, not a gain | XS | W8.3 (H5) |
 
 ## 4. Conflicts
 
@@ -395,6 +560,34 @@ nested samplers.
 - The saved-state note says a flux-only emulator "is tied to one opacity
   set"; W8.4's worked example is a flux emulator of the carbon star. No
   conflict for W8.4's first cut — a limitation to state in its docs.
+
+### 4.5 The exact solvers against the plan and against each other
+
+- **The crosswalk against the note** on the Kronecker solver's reach
+  (§2.6): "images and cubes" against "separable noise only".
+- **The note against the code's own policy** on detecting proportional
+  variances: the note offers a relative tolerance of 10⁻¹² as one option;
+  `route`'s docstring rules a tolerance out by name. The declared form is
+  the only one consistent with the code.
+- **The note against W5.6's ruling.** `image.rst:309–312` says "a Kronecker
+  or SKI solver would use the lattice, and that is W5.6's bake-off"; W5.6
+  measured the reduced-rank solvers and left the structured slot empty. An
+  exact Kronecker class is a new §4.4 solver, not the filling of a slot
+  the bake-off already judged — a decision-log row either way.
+- **Finding 10 against finding 5.** Both warn against resampling, and they
+  pull apart on what to do with 2-D data: the Kronecker solver *needs* a
+  common grid, so dispersed spectra resampled onto one lose exactly the
+  separable noise the solver requires. The note says so in one line ("use
+  the semiseparable route on the native grids instead"); the routing table
+  in any future docs must say it too.
+
+### 4.6 The viewer's gap against W8.17
+
+The crosswalk asks that the per-draw prediction and W8.17's predictive
+check be "considered together". They share a loop over retained draws and
+nothing else: W8.17 is ruled, scalar-valued and writes into `calibration`;
+the prediction group is array-valued and belongs with `residuals`. Folding
+one into the other would reopen a ruled item for no saving. Kept apart.
 
 ## 5. Draft texts
 
@@ -501,6 +694,104 @@ item of the phase that follows, if W8.4's text is not to grow):
 > channels and read back by `TrainingSet.result`. One row per backend
 > shows an unobserved channel surviving lowering and the batched path.
 
+**H5 — a further hook for W8.3, from part 2** (one clause in the sentence
+on acquisition):
+
+> …and whether the training proposal carries tails beyond the prior
+> (design-intake memo §2.11: measured on a toy as lower error outside the
+> box at the cost of higher error inside, at fixed capacity).
+
+### 5.4 Draft items for Phase 9 — joint noise off the shared grid
+
+> ### W9.x — Proportional channel noise on the rotated route [S; Sonnet] (design-intake memo §2.6; `likelihoods.md` §15)
+> `JointGaussianProcessNoise` gains `channel_scale=` — one positive
+> parameter per channel, fixed or free — declaring per-channel variances
+> `s_t² · σ²(x)`. The rotated route whitens the residuals and the coupling
+> by `S^(-1/2)` before it diagonalises (`B' = S^(-1/2) B S^(-1/2)`), adds
+> `N Σ_t log s_t²` to the log-determinant, and stays exact and O(N) under
+> `QuasisepGP`. `route()`'s exact column comparison is unchanged: the
+> proportionality is declared, never detected. A §4.4 addition with its
+> decision-log row. **Depends:** nothing. **Accept:** conformance rows on
+> the three backends — proportional channels against `DenseGP` at `exact`;
+> `channel_scale` of ones bit-identical to today's rotated route; a fitted
+> scale recovered on a synthetic Stokes Q/U pair; `sample` drawing the
+> scaled noise; `likelihoods.md` §7 and §15 amended; gates all three.
+
+> ### W9.y — The semiseparable route: joint channels on any 1-D sampling [M–L; Opus] (design-intake memo §2.6; `likelihoods.md` §15; after W9.x)
+> A fourth route, `"semiseparable"`, for a joint group bound to
+> `QuasisepGP`: the members' samples merged and sorted along the shared
+> axis, each coupling factored `B_q = L_q L_qᵀ`, the scalar kernel's
+> generators scaled by the rows of `L_q`, and the existing
+> `factor(t, c, a, U, V)` and solves called unchanged — exact, O(N J_tot²)
+> with `J_tot = Σ_q R_q J_q`. It lifts, for one-dimensional axes and
+> kernels in the quasiseparable registry: unequal per-point uncertainties
+> under `QuasisepGP`, the general LMC, and members on different grids
+> (ties included). Route priority is rotated, then semiseparable, then
+> dense. The joint group accepts members with differing coordinates on
+> this route and refuses by name, with the fix, a kernel outside the
+> registry or an axis of more than one dimension. Reference backend first
+> against `DenseGP`, then jax (every provider) and torch. The memo's open
+> points are the item's: whether couplings expose a factor directly (a
+> rank-deficient `B` stays well defined) and whether the `"joint"`
+> pointwise decomposition comes from the merged system's conditionals. A
+> §4.4 addition with its decision-log row. **Depends:** W9.x (the route
+> table). **Accept:** conformance rows against `DenseGP` for a rank-1
+> coupling, a full ICM and a two-term LMC, on mismatched grids and with
+> tied coordinates; gradients against finite differences on jax and torch;
+> the refusals; a scaling row showing linear cost to N = 10⁵; the worked
+> example — two spectra of one object on different wavelength grids
+> sharing one model-error GP, against two independent GPs, coverage
+> measured; `likelihoods.md` §15's two limitations struck; gates all three.
+
+### 5.5 A draft item for Phase 9 — the exact Kronecker solver
+
+> ### W9.z — `KroneckerGP`: exact solves on a grid with separable noise [L; Opus] (design-intake memo §2.6; horizon §7's IFU cube; after the cube's noise is ruled)
+> A new exact solver (`EXACT = True`; the `StructuredGridGP` slot stays
+> reserved for approximate SKI) for a `Layout.GRID` container, a kernel
+> that is a product of per-axis kernels (optionally plus a second such
+> product) and white noise separable across the axes: per-axis whitening
+> and eigendecomposition, cost O(Σ N_a³ + N Σ N_a), the n-D form for a
+> `Cube`; masked samples exactly through the Schur complement up to a
+> declared cap, refused by name above it; non-separable noise refused by
+> name with the alternatives named. Written in-house on the three backends
+> (the paper cited; `luas` is jax-only and assumes no missing values).
+> **Before the item is dispatched**, a probe on the reference backend
+> answers what decides its value: on a real cube and a real map, how far
+> is the variance from separable, and what does the separable
+> approximation cost in coverage. **Depends:** that probe; the cube's
+> ruling. **Accept:** conformance rows against `DenseGP` on full and masked
+> grids at `exact`; the refusals; gradients checked near repeated
+> eigenvalues; `image.rst` §7's table with a `KroneckerGP` row at 24, 64,
+> 128 and 512 pixels; the decision-log row; gates all three.
+
+### 5.6 A draft item — the prediction group
+
+> ### (proposed) — `add_predictions`: the model per retained draw [S; Sonnet] (design-intake memo §2.7)
+> A reserved derived group `predictions` beside `residuals`, on demand and
+> on the same terms (`results.md` §7): for each retained draw, each
+> dataset's `predicted_d(θ_k)` at the observed coordinates in the data's
+> own units (the quantity `add_residuals` already computes and discards),
+> masked samples included; and with `channels=True`, each model channel on
+> the model's own grid. `component=` as the other three take it.
+> `plot_posterior_predictive` gains the model band from it when present.
+> A §4.6 addition with its decision-log row; no schema bump if the reserved
+> list is open (check, as W8.17 does). **Depends:** nothing. **Accept:**
+> rows on a two-dataset problem — the group against a direct
+> `Dataset.predict` at three draws; `observed − predictions` reproducing
+> the unstandardised `residuals` group; a masked sample carried, not NaN;
+> a file with the group opened by xarray and h5netcdf alone with no ampere
+> import; `results.md` §7 and the results page amended; gates dev.
+
+### 5.7 A hook for W8.11 (`from_specutils`) — native pixels
+
+> **Hook (design-intake memo §2.9):** the reader's docs section says why a
+> spectrum is fitted on the pixels it was observed on — a resampled or
+> coadded spectrum has smoothed lines and correlated noise, so each epoch
+> is its own `Dataset` with its own `Resample` and radial-velocity step,
+> and data that arrive already resampled carry their covariance through
+> `FixedCovarianceNoise` (W8.16) — with the same paragraph on
+> `photometry_spectra.rst`.
+
 ## 6. Decisions for Peter
 
 - **D1 — the error-model hook (H1).** Add the correlated-modes route and
@@ -549,20 +840,67 @@ item of the phase that follows, if W8.4's text is not to grow):
   the folder stays outside the repository as the record; W8.3 cites it by
   name and date, as this memo does.**
 
-## 7. Part 2, to follow on Peter's word
+- **D9 — the two joint-noise items (§5.4).** Phase 9's first wave
+  (recommended: they are independent of everything in Phase 8, Phase 8
+  already holds eighteen items and this memo's proposed filler, and the
+  second is an Opus M–L with a §4.4 row), or the small one pulled into
+  Phase 8 as a filler. And its form: a declared `channel_scale=`
+  (recommended; the only form consistent with `route`'s exactness rule) or
+  detected proportionality. **Recommended: Phase 9, declared.**
+- **D10 — the semiseparable route as the cross-dataset model-error term.**
+  If D2's probe finds a per-dataset GP component insufficient for emulator
+  error, the semiseparable route is the noise-side remedy and the shared
+  modes the model-side one. Should W8.3's memo name both and leave the
+  choice to W9.y's worked example, or should W9.y be pulled forward to
+  sit beside W8.4? **Recommended: W8.3 names both; W9.y stays in Phase 9**
+  — W8.4 can ship on the model-side route, which needs no contract change.
+- **D11 — the Kronecker solver (§5.5).** With the cube in Phase 9, after a
+  probe of how separable real variance maps are (recommended); a new
+  `KroneckerGP`, not the SKI slot; written in-house, `luas` cited and not
+  adopted (jax only, no missing values, three backends required here).
+  **Recommended: as drafted.**
+- **D12 — the prediction group (§5.6).** Phase 9's housekeeping
+  (recommended — the viewer's reconstruction works meanwhile), or a Phase 8
+  filler if the viewer is wanted for collaborators on the U Ant paper.
+  **Recommended: Phase 9, unless the paper wants it.**
+- **D13 — where the viewer lives, and the marimo companions.** The viewer
+  in a repository of its own (or the paper's), linked from the results
+  page; the kernel-priors companion deferred until W8.5's D13 gives a slim
+  install; nothing added to the docs build now. **Recommended: as stated.**
+- **D14 — the native-pixels paragraph (§5.7).** As a hook on W8.11
+  (recommended), or a line for W8.13. **Recommended: W8.11.**
+- **D15 — the Phase 9 reading.** The composition audit, semi-amortised
+  inference, stochastic Bayes factors (for W9.D) and the convergence graph
+  go on the list read when Phase 9 is drafted; H5 (the tailed proposal)
+  goes to W8.3 now; the population page gains the shared-calibration
+  sentence at the next housekeeping. **Recommended: yes to all three.**
+- **D16 — the truncated reading-list entry.** Is arXiv:2610.18945
+  (Stevenson, Bürkner, Heathcote and Radev) the paper meant?
 
-In the brief's order: findings 4 and 5 (the three exact GP solver additions
-of `for-ampere/kronecker-and-offgrid-gp-solvers.md`, with
-`code/offgrid_checks.py` rerun here, against `likelihoods.md` §15 and
-`image.rst` §7); findings 8 and 9 (the per-draw noise-free prediction and
-the run viewer, read with W8.17); finding 10 (the native-pixels paragraph);
-finding 11 (composing separately trained posteriors, for Phase 9's
-drafting, with the December classifier); the four unassessed papers of
-`reading/reading-list-triage.md`; and the December note's W5.10 claim left
-unchecked above. Sections 2–6 gain those findings; the numbering of the
-decisions continues from D8.
+## 7. What was not done
 
-## Appendix A. The two runs made for this part
+- **Not rerun:** the second October study (`emulator_poc2` — its saved
+  results were read against the note); the first study's hybrid and
+  neural-field fits; the three December scripts (read, not run; the
+  folder's `RESULTS.md` reports them reproduced); the run-explorer
+  notebooks and `make_ampere_runs.py`.
+- **Not read:** the papers behind the notes (arXiv:2611.09198, 2612.24439,
+  2612.37245) and the thirteen of the reading list, beyond the five
+  abstracts a fetch agent returned; `luas`'s code.
+- **Read only in part:** `supporting/compositional-sbi.md` (the summary,
+  the audit and the nine papers) and `combining-heterogeneous-spectra.md`
+  (the summary). **Not opened:** `diffusion-priors.md`,
+  `functional-diffusion-vs-gps.md`, `functional-data-2026-update.md`,
+  `scoring-rules-and-losses.md`, `dust-opacity-gaps.md`,
+  `vecchia-correlation-embeddings-plan.md`, `pgmuvi-multiband-gp.md`
+  beyond its summary, and `enfr-and-cfnpe.md` — the README files each as
+  background, low priority or already ruled, and no crosswalk finding
+  rests on them.
+- **Not tested:** an unobserved channel through lowering on torch and jax
+  (§2.5); a GP noise component as an emulator-error model (§2.1a); the
+  run-explorer against a current run.
+
+## Appendix A. The runs made for this memo
 
 Both on `519ceaa` in the dev environment; neither is in the repository
 beyond this listing.
@@ -671,4 +1009,27 @@ same = json.load(open(os.path.join(work, "same_stars.json")))
 # check the data are the ones the exact fit saw: refit-free check via the stars
 stars = X.pick_stars(16); assert np.allclose(stars, same["stars"])
 run("same", stars, 1000, same["fits"]["exact"])
+```
+
+**A.4 The proportional-noise whitening identity (§2.6).**
+
+```python
+import numpy as np
+rng = np.random.default_rng(3)
+T, N = 4, 60
+x = np.sort(rng.uniform(0, 10, N))
+Kx = np.exp(-np.abs(x[:, None] - x[None, :]) / 1.3)
+L = rng.normal(size=(T, T)); B = L @ L.T
+s2 = rng.uniform(0.3, 3.0, T); d = rng.uniform(0.01, 0.2, N)
+K = np.kron(B, Kx) + np.kron(np.diag(s2), np.diag(d))        # channel-major ordering
+y = np.linalg.cholesky(K) @ rng.normal(size=T * N)
+def dense(K, y):
+    C = np.linalg.cholesky(K); z = np.linalg.solve(C, y)
+    return -0.5 * (z @ z + 2 * np.log(np.diag(C)).sum() + len(y) * np.log(2 * np.pi))
+ref = dense(K, y)
+Bp = B / np.sqrt(np.outer(s2, s2)); lam, Q = np.linalg.eigh(Bp)
+Y = (y.reshape(T, N) / np.sqrt(s2)[:, None]); R = Q.T @ Y      # whiten channels, rotate
+tot = sum(dense(lam[k] * Kx + np.diag(d), R[k]) for k in range(T)) - 0.5 * N * np.log(s2).sum()
+print("item 1 whitening: dense", round(ref, 8), "rotated", round(tot, 8), "diff", abs(ref - tot))
+# item 1 whitening: dense -270.35167369 rotated -270.35167369 diff 3.4e-13
 ```
