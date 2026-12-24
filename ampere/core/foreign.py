@@ -171,6 +171,17 @@ class ForeignFunction:
         for every argument, or a mapping naming each. Required by
         ``"finite-difference"`` and refused otherwise. A gradient costs one call
         per differentiated argument element.
+
+        **It can leave the prior's support**: at a value within one step of the
+        upper bound, *fn* is called beyond it. A negative step differences
+        backwards, which moves the trouble to the lower bound. An exception named
+        in *failures* makes the gradient NaN there; any other stops the run.
+
+        **A float32 callable needs a large step**, because its rounding (about
+        6e-8 of the output) is divided by the step. For ``a * grid**0.37`` at
+        ``a = 60``, a step of 1e-3 gives the slope to 0.02 per cent, 1e-4 to one
+        per cent, 1e-5 is six per cent out and 1e-6 wrong by a factor of three.
+        About 2e-5 of the argument's own size is the practical minimum.
     vectorised
         ``False``: a stack of parameter vectors is a loop over *fn* on the host.
         ``True``: *fn* (and a callable *jacobian*) **always** receives every value

@@ -339,3 +339,29 @@ def test_a_user_jacobian_in_a_unit_is_refused() -> None:
     args = (GRID, np.array(2.0))
     with pytest.raises(TransformationError, match="entry for 'norm' is a Quantity in mJy"):
         call.host_jacobian((1, 0), (True,), call.host_values((1, 0), *args), *args)
+
+
+def test_a_routine_on_an_instrument_step_is_identified_by_a_buffer_only() -> None:
+    """The documented limit (``lowering.md`` §8.1) and the documented way round it."""
+    from ampere.backends.reference import BlackBody, CalibrationScale
+    from ampere.core import Instrument
+    from ampere.results import provenance_attrs
+
+    class Routine(CalibrationScale):
+        def __init__(self, fn: Any, version: float | None = None) -> None:
+            super().__init__(1.0)
+            self.routine = ForeignFunction(fn, ["norm"], version=str(version))
+            if version is not None:
+                self.register_buffer("routine_version", version)
+
+    def hashes(step: Any) -> tuple[Any, Any]:
+        observed = Spectrum(GRID * u.um, GRID * u.Jy, uncertainty=np.full(3, 0.1) * u.Jy)
+        model = BlackBody(GRID, temperature=st.uniform(50, 50), scale=st.uniform(0, 5))
+        attrs = provenance_attrs(FittingProblem(model, [Dataset(observed, Instrument([step]))]))
+        assert "ampere_foreign_callables" not in attrs
+        return attrs["ampere_model_hash"], attrs["ampere_problem_hash"]
+
+    assert hashes(Routine(single)) == hashes(Routine(double))
+    first, second = hashes(Routine(single, 1.0)), hashes(Routine(double, 2.0))
+    assert first[0] != second[0]
+    assert first[1] != second[1]

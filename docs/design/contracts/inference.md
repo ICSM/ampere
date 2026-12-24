@@ -1418,7 +1418,9 @@ where it is worth 5–7× — the callback recovers just 1.2–1.4× of it, beca
 host round trip is precisely what jit exists to avoid. So the callback route
 buys little where the fast path is cheap and almost nothing where it is
 valuable, at the price of a second silently non-differentiable path. It is
-**not implemented**: the fall-back stands.
+**not implemented**: the fall-back stands. A piece its author wraps explicitly,
+in a backend's `ForeignFunction` or `ForeignModel`, is the exception since W8.0:
+see `lowering.md` §8.1.
 
 ### Scoring the stored draws: optional, and pooled (*Amended W6.15*)
 

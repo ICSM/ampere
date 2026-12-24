@@ -1040,7 +1040,9 @@ A callable may be wrapped that way when all of the following hold:
    (float64, or float32 which is promoted). Every result is checked against
    the declaration, and one that breaks it is refused, never cast or reshaped.
 3. **It is called on the host in float64 numpy**, as `fn(grid, **values)`,
-   whatever the problem's device. The device waits for the round trip.
+   whatever the problem's device. The device waits for the round trip. Every
+   call has its own copy of its inputs and its result is copied, so a routine
+   may write to the one and reuse the memory of the other.
 4. **Its derivative is declared or does not exist.** With no `jacobian=` the
    piece says `DIFFERENTIABLE = False`, the gradient engines refuse the problem
    naming it, and a gradient taken by hand raises. A user-supplied Jacobian, or
@@ -1048,18 +1050,38 @@ A callable may be wrapped that way when all of the following hold:
    call per differentiated argument element per gradient. `gradient` (`none`,
    `user`, `finite-difference`) says which, and provenance records it. There is
    no second derivative and none with respect to the coordinates; both raise
-   rather than return a zero.
+   rather than return a zero. A finite difference is a call at
+   `value + step`, which **can lie outside the prior's support**: a callable
+   valid only on that support fails within one step of its upper bound. A
+   negative step is accepted and differences backwards, which moves this to the
+   lower bound; rule 6 says what the failure does.
 5. **Its batching is honest about cost.** Under `vmap` the whole stack crosses
    to the host once. `vectorised=True` hands it to the callable in one call;
    otherwise the host loops, and only the rest of the density is batched.
    `BATCHABLE` is `True` either way: it says the density can be mapped, not
    that the callable is fast.
 6. **Its failures are named.** Only the exception types listed in `failures=`
-   become NaN, and so `-inf`; anything else propagates.
+   become NaN, and so `-inf`; anything else propagates. In a finite difference
+   the same rule makes the gradient NaN, while the density stays finite.
 
 Where nothing foreign is being differentiated (the callable's arguments are all
 held fixed) no Jacobian is needed, and the native pieces around it carry their
-own gradient.
+own gradient. A model cannot see that about itself, so holding a
+`ForeignFunction` with no Jacobian as a direct attribute sets the model
+instance's `DIFFERENTIABLE` to `False` when it is assigned, and an author who
+knows better sets it back afterwards. A function held any other way (in a
+container or a helper object, on an instrument step or a noise model) does not
+move the flag of the piece that holds it: that piece's author states it.
+
+**What provenance does not see.** `ampere_foreign_callables` and the model hash
+record a `ForeignFunction` that is a direct attribute of a *model* (or an item
+of a list, tuple or mapping that is). They do not record one inside an
+instrument step, a noise model, or an object the model holds. Swapping such a
+routine changes the density and moves no hash, so a cached artefact can be
+served for the wrong one, and `version=` does not help, because it is recorded
+only where the function is. Until that changes, hold the function on the model
+itself; on a step or a noise model, register a numeric buffer standing for the
+routine's version, which the hashes do cover.
 
 ## 9. RNG lowering and seed derivation
 

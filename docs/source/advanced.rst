@@ -184,6 +184,13 @@ You can declare one.
 ``jacobian="finite-difference"`` needs an explicit ``step=``, in each parameter's own unit (``{"temperature": 1e-3, "scale": 1e-5}``), and costs **one extra call per parameter per gradient**: a good trade for a millisecond routine with five parameters, and a bad one for a radiative-transfer code.
 If you have the derivatives, pass a function returning them by parameter name instead.
 A step that is too large biases the gradient and one that is too small drowns it in rounding, or in the routine's own convergence noise, so check it against a second step before trusting a NUTS run.
+A routine that works in float32 needs a larger step than you might expect: about 2e-5 of the parameter's own size is the smallest that is safe.
+
+**The step can leave your prior.**
+A table valid on ``[0, 4]`` under a ``U(0, 4)`` prior is called at ``a + step``, so with ``step=1e-3`` a NUTS run stops with the table's own error once it reaches ``a = 3.9997``.
+A negative step differences backwards, which cures the upper bound and moves the problem to the lower one.
+Listing the exception in ``failures=`` keeps the run going, but the gradient is then NaN within one step of the bound, and the sampler tends to turn back before that last sliver.
+If you can, let the table reach one step further than the prior.
 
 **One foreign piece in a native model** is usually the better shape, because the native part then keeps its own exact gradient and only the routine's own arguments need a declared one.
 Inside a :class:`~ampere.core.PortableModel`, ``self.FOREIGN`` is the wrapper for whichever backend the model runs on:
@@ -203,6 +210,11 @@ Inside a :class:`~ampere.core.PortableModel`, ``self.FOREIGN`` is the wrapper fo
         def _flux(self, grid, context):
             return column(context) * self.opacity(grid, context) * planck(grid, context)
 
+The ``self.DIFFERENTIABLE`` line says that the model has a gradient when its routine does.
+If you forget it, assigning a routine with no ``jacobian=`` to the model already sets the flag to ``False``, so NUTS and VI still refuse the model by name.
+That works for a direct attribute only: for a routine inside a list or a helper object, on an instrument step or on a noise model, set the flag yourself.
+If all of the routine's arguments are held fixed no Jacobian is needed, and you can set the flag to ``True`` after assigning it.
+
 ``examples/foreign_opacity/`` is that model in full: a grain-size quadrature with a Fortran calling convention, its ``ctypes`` wrapper, one-line twins on both backends and a NUTS fit.
 
 **What it costs.** Every evaluation leaves the compiled computation.
@@ -214,6 +226,11 @@ A batched density hands the whole stack of parameter vectors over in one crossin
 
 **What the run records.** The routine's qualified name and a hash of its Python source, in ``ampere_foreign_callables``, and both enter the model hash a cached artefact is keyed on.
 A hash of a wrapper cannot see the compiled library behind it, so say which version it is with ``version=``.
+
+**This covers a routine held by the model itself**, as ``self.opacity`` is above, or in a list or dictionary the model holds.
+A routine inside an instrument step, a noise model or a helper object is *not* recorded: swapping it changes the fit and no hash, and ``version=`` does not help there.
+Hold the routine on the model.
+On a step or a noise model, where you cannot, register a number that you change with the routine, ``self.register_buffer("routine_version", 2.0)``, which the hashes do include.
 
 
 Very slow models

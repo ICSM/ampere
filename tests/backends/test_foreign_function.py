@@ -280,3 +280,23 @@ def test_a_model_holding_a_routine_without_a_jacobian_is_not_differentiable(
     assert _held(native, jacobian="finite-difference", step=1e-6).differentiable is True
     # Its arguments may all be held fixed: what the author then states is believed.
     assert _held(native, stated=True).differentiable is True
+
+
+def table(grid: Any, norm: float) -> Any:
+    if not 0.0 <= norm <= 4.0:
+        raise ValueError(f"norm={norm} is outside the table")
+    return norm * grid
+
+
+def test_a_step_out_of_the_support(native: Namespace) -> None:
+    """At an upper bound a negative step stays inside; a positive one leaves it."""
+
+    def slope(step: float) -> float:
+        call = native.module.ForeignFunction(
+            table, ["norm"], jacobian="finite-difference", step=step, failures=(ValueError,)
+        )
+        total = native.grad(lambda n: call(native.asarray(GRID), {"norm": n}).sum())
+        return float(total(native.asarray(np.array(4.0))))
+
+    assert slope(-1e-3) == pytest.approx(GRID.sum(), rel=1e-9)
+    assert np.isnan(slope(1e-3))
