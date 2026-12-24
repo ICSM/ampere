@@ -125,6 +125,30 @@ engine stores, and evaluates the model only at the proposal's draws (at most
 without those columns is refused, and so is one whose draws come from an
 approximation (variational, Laplace, Pathfinder or simulation-based).
 
+**The chains must mix.** The error is computed from the draws, so it leaves out
+whatever the chains never reached. The function warns when the posterior draws in
+the bridge are worth fewer than 100 independent ones; run the sampler for longer
+or thin less aggressively, and check convergence. Measured on a curved posterior
+with an exact answer, with four random-walk chains thinned by different amounts
+(60 runs each):
+
+=============================  ====  ====  ====  ====  ====  ====
+steps between stored draws     1     3     5     10    15    30
+=============================  ====  ====  ====  ====  ====  ====
+300 stored draws a chain
+rms deviation / stated error   1.8   1.8   1.3   0.9   1.0   1.0
+runs that warn                 100%  88%   62%   55%   55%   40%
+1000 stored draws a chain
+rms deviation / stated error   2.0   1.1   1.2   1.1   1.1   0.8
+runs that warn                 77%   57%   58%   38%   33%   32%
+=============================  ====  ====  ====  ====  ====  ====
+
+So the warning marks slow mixing, and it is common where the error is too small.
+It does not tell a good run from a bad one: over all the runs measured, those that
+did not warn were no more honest than those that did (1.3 against 1.2), because a
+chain that never visited the tail looks better mixed than one that did. No
+warning is not a certificate.
+
 Savage–Dickey: is this parameter needed?
 ----------------------------------------
 
@@ -204,8 +228,9 @@ third does not, and should not be the source of one you quote.
        in the unbounded coordinates. Then it is much more precise than nested
        sampling
      - The sampler missed a mode: the bridge cannot know, and its error will not
-       say so. A strongly curved or heavy-tailed posterior gives a large error
-       and, above 0.3, a warning
+       say so. Chains that mix slowly give too small an error, with a warning
+       below 100 effective draws. A strongly curved or heavy-tailed posterior gives
+       a large error and, above 0.3, a warning
    * - ``savage_dickey``
      - As a cross-check on the two above, or to ask of a run you already have
        whether the data want a parameter free. The fixed value should lie among

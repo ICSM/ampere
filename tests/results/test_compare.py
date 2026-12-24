@@ -730,9 +730,9 @@ class TestTheBridgeOnACurvedPosterior:
         return np.stack(kept, axis=1)
 
     def test_correlated_draws_give_an_honest_error(self) -> None:
-        """Chains that mix, slowly. With a fifth of the steps (thin=3) they do not all
-        reach the far tail, and the error is somewhat small: over 16 seeds, a root
-        mean square pull of 1.5 and a mean of -0.9.
+        """Chains that mix, slowly. Stored at every step (thin=1) they do not all reach
+        the far tail, and the error is too small: over 60 seeds, a root mean square
+        pull of 2.0 and a mean of -0.9, against 1.1 and -0.3 here.
         """
         target, exact = BananaExact.problem(), BananaExact.log_evidence()
         pulls, worth = [], []
@@ -743,6 +743,26 @@ class TestTheBridgeOnACurvedPosterior:
             pulls.append((result.log_evidence - exact) / result.log_evidence_err)
         assert np.median(worth) < 0.5
         assert np.sqrt(np.mean(np.square(pulls))) < 2.0
+
+    def test_a_small_effective_sample_warns(self) -> None:
+        """The same posterior and as many draws, from chains that hardly move and that do.
+
+        Over 60 seeds the slow chains were worth 59 draws at most.
+        """
+        target = BananaExact.problem()
+
+        def warned(theta: np.ndarray, seed: int) -> list[str]:
+            run = emitted(target, theta)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                bridge_evidence(run, target, rng=np.random.default_rng(100 + seed))
+            return [str(w.message) for w in caught if "independent ones" in str(w.message)]
+
+        for seed in range(3):
+            (message,) = warned(self.chains(seed, 300, thin=1), seed)
+            assert message.startswith("ampere's bridge: its 600 posterior draws")
+            assert "for longer or thin less" in message and "check_convergence" in message
+            assert not warned(BananaExact.draws(np.random.default_rng(seed), (4, 300)), seed)
 
 
 def nested_log_likelihood(target: FittingProblem) -> float:

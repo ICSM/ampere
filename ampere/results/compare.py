@@ -97,6 +97,14 @@ MAX_PROPOSAL_DRAWS = 5000
 #: A bridge error above this is itself unreliable, and warns.
 BRIDGE_ERROR_WARNING = 0.3
 
+#: Effective posterior draws in the bridge below which ``bridge_evidence`` warns:
+#: the floor ``check_convergence`` uses. Measured on a curved posterior with
+#: random-walk chains of several lengths and thinnings, 60 runs each: every setting
+#: whose error was clearly too small (root mean square pull 1.3 to 2.0) had a median
+#: of 75 or fewer, but so had a few honest ones, and run by run the size does not say
+#: which errors are too small. It flags slow mixing; it is no test of the error.
+MIN_BRIDGE_DRAWS = 100.0
+
 #: The share of proposal draws with no posterior density above which
 #: ``bridge_evidence`` warns: a well-placed proposal has almost none.
 MAX_OUTSIDE = 0.05
@@ -610,7 +618,11 @@ def bridge_evidence(
     The error is the relative root mean square error of Frühwirth-Schnatter
     (2004), the two averages' Monte Carlo variances added, with the posterior
     one divided by the effective number of draws. It cannot know about a mode
-    the sampler never found.
+    the sampler never found, nor a tail that slowly mixing chains did not reach:
+    on such chains it is too small. Fewer than :data:`MIN_BRIDGE_DRAWS`
+    effective draws bring a warning, as a sign of slow mixing. No warning is not a
+    certificate, because chains that missed a region look better mixed than they
+    are. Check convergence first.
 
     Parameters
     ----------
@@ -640,7 +652,9 @@ def bridge_evidence(
     -----
     ampere.results.ResultsWarning
         If the error exceeds :data:`BRIDGE_ERROR_WARNING`, where the
-        first-order formula is no longer to be trusted; if more than
+        first-order formula is no longer to be trusted; if the posterior draws in
+        the bridge are worth fewer than :data:`MIN_BRIDGE_DRAWS` independent ones;
+        if more than
         :data:`MAX_OUTSIDE` of the proposal draws have no posterior density; or if
         the run's draws are from an unadjusted sampler (MCLMC).
     """
@@ -724,6 +738,16 @@ def bridge_evidence(
             f"the model failed there, the evidence leaves that region out and is too low: "
             f"problem.failure_summary() says whether it did. Otherwise the posterior has a hard "
             f"edge the prior's bounds do not declare; check the result against a nested engine.",
+            ResultsWarning,
+            stacklevel=2,
+        )
+    if n_effective < MIN_BRIDGE_DRAWS:
+        warnings.warn(
+            f"ampere's bridge: its {n1} posterior draws are worth only {n_effective:.0f} "
+            f"independent ones (fewer than {MIN_BRIDGE_DRAWS:.0f}), so the chains mix slowly, may "
+            f"have missed part of the posterior, and the stated error may be too small. Run the "
+            f"sampler for longer or thin less aggressively, and check convergence "
+            f"(ampere.results.check_convergence).",
             ResultsWarning,
             stacklevel=2,
         )
