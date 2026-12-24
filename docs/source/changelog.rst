@@ -25,7 +25,8 @@ Unreleased
   :class:`~ampere.photometry.FilterLibrary` fetches curves from the SVO Filter
   Profile Service and caches them, and holds your own curves, top-hats, sets of
   spectral windows and the ALMA bands beside them; it can be built from a list,
-  imported from a pyphot ``.hd5`` file, and saved to share. See
+  imported from a pyphot ``.hd5`` file, and saved to share. A filter that the
+  model's wavelength grid cuts off now draws a warning. See
   :ref:`photometry-spectra-filters`.
 * **``ampere_allfilters.hd5`` will leave the package** at 1.0.0 or its first
   release candidate. Filter names found only there (``2MASS_J``) still work and

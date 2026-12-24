@@ -501,6 +501,11 @@ network. A damaged file there is fetched again, or named in the refusal when
 offline. If you publish with them, the service asks for an acknowledgement and
 a citation (Rodrigo et al. 2012, 2020, 2024; its pages give the wording).
 
+**The grid must cover the filters.** A step integrates each filter over the
+model's wavelength grid, so a band that runs off its end is cut there. When more
+than one per cent of a filter's response is lost that way, a warning names the
+filter and the fraction covered: extend the grid.
+
 **By their edges.** :class:`~ampere.photometry.TopHat` and
 :func:`~ampere.photometry.from_windows` need no table. ALMA is not on the SVO, so
 every library already holds its ten receiver bands, ``ALMA/ALMA.B1`` to

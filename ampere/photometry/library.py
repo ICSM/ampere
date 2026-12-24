@@ -111,6 +111,11 @@ _TITLES = frozenset(
     }
 )
 
+#: The fraction of a filter's integrated response (INT R d lambda) that may lie outside
+#: the wavelength grid before :meth:`Filter.response` warns. Measured curves carry
+#: faint wings that a sensible grid may leave out.
+CUT_OFF = 0.01
+
 #: Where ampere's own files are, so that a warning points at the caller's line.
 _PACKAGE = (str(Path(__file__).resolve().parents[1]) + os.sep,)
 
@@ -206,8 +211,37 @@ class Filter:
         self.meta: dict[str, Any] = dict(meta or {})
 
     def response(self, wavelength: Any) -> np.ndarray:
-        """The response sampled on *wavelength* (micron, or a Quantity)."""
+        """The response sampled on *wavelength* (micron, or a Quantity).
+
+        What lies outside the range of *wavelength* is lost. When that is more
+        than one per cent of the integrated response (:data:`CUT_OFF`), a
+        warning names the filter and the fraction covered.
+        """
         raise NotImplementedError
+
+    def _check_cover(self, grid: np.ndarray, windows: np.ndarray, area: Any) -> None:
+        """Warn when *grid* misses too much; *area* integrates the response between limits.
+
+        *windows* are the ``(blue, red)`` ranges the filter is defined on, micron.
+        """
+        if grid.size < 2:  # a value being looked up, not a grid
+            return
+        low, high = float(np.min(grid)), float(np.max(grid))
+        total = sum(area(blue, red) for blue, red in windows)
+        inside = sum(
+            area(max(blue, low), min(red, high))
+            for blue, red in windows
+            if min(red, high) > max(blue, low)
+        )
+        if inside < (1.0 - CUT_OFF) * total:
+            warnings.warn(
+                f"ampere.photometry: the wavelength grid ({low:.6g} to {high:.6g} um) covers only "
+                f"{100.0 * inside / total:.3g} per cent of the response of filter {self.name!r} "
+                f"({windows[0][0]:.6g} to {windows[-1][1]:.6g} um), and its flux is computed from "
+                f"that part alone. Extend the model's grid to cover the filter.",
+                UserWarning,
+                skip_file_prefixes=_PACKAGE,
+            )
 
     @property
     def pivot(self) -> float:
@@ -334,7 +368,15 @@ class TabulatedFilter(Filter):
 
     def response(self, wavelength: Any) -> np.ndarray:
         grid, curve = self._curve()
-        return np.interp(_micron(wavelength), grid, curve, left=0.0, right=0.0)
+        wanted = _micron(wavelength)
+
+        def area(blue: float, red: float) -> float:
+            within = (grid > blue) & (grid < red)
+            x = np.concatenate([[blue], grid[within], [red]])
+            return float(np.trapezoid(np.interp(x, grid, curve), x))
+
+        self._check_cover(wanted, np.array([[grid[0], grid[-1]]]), area)
+        return np.interp(wanted, grid, curve, left=0.0, right=0.0)
 
     @property
     def pivot(self) -> float:
@@ -416,6 +458,7 @@ class WindowFilter(Filter):
                     f"Refine the grid there, or extend it."
                 )
             inside |= window
+        self._check_cover(grid, self.edges(), lambda blue, red: red - blue)
         return inside.astype(float)
 
     @property

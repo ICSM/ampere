@@ -359,6 +359,49 @@ class TestAUsersOwnCurve:
         by_hand = np.trapezoid(curve, self.GRID) / np.trapezoid(curve / self.GRID, self.GRID)
         assert values[0] == pytest.approx(by_hand, rel=1e-9)
 
+    @pytest.mark.parametrize(
+        ("item", "grid", "covered"),
+        [
+            # The triangle loses the corner beyond 2.5 um: 0.5 x 0.5 / 2 of its unit area.
+            ("triangle", np.linspace(0.5, 2.5, 401), "87.5"),
+            ("triangle", np.linspace(2.0, 4.0, 401)[::-1], "50"),
+            ("top-hat", np.linspace(1.25, 9.0, 401), "75"),
+        ],
+    )
+    def test_a_filter_the_grid_cuts_off_is_warned_about(
+        self, item: str, grid: np.ndarray, covered: str
+    ) -> None:
+        held = FilterLibrary([TopHat("top-hat", 1.0, 2.0)])
+        held.add("triangle", self.WAVELENGTH, self.CURVE, unit="um", detector="photon")
+        with pytest.warns(
+            UserWarning, match=rf"covers only {covered} per cent.*'{item}'"
+        ) as caught:
+            got = held[item].response(grid)
+        assert len(caught) == 1 and str(caught[0].message).startswith("ampere.photometry: ")
+        assert "Extend the model's grid" in str(caught[0].message)
+        # Said, not changed.
+        x, y = {"triangle": (self.WAVELENGTH, self.CURVE), "top-hat": ([1, 2], [1, 1])}[item]
+        assert np.array_equal(got, np.interp(grid, x, y, left=0.0, right=0.0))
+        # Through a step, the warning points at the line that asked for it.
+        with pytest.warns(UserWarning, match=f"per cent.*'{item}'") as caught:
+            SyntheticPhotometry.from_library([item], np.sort(grid), library=held)
+        assert caught[0].filename == __file__
+
+    def test_a_filter_inside_the_grid_or_all_but_is_not(self) -> None:
+        held = FilterLibrary(
+            [TopHat("top-hat", 1.0, 2.0), from_windows("W", [[213, 217], [228, 232]])]
+        )
+        held.add("triangle", self.WAVELENGTH, self.CURVE, unit="um", detector="photon")
+        held.add("box", self.WAVELENGTH, np.ones(3), unit="um", detector="energy")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            for name in ("top-hat", "triangle", "box"):
+                held[name].response(self.GRID)
+                held[name].response(np.linspace(1.0, 3.0, 401))  # to its very edges
+            held["W"].response(np.linspace(1200.0, 1500.0, 3001))
+            held["triangle"].response(np.linspace(1.0, 2.9, 401))  # half a per cent lost
+            held["triangle"].response(np.array([1.5]))
+
     def test_every_form_gives_the_same_filter(self, tmp_path: Path) -> None:
         nm = self.WAVELENGTH * 1000.0
         plain = tmp_path / "plain.dat"
