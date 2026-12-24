@@ -149,7 +149,8 @@ def read_uvtable(
     takes it from a header line such as ``# wavelength[m] = 0.00089`` or
     ``# frequency = 230 GHz`` (a unit is required), from *wavelength*, or from a
     ``wavelength`` or ``freq`` column (``.npz``: a ``wavelength`` key in metres or a
-    ``frequency`` key in hertz, scalar or per row). One source is required, and
+    ``frequency`` key in hertz, scalar or per row; a wavelength outside 100 nm to
+    100 m, or a frequency outside 3 MHz to 3000 THz, is refused). One source is required, and
     two that disagree are refused. A header statement with no unit, or one that
     cannot be parsed, is refused unless *wavelength* is given, when it is ignored
     with a warning. A continuum table is therefore one channel;
@@ -236,7 +237,8 @@ def read_uvtable(
         keyword, or is not a form this reader takes.
     """
     source = Path(os.fspath(path))
-    if source.suffix.lower() == ".ms" and source.exists():
+    measurement_set = source.suffix.lower() == ".ms" and source.exists()
+    if measurement_set or (source / "table.dat").is_file():
         raise UVTableError(
             f"read_uvtable: {source.name} looks like a CASA measurement set, which is not read. "
             f"Export it with CASA's exportuvfits and read the UVFITS file."
@@ -330,6 +332,15 @@ _NPZ_KEYS = frozenset(
 )
 
 
+#: The plausible range and unit of the spectral arrays of an ``.npz`` archive:
+#: 100 nm to 100 m, which catches a frequency in GHz or MHz and a wavelength
+#: in microns beyond 100.
+_NPZ_BOUNDS = {
+    "wavelength": (1e-7, 1e2, "metres"),
+    "frequency": (3e6, 3e15, "hertz"),
+}
+
+
 def _read_npz(file: Path) -> _Table:
     table = _Table()
     try:
@@ -348,6 +359,11 @@ def _read_npz(file: Path) -> _Table:
     wanted = {"u": pick("u"), "v": pick("v"), "weight": pick("weights", "weight", "w")}
     vis = pick("V", "vis")
     if vis is not None:
+        if not np.iscomplexobj(vis):
+            raise UVTableError(
+                f"read_uvtable: {file.name}'s V is real ({vis.dtype}); it must be complex, or "
+                f"give Re and Im."
+            )
         wanted["re"], wanted["im"] = vis.real, vis.imag
     else:
         wanted["re"], wanted["im"] = pick("Re", "re"), pick("Im", "im")
@@ -384,6 +400,14 @@ def _read_npz(file: Path) -> _Table:
             raise UVTableError(
                 f"read_uvtable: {file.name}'s {name} has shape {column.shape}; give one value "
                 f"or one per row ({n})."
+            )
+        low, high, stated_unit = _NPZ_BOUNDS[name]
+        usable = column[np.isfinite(column) & (column > 0)]
+        if ((usable < low) | (usable > high)).any():
+            raise UVTableError(
+                f"read_uvtable: {file.name}'s {name} array holds values from {usable.min():g} to "
+                f"{usable.max():g}; it is read in {stated_unit}, so it must lie between {low:g} "
+                f"and {high:g}."
             )
         table.columns[name] = np.broadcast_to(column.reshape(-1), (n,)).copy()
     return table
@@ -778,14 +802,16 @@ def _container(
             f"read_uvtable: {file.name} has a wavelength or frequency that is not finite and "
             f"positive."
         )
-    if not (np.isfinite(ucoord).all() and np.isfinite(vcoord).all()):
-        raise UVTableError(f"read_uvtable: {file.name} has a u or v that is not finite.")
     # An autocorrelation is a total power, not a visibility; each sample is counted once.
     auto = np.zeros(weight.shape, dtype=bool) if auto is None else auto
     flagged = ~auto & (weight <= 0)
     nonfinite = ~auto & ~flagged & ~(np.isfinite(vis) & ~np.isnan(weight))
     infinite = ~auto & ~flagged & ~nonfinite & np.isinf(weight)
     mask = auto | flagged | nonfinite | infinite
+    unplaced = ~(np.isfinite(ucoord) & np.isfinite(vcoord))
+    if (unplaced & ~mask).any():
+        raise UVTableError(f"read_uvtable: {file.name} has a u or v that is not finite.")
+    ucoord, vcoord = np.where(unplaced, 0.0, ucoord), np.where(unplaced, 0.0, vcoord)
     sigma = np.ones_like(weight)
     sigma[~mask] = 1.0 / np.sqrt(weight[~mask])
     values = np.where(mask, 0.0, vis)
@@ -917,6 +943,9 @@ def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool | None) -> V
         coords = {"channel": np.tile(np.arange(n_channels), n_groups)}
         jd = _parameter(data, "DATE")
         if jd is not None:
+            fraction = _parameter(data, "_DATE")  # the other spelling of the second half
+            if fraction is not None:
+                jd = jd + fraction
             coords["mjd"] = np.repeat(jd - 2400000.5, n_channels)
         baselines = _parameter(data, "BASELINE")
         auto = None

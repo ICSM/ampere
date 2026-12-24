@@ -222,6 +222,30 @@ class TestNpz:
             with pytest.raises(UVTableError, match="no observing wavelength"):
                 read_uvtable(path)
 
+    def test_a_real_v_is_refused(self, tmp_path: Path) -> None:
+        t = columns()
+        np.savez(tmp_path / "uv.npz", u=t["u"], v=t["v"], V=t["re"], weights=t["weight"])
+        with pytest.raises(UVTableError, match="V is real"):
+            read_uvtable(tmp_path / "uv.npz", uv_unit="lambda", wavelength=WAVE * u.m)
+
+    @pytest.mark.parametrize(
+        ("key", "value", "match"),
+        [
+            ("freq", 230.0, "read in hertz"),
+            ("frequency", 230e3, "read in hertz"),
+            ("wavelength", 870.0, "read in metres"),
+        ],
+    )
+    def test_an_implausible_spectral_array_is_refused(
+        self, tmp_path: Path, key: str, value: float, match: str
+    ) -> None:
+        t = columns()
+        arrays: dict[str, Any] = {"u": t["u"], "v": t["v"], "Re": t["re"], "Im": t["im"]}
+        arrays.update({"w": t["weight"], key: value})
+        np.savez(tmp_path / "uv.npz", **arrays)
+        with pytest.raises(UVTableError, match=match):
+            read_uvtable(tmp_path / "uv.npz", uv_unit="lambda")
+
     def test_frank_form(self, tmp_path: Path) -> None:
         t = columns()
         path = tmp_path / "uv.npz"
@@ -251,6 +275,8 @@ def write_uvfits(
     sidebands: tuple[int, ...] | None = None,
     baselines: np.ndarray | None = None,
     uv_names: tuple[str, str] = ("UU---SIN", "VV---SIN"),
+    date_name: str = "DATE",
+    lost: int | None = None,
 ) -> tuple[Path, np.ndarray]:
     """A random-groups UVFITS of the Gaussian; returns the path and channel frequencies."""
     um, vm = baselines_m()
@@ -265,7 +291,7 @@ def write_uvfits(
             cube[:, 0, 0, i, j, s, 0] = vis.real
             cube[:, 0, 0, i, j, s, 1] = vis.imag
             cube[:, 0, 0, i, j, s, 2] = 100.0 if weights is None else weights[s]
-    names = [*uv_names, "WW---SIN", "DATE", "DATE", "BASELINE"]
+    names = [*uv_names, "WW---SIN", "DATE", date_name, "BASELINE"]
     pardata = [
         um / C,
         vm / C,
@@ -277,6 +303,9 @@ def write_uvfits(
     if sources is not None:
         names.append("SOURCE")
         pardata.append(sources)
+    if lost is not None:
+        pardata[0] = np.where(np.arange(N) == lost, np.nan, pardata[0])
+        cube[lost, ..., 2] = -1.0
     groups = fits.GroupData(cube.astype(np.float32), parnames=names, pardata=pardata, bitpix=-32)
     hdu = fits.GroupsHDU(groups)
     cards = [
@@ -381,6 +410,16 @@ class TestUVFITS:
         assert got.meta["n_autocorrelation"] == 4
         assert got.meta["n_flagged"] == 0
         assert list(got.extra_coords["baseline"][[0, 4]]) == ["DA41-DA41", "DA41-300"]
+
+    def test_a_second_date_spelled_with_an_underscore(self, tmp_path: Path) -> None:
+        path, _ = write_uvfits(tmp_path / "v.uvfits", date_name="_DATE")
+        np.testing.assert_allclose(read_uvtable(path).extra_coords["mjd"], 60000.25)
+
+    def test_a_flagged_row_with_no_u_is_masked(self, tmp_path: Path) -> None:
+        path, _ = write_uvfits(tmp_path / "v.uvfits", lost=1)
+        got = read_uvtable(path)
+        np.testing.assert_array_equal(np.flatnonzero(got.mask), [1])
+        assert got.u.values[1] == 0.0
 
     def test_stokes(self, tmp_path: Path) -> None:
         path, _ = write_uvfits(tmp_path / "v.uvfits", stokes=(-5, -6), weights=(100.0, 300.0))
@@ -528,6 +567,10 @@ class TestRefusals:
         (tmp_path / "source.ms").mkdir()  # a measurement set is a directory
         with pytest.raises(UVTableError, match="exportuvfits"):
             read_uvtable(tmp_path / "source.ms")
+        (tmp_path / "source.ms.contsub").mkdir()
+        (tmp_path / "source.ms.contsub" / "table.dat").write_bytes(b"")
+        with pytest.raises(UVTableError, match="exportuvfits"):
+            read_uvtable(tmp_path / "source.ms.contsub")
         with pytest.raises(FileNotFoundError, match="read_uvtable: no uv table"):
             read_uvtable(tmp_path / "absent.txt")
 
