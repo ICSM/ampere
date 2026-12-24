@@ -182,9 +182,9 @@ over the same jax problem. NUTS stays
 
 All three are exact samplers (``ampere_approximation = "none"``), and
 ``ampere_numpyro_method`` records which was used.
-``ampere.results.check_convergence`` does not yet recognise a ``nested`` run of
-this engine as a nested sampler's, so ``summary`` reports it as unconverged
-(its R-hat is undefined on one chain); ignore that verdict for those runs.
+``ampere.results.check_convergence`` recognises a ``nested`` run by its
+evidence method and gives it no R-hat or ESS verdict, as for the other nested
+samplers.
 
 
 Simulation-based inference

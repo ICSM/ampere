@@ -539,12 +539,7 @@ class NumpyroEngine(Engine):
             "evidence_method": "nested_sampling",
         }
         drawn = np.stack([self.problem.unconstrain(theta) for theta in equal])
-        # ampere.results.check_convergence knows the nested samplers by engine
-        # name, and this engine's name covers chains too, so its one-chain
-        # verdict is silenced here: these draws are not a Markov chain.
-        with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", message="Not converged")
-            return self._emit(equal[np.newaxis, ...], drawn[np.newaxis, ...], attrs)
+        return self._emit(equal[np.newaxis, ...], drawn[np.newaxis, ...], attrs)
 
     # -- shared -----------------------------------------------------------------
 

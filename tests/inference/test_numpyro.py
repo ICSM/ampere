@@ -47,7 +47,7 @@ from ampere.inference import (
     NumpyroEngine,
     SampleBudgetWarning,
 )
-from ampere.results import ResultsWarning
+from ampere.results import ResultsWarning, check_convergence, summary
 from examples.m2_misspecification import study
 from examples.m2_misspecification.generators import generate
 
@@ -343,6 +343,24 @@ def test_nested_bookkeeping_with_a_stand_in_sampler(monkeypatch: pytest.MonkeyPa
         theirs = np.asarray(reference["posterior"][name])
         mine = np.asarray(run["posterior"][name])
         assert abs(mine.mean() - theirs.mean()) < 0.5 * theirs.std()
+
+
+def test_a_nested_run_is_judged_as_nested_and_sa_as_chains(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stand_in(monkeypatch, _PriorImportanceSampler)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ResultsWarning)
+        run = NumpyroEngine(small_problem(), method="nested").run()
+        summary(run)
+    verdict = check_convergence(run)
+    assert not verdict.applicable
+    assert "nested sampler" in verdict.remedy
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        chain = NumpyroEngine(small_problem(), method="sa").run(draws=50, warmup=50)
+    assert check_convergence(chain).applicable
 
 
 # ---------------------------------------------------------------------------
