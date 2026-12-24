@@ -4914,6 +4914,32 @@ lower; `reading_the_diagnostics.rst`'s "the normalisation runs to its
 bound" re-derived (is `model.norm` still named?) and the page corrected if
 not; a changelog line under "Unreleased"; gates dev (+ the examples leg).
 
+### W8.19 — `add_predictions`: the model per retained draw [S; Sonnet] (added 2026-12-24 on Peter's ruling of the design-intake memo's D12; a filler; `docs/design/design_intake_memo.md` §2.7 and §5.6)
+A run stores noisy replicates (`posterior_predictive`), standardised
+residuals and the GP localisation, but not the model's noise-free
+prediction per draw, though `add_residuals` computes it for every retained
+draw and discards it. A consumer with only the file (a viewer with no
+ampere install; a paper's figure script) rebuilds it as
+`observed − residual · σ`, which is NaN at masked samples and exists only
+at the observed coordinates. A reserved derived group `predictions` beside
+`residuals`, on demand and on the same terms (`results.md` §7): for each
+retained draw, each dataset's `predicted_d(θ_k)` at the observed
+coordinates in the data's own units, masked samples included; and with
+`channels=True`, each model channel on the model's own grid (the intrinsic
+curve a "model over data" figure wants). `component=` as the other three
+take it. `plot_posterior_predictive` gains the model band from the group
+when present. A §4.6 addition with its decision-log row; no schema bump if
+the reserved list is open (check, as W8.17 does, and bump with the row if
+not). The U Ant analysis skeleton (W8.2; Phase 8's D12) stores the group
+in its archived runs, so the item lands before that example is written.
+**Depends:** nothing. **Accept:** rows on a two-dataset problem — the
+group against a direct `Dataset.predict` at three draws;
+`observed − predictions` reproducing the unstandardised residuals; a masked
+sample carried, not NaN; `channels=True` giving the model's grid, not the
+data's; a file with the group opened by xarray and h5netcdf alone with no
+ampere import; `results.md` §7 and the results page amended; a changelog
+line; gates dev.
+
 **Ordering and waves** (two agents at a time; Fable's memo between
 waves). **Before wave 1 (design-intake memo D4, ruled 2026-12-24): the
 PHOENIX twin's repair**, the housekeeping ruled 2026-12-07, on a branch of
@@ -4945,7 +4971,9 @@ Wave 3: **W8.4** (EmulatedModel, after W8.3's ruling) ∥ **W8.7** (EFGP;
 its cluster run on Peter's word). Wave 4: **W8.8** (the zoo, after W8.4)
 ∥ **W8.9** (the flagship, after W8.5); **W8.1**, **W8.11**, **W8.13** and
 **W8.17** (the posterior predictive check, added 2026-12-07) and
-**W8.18** (`saturated_bounds` on a logarithmic box, added 2026-12-24) as
+**W8.18** (`saturated_bounds` on a logarithmic box, added 2026-12-24) and
+**W8.19** (`add_predictions`, added 2026-12-24; before W8.2's U Ant
+example is written) as
 fillers wherever a slot opens; **W8.14** after W8.4. **W8.15** closes the
 phase. The §4 additions (W8.0, W8.2, W8.7) each carry their decision-log
 row and conformance rows in their PR; W8.3 is a memo and W8.4 lands its

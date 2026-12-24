@@ -899,6 +899,7 @@ on acquisition):
   (recommended — the viewer's reconstruction works meanwhile), or a Phase 8
   filler if the viewer is wanted for collaborators on the U Ant paper.
   **Recommended: Phase 9, unless the paper wants it.**
+  **Ruled 2026-12-24 (Peter): a Phase 8 filler — W8.19.** The U Ant paper's figures want the model on its own grid from the archived runs, whether or not collaborators use the viewer; the item lands before W8.2's example is written.
 - **D13 — where the viewer lives, and the marimo companions.** The viewer
   in a repository of its own (or the paper's), linked from the results
   page; the kernel-priors companion deferred until W8.5's D13 gives a slim
