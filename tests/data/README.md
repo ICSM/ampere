@@ -4,7 +4,7 @@ Small, public, redistributable data files that tests read. Every file here
 states where it came from, how to verify it and why ampere may redistribute
 it. A file whose basis is ever ruled insufficient is removed with one
 `git rm`: every test that reads one skips by name without it, and most
-also know how to download it to a cache (the photometry files' tests do not).
+also know how to download it to a cache.
 
 ## `contest-2008-binary.oifits`
 
@@ -67,47 +67,35 @@ on a downloaded one.
 **Redistribution basis.** Written by an ampere author and posted on the
 project's own public issue for inclusion in ampere.
 
-## `svo/`
+## Files a developer may fetch: `svo/` and `hd105_vizier_sed.vot`
 
-| | |
-|---|---|
-| What | A snapshot of the SVO Filter Profile Service: 39 filters, each the VOTable the service returned, byte for byte, as `<Facility>/<Instrument.Band>.vot`, which is the layout of a `FilterLibrary` cache (`FilterLibrary(cache="tests/data/svo", offline=True)` reads it). They are the 30 identifiers of `filters.csv` that the service holds, the Roman prism and grism under their right names, 2MASS J, H and Ks, and WISE W1 to W4. |
-| Size | 1 598 142 bytes in all |
-| SHA-256 | One line per file in `svo/SHA256SUMS` |
-| URL | `https://svo2.cab.inta-csic.es/theory/fps/fps.php?ID=<Facility>/<Instrument.Band>`, fetched 2026-12-24 (the service is not versioned; its pages gave their last update as 2026-12-09) |
-| Known truth | Each file's own `WavelengthPivot` and `ZeroPoint`. The library computes the pivot from the curve and agrees to better than 1e-6 for all 39, with the photon or the energy definition according to `DetectorType`. |
-| Read by | `tests/photometry/` (W8.5) |
+Two further paths are **not part of the repository**, by Peter Scicluna's ruling
+on W8.5; do not add them to git. The photometry tests do not need them: they write
+their own synthetic VOTables in the services' layouts
+(`tests/photometry/conftest.py`), and the one row that asks the SVO itself runs only
+with `AMPERE_NETWORK_TESTS=1`. A few rows also check the services' real replies.
+They look at exactly these two paths, and skip when a file is absent.
 
-**Redistribution basis.** The service publishes the curves for use in the
-Virtual Observatory and asks for an acknowledgement and citations; the page that
-says so states no licence, for or against redistribution. The snapshot is a small
-test fixture, attributed here, called for by the W8.5 item text. **Not yet
-confirmed by Peter Scicluna, so the files are not in this branch: they are
-held on the local branch `w8.5-photometry-filter-library` and join the
-repository on his word. Until then the tests that read them skip
-(the others run on invented data in the same layout); nothing is downloaded.**
+| Path | What the tests expect | Read by |
+|---|---|---|
+| `svo/<Facility>/<Instrument.Band>.vot` | The SVO Filter Profile Service's VOTables for 39 filters, in the layout of a `FilterLibrary` cache: the 30 identifiers of `filters.csv` that the service holds, the Roman prism and grism under their right names, 2MASS J, H and Ks, and WISE W1 to W4. All 39 must be there. Each file's own `WavelengthPivot` and `ZeroPoint` are the known truth. | `tests/photometry/test_library.py` |
+| `hd105_vizier_sed.vot` | The reply of VizieR's photometry service for HD 105 within 3 arcsec. | `tests/photometry/test_catalogue.py` |
 
+To fetch them, from the repository root:
+
+```sh
+PYTHONPATH=tests python -c "
+from ampere.photometry import FilterLibrary
+from photometry.conftest import real_names
+FilterLibrary(cache='tests/data/svo').fetch(*real_names())"
+curl -o tests/data/hd105_vizier_sed.vot \
+    'https://vizier.cds.unistra.fr/viz-bin/sed?-c=HD105&-c.rs=3'
+```
+
+Neither service is versioned, so a later reply may differ in a number the tests
+pin. The SVO asks users of its service for this acknowledgement, and for
+citations of Rodrigo et al. (2012, 2020, 2024):
 *This research has made use of the SVO Filter Profile Service "Carlos Rodrigo",
-funded by MCIN/AEI/10.13039/501100011033/ through grant PID2023-146210NB-I00*
-(Rodrigo et al. 2012, 2020, 2024).
-
-**Verifying.** `cd tests/data/svo && sha256sum -c SHA256SUMS`; the tests check it
-too when the directory is present.
-
-## `hd105_vizier_sed.vot`
-
-| | |
-|---|---|
-| What | VizieR's photometry service's reply for HD 105 within 3 arcsec: 427 rows, `_tabname` the catalogue, `sed_freq` in GHz, `sed_flux` and `sed_eflux` in Jy, `sed_filter` VizieR's name for the filter. Most filters repeat, one row per catalogue that copies the measurement. |
-| Size | 98 620 bytes |
-| SHA-256 | `ef6227b5fc0f2963ec050b57ef240626631fe8cfa4001b139b28e78ffc5e680f` |
-| URL | <https://vizier.cfa.harvard.edu/viz-bin/sed?-c=HD105&-c.rs=3>, fetched 2026-12-24 (a mirror; the CDS server was offline). A new query need not return the same bytes, so the tests that read it skip without it. |
-| Read by | `tests/photometry/test_catalogue.py` (W8.5) |
-
-**Redistribution basis.** Published flux measurements of one star, compiled by
-the CDS from public catalogues. VizieR asks that the service and the catalogues
-used be cited (Ochsenbein, Bauer & Marcout 2000, *A&AS* 143, 23). **Not yet
-confirmed by Peter Scicluna, so the files are not in this branch: they are
-held on the local branch `w8.5-photometry-filter-library` and join the
-repository on his word. Until then the tests that read them skip
-(the others run on invented data in the same layout); nothing is downloaded.**
+funded by MCIN/AEI/10.13039/501100011033/ through grant PID2023-146210NB-I00.*
+VizieR asks that the service and the catalogues used be cited (Ochsenbein, Bauer
+& Marcout 2000, *A&AS* 143, 23).

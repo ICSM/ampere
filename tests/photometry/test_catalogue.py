@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import http.client
 import re
 import warnings
@@ -32,7 +31,7 @@ from ampere.photometry import (
     read_photometry,
 )
 
-from .conftest import DATA, VIZIER, Reply
+from .conftest import DATA, Reply
 
 HD105 = DATA.parents[1] / "examples" / "star_disc"
 
@@ -201,11 +200,6 @@ class TestRefusals:
 
 class TestVizieR:
     """A table in the service's layout, and its own reply for HD 105 where present."""
-
-    @pytest.mark.skipif(not VIZIER.is_file(), reason=f"tests/data/{VIZIER.name} is absent")
-    def test_the_fixture_is_the_one_the_readme_describes(self) -> None:
-        digest = hashlib.sha256(VIZIER.read_bytes()).hexdigest()
-        assert digest in (DATA / "README.md").read_text()
 
     def test_a_catalogue_is_read_and_its_names_translated(
         self, synthetic: FilterLibrary, vizier_reply: Reply

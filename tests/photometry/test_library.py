@@ -1,13 +1,12 @@
 """``ampere.photometry.library``: filters from every source, resolved by name (W8.5).
 
 Offline throughout, on invented curves in the SVO's layout (``conftest.py``). The
-rows on the SVO's own replies skip without ``tests/data/svo``, and the one live
+rows on the SVO's own replies skip unless a developer has fetched them, and the one live
 row without ``AMPERE_NETWORK_TESTS=1``.
 """
 
 from __future__ import annotations
 
-import hashlib
 import http.client
 import json
 import textwrap
@@ -34,7 +33,7 @@ from ampere.photometry import (
     library,
 )
 
-from .conftest import CENTRES, DATA, snapshot_names, svo_votable, triangle
+from .conftest import CENTRES, DATA, real_names, svo_votable, triangle
 
 C_UM_GHZ = 299792.458  # micron x GHz
 
@@ -80,16 +79,6 @@ class TestTheSVO:
                 assert item.zero_point == 1594.0 and item.meta["mag_sys"] == "Vega"
                 assert item.meta["svo_id"] == name
 
-    def test_the_snapshot_is_the_one_the_readme_describes(self, snapshot_cache: Path) -> None:
-        listed = dict(
-            reversed(line.split())
-            for line in (snapshot_cache / "SHA256SUMS").read_text().splitlines()
-        )
-        present = {str(p.relative_to(snapshot_cache)): p for p in snapshot_cache.glob("*/*.vot")}
-        assert set(listed) == set(present) == {f"{name}.vot" for name in snapshot_names()}
-        for name, path in present.items():
-            assert hashlib.sha256(path.read_bytes()).hexdigest() == listed[name], name
-
     # Pivots and zero points as the SVO publishes them; the 2MASS and WISE zero
     # points are the surveys' own (Cohen et al. 2003; Jarrett et al. 2011).
     @pytest.mark.parametrize(
@@ -103,21 +92,19 @@ class TestTheSVO:
         ],
     )
     def test_the_pivot_and_zero_point_are_the_published_ones(
-        self, snapshot: FilterLibrary, name: str, detector: str, pivot: float, zero_point: float
+        self, service: FilterLibrary, name: str, detector: str, pivot: float, zero_point: float
     ) -> None:
-        item = snapshot[name]
+        item = service[name]
         assert item.detector == detector
         # The pivot is computed here, from the curve; the service only checks it.
         assert item.pivot == pytest.approx(pivot, rel=1e-6)
         assert item.zero_point == pytest.approx(zero_point, rel=1e-9)
         assert item.meta["svo_id"] == name
 
-    def test_every_pivot_in_the_snapshot_agrees_with_the_service(
-        self, snapshot: FilterLibrary
-    ) -> None:
+    def test_every_real_pivot_agrees_with_the_service(self, service: FilterLibrary) -> None:
         # Both conventions: the photon formula misses an energy filter by per cents.
-        for name in snapshot._cached():
-            item = snapshot[name]
+        for name in service._cached():
+            item = service[name]
             assert item.pivot == pytest.approx(item.meta["svo_pivot_um"], rel=1e-6), name
 
     def test_a_fetch_fills_the_cache_and_the_cache_serves_offline(
@@ -143,7 +130,7 @@ class TestTheSVO:
     def test_a_cache_in_the_services_layout_serves_every_filter(
         self, synthetic: FilterLibrary
     ) -> None:
-        assert sorted(synthetic._cached()) == sorted(snapshot_names())
+        assert sorted(synthetic._cached()) == sorted(real_names())
         for name, centre in CENTRES.items():
             assert synthetic[name].pivot == pytest.approx(centre, rel=3e-3), name
 
