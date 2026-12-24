@@ -148,6 +148,39 @@ bound of unknown tightness and is kept under
 ``ampere_blackjax_pathfinder_elbo``, where nothing will mistake it for a
 nested sampler's estimate.
 
+numpyro's other kernels, on jax
+-------------------------------
+
+:class:`~ampere.inference.NumpyroEngine` (the ``jax`` extra) takes
+``method=`` as the blackjax driver does, and runs three of numpyro's kernels
+over the same jax problem. NUTS stays
+:class:`~ampere.inference.NUTSEngine`'s.
+
+* ``method="sa"`` (the default) — Sample Adaptive MCMC, **gradient-free**: one
+  density evaluation per step and a proposal built from a population of
+  earlier states. It does not require ``problem.differentiable``, only that
+  jax can trace the problem. It moves slowly, so give it a long ``warmup`` and
+  thin the chain: on the M2 flexible problem, 20 000 warm-up steps and
+  ``thin=50`` agree with NUTS.
+* ``method="barker"`` — the Barker proposal, a gradient-based Metropolis
+  kernel more forgiving of a badly tuned step size than HMC.
+* ``method="nested"`` — numpyro's wrapper of
+  `jaxns <https://github.com/Joshuaalbert/jaxns>`_: nested sampling on the jax
+  problem, writing the engine-neutral evidence triple. No ampere extra
+  provides its dependencies; numpyro's wrapper takes jaxns 2.x and a
+  tensorflow-probability that matches your jax
+  (``pip install "jaxns<3" tfp-nightly``). The priors are mapped from the unit
+  cube through their inverse CDFs, so a family numpyro has none for is refused
+  by name. Call ``run()`` with no draw count; ``live_points``, ``dlogz`` and
+  ``max_samples`` set the budget.
+
+All three are exact samplers (``ampere_approximation = "none"``), and
+``ampere_numpyro_method`` records which was used.
+``ampere.results.check_convergence`` does not yet recognise a ``nested`` run of
+this engine as a nested sampler's, so ``summary`` reports it as unconverged
+(its R-hat is undefined on one chain); ignore that verdict for those runs.
+
+
 Simulation-based inference
 --------------------------
 

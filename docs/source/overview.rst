@@ -329,6 +329,10 @@ and **imports no backend**, in any module, at any depth. Nine engines ship
        ``ampere_evidence_method = "nested_sampling"`` triple as
        ``DynestyEngine`` — so comparing archived runs never needs knowing
        which of the three produced them.
+   * - :class:`~ampere.inference.NumpyroEngine`
+     - ``jax`` (plus jaxns for ``nested``)
+     - numpyro's SA (gradient-free), Barker and nested-sampling kernels,
+       chosen by ``method=``. ``nested`` yields a marginal likelihood.
    * - :class:`~ampere.inference.BlackjaxEngine`
      - ``jax``
      - MCLMC or Pathfinder (**W5.14**), jax-only by nature. Pathfinder is
