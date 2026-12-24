@@ -29,6 +29,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import types
+import warnings
 from collections.abc import Mapping
 from typing import Any
 
@@ -41,9 +42,11 @@ from ampere.core.simulate import Executor
 from .calibration import CALIBRATION_GROUP, CALIBRATION_SCHEMA_VERSION, PREDICTIVE_PREFIX
 from .derived import _require_same_problem
 from .emission import CHAIN_DIM, DRAW_DIM, LOG_LIKELIHOOD_GROUP, POSTERIOR_GROUP
+from .plots import ResultsWarning
 from .provenance import ATTR_PREFIX
 
 __all__ = [
+    "PREDICTIVE_FAILURE_FRACTION",
     "PREDICTIVE_P_THRESHOLD",
     "PREDICTIVE_STREAM",
     "TOTAL_LABEL",
@@ -53,6 +56,9 @@ __all__ = [
 
 #: A p-value below this is reported as ``overdispersed``.
 PREDICTIVE_P_THRESHOLD = 0.01
+
+#: More than this fraction of the chosen draws left unscored is warned about.
+PREDICTIVE_FAILURE_FRACTION = 0.05
 
 #: The named random sub-stream (``lowering.md`` §9.2) used when no generator is
 #: given, distinct from the fit's and the calibration study's own.
@@ -100,7 +106,8 @@ class PredictiveCheck:
     n_draws
         How many draws entered the check.
     n_failed
-        Draws left out because the model or the replicate could not be evaluated.
+        Draws left out because the model or the replicate could not be evaluated,
+        or because they lie outside the prior.
     """
 
     p_value: Mapping[str, float]
@@ -119,7 +126,8 @@ class PredictiveCheck:
             for label, p in self.p_value.items()
         )
         return (
-            f"<PredictiveCheck {parts}; {self.n_free} free parameter(s), {self.n_draws} draw(s)>"
+            f"<PredictiveCheck {parts}; {self.n_free} free parameter(s), {self.n_draws} draw(s), "
+            f"{self.n_failed} failed>"
         )
 
 
@@ -226,6 +234,12 @@ def predictive_check(
     * it is infinite if some draw gives the observation zero likelihood, and NaN
       if all do.
 
+    It also judges only the draws it could score. A draw at which the model
+    fails, or which lies outside the prior, has no discrepancy and is left out,
+    and those are often a broad posterior's worst. More than 5 % of them left
+    out (:data:`PREDICTIVE_FAILURE_FRACTION`) is a
+    :class:`~ampere.results.ResultsWarning`.
+
     Cost
     ----
     One simulation per draw, run through
@@ -314,6 +328,19 @@ def predictive_check(
             f"is nothing to compare. problem.failure_summary() says why:\n"
             f"{problem.failure_summary()}"
         )
+    n_failed = int(len(chosen) - usable.sum())
+    if n_failed > PREDICTIVE_FAILURE_FRACTION * len(chosen):
+        warnings.warn(
+            f"{n_failed} of the {len(chosen)} posterior draws chosen for the predictive check "
+            f"could not be scored (the model failed there, or they lie outside the prior) and "
+            f"were left out, so the p-value and verdict describe only the others. The failures "
+            f"are themselves evidence of a posterior reaching where the model cannot go: "
+            f"compare the posterior's width with the range the model covers, see "
+            f"problem.failure_summary() for the reasons, and train or sample for longer, or "
+            f"restrict the prior to where the model works.",
+            ResultsWarning,
+            stacklevel=2,
+        )
     d_obs, d_rep = d_obs[usable], d_rep[usable]
     with np.errstate(invalid="ignore"):
         p_values = np.mean(d_rep >= d_obs, axis=0)
@@ -330,7 +357,7 @@ def predictive_check(
         d_rep=_frozen({c: d_rep[:, i].copy() for i, c in enumerate(columns)}),
         n_free=int(problem.free_size),
         n_draws=int(usable.sum()),
-        n_failed=int(len(chosen) - usable.sum()),
+        n_failed=n_failed,
     )
     _attach_check(
         run,

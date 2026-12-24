@@ -424,6 +424,10 @@ pass ``predictive=False`` to leave it out, or ``predictive_draws=`` to change
 the number of draws. Without ``attach_to`` there is no run to check, so
 nothing runs.
 
+Draws the model fails at, or that lie outside the prior, cannot be scored and
+are left out (``check.n_failed``). Above 5 % of the draws that is a warning:
+a posterior reaching where the model cannot go is itself a finding.
+
 An ``ok`` is not a certificate, and in particular **a posterior far too wide in
 one parameter usually passes**. Some of its draws always land near the best fit
 and reproduce the data well, so with one direction too wide by a factor

@@ -55,10 +55,11 @@ PRIOR_SD = 10.0
 class Linear(Model):
     """``X w`` on a fixed design."""
 
-    def __init__(self, design: np.ndarray) -> None:
+    def __init__(self, design: np.ndarray, prior: Any = None) -> None:
         self.design = design
+        prior = st.norm(0.0, PRIOR_SD) if prior is None else prior
         self.register_buffer("grid", np.arange(1.0, len(design) + 1), unit=u.um)
-        self.register_parameter(Parameter("w", st.norm(0.0, PRIOR_SD), shape=(design.shape[1],)))
+        self.register_parameter(Parameter("w", prior, shape=(design.shape[1],)))
 
     def evaluate(self, **values: Any) -> Spectrum:
         ctx = self.context(values)
@@ -263,6 +264,46 @@ class TestTheDiscrepancies:
         assert list(check.p_value) == ["astrom", "total"]
         np.testing.assert_allclose(check.d_obs["total"], check.d_obs["astrom"])
         assert np.all(np.isfinite(check.d_rep["astrom"]))
+
+
+class TestWhatCouldNotBeScored:
+    """A broad posterior over a model that covers little of it."""
+
+    class _Bounded(Linear):
+        def evaluate(self, **values: Any) -> Spectrum:
+            if np.max(np.abs(self.context(values)["w"])) > 0.5:
+                raise ArithmeticError("off the grid")
+            return super().evaluate(**values)
+
+    @staticmethod
+    def _broad(model: Model, **options: Any) -> tuple[FittingProblem, Any]:
+        rng = np.random.default_rng(8)
+        data = SIGMA * rng.normal(size=40)
+        problem = FittingProblem(model, [Dataset(spectrum(data))], seed=1, **options)
+        return problem, run_of(problem, rng.normal(0.0, 5.0, size=(2000, 1)))
+
+    def test_failed_simulations_are_warned_about(self) -> None:
+        problem, run = self._broad(
+            self._Bounded(np.ones((40, 1))), simulator_failures=(ArithmeticError,)
+        )
+        with pytest.warns(ResultsWarning, match="of the 2000 posterior draws.*could not be scored"):
+            check = predictive_check(run, problem, draws=2000)
+        # P(|N(0, 5)| > 0.5) is 92 %.
+        assert 1750 < check.n_failed < 1900
+        assert f"{check.n_failed} failed" in repr(check)
+
+    def test_draws_outside_the_prior_are_warned_about(self) -> None:
+        problem, run = self._broad(Linear(np.ones((40, 1)), prior=st.uniform(-0.5, 1.0)))
+        with pytest.warns(ResultsWarning, match="outside the prior"):
+            check = predictive_check(run, problem, draws=2000)
+        assert 1750 < check.n_failed < 1900
+
+    def test_a_run_that_scores_everywhere_is_silent(self) -> None:
+        problem, run = exact_run(40, 1, 2)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", ResultsWarning)
+            check = predictive_check(run, problem, draws=200)
+        assert check.n_failed == 0
 
 
 class TestTheGroup:
