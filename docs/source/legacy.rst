@@ -89,8 +89,8 @@ What "frozen" means
 Known defects, documented and not fixed
 ----------------------------------------
 
-Frozen means a defect that cannot be fixed in a line is recorded here and
-left. One is known.
+Frozen means a defect whose fix would change the behaviour of existing
+scripts is recorded here and left. The known ones:
 
 * **The kernel truncation of** ``ampere.data.Spectrum`` **can make the
   covariance matrix indefinite.** ``Spectrum.cov`` builds
@@ -111,7 +111,10 @@ left. One is known.
   The default amplitude prior (half-normal, scale 0.2) keeps a fit far from
   that regime. **If you widen** ``covWeightPrior``\ **, pass**
   ``covarianceTruncation=0.0`` to ``Spectrum``: nothing is truncated and the
-  matrix is positive definite for every :math:`w \ge 0`. The v2 likelihoods
+  matrix is positive definite for every :math:`w \ge 0`. Give the prior's
+  scale as a float: an integer, or a frozen scipy distribution such as
+  ``halfnorm(scale=25.)``, is silently ignored and the default scale of 0.2
+  used. The v2 solvers
   (:class:`ampere.core.DenseGP`, :class:`ampere.core.QuasisepGP`) do not
   truncate and are not affected.
 
