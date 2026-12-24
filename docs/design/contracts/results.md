@@ -658,8 +658,8 @@ prediction. Entries are the problem's contribution labels plus `total`.
 Variables: `predictive_d_obs` and `predictive_d_rep` over
 `(predictive_draw, predictive_dataset)`; `predictive_p_value`
 (`P(D_rep >= D_obs)`), `predictive_median_difference`, `predictive_excess` and
-`predictive_verdict` (`ok`, or `overdispersed` below 0.01) over
-`predictive_dataset`;
+`predictive_verdict` (`ok`, or `overdispersed` below 0.01; `inapplicable` with
+fewer than 100 usable draws) over `predictive_dataset`;
 `predictive_chain_index` and `predictive_draw_index` naming the draws used.
 Attributes: `ampere_predictive_draws`, `_failures`, `_free_parameters`,
 `_threshold` and `_d_obs_source`. The variable list was already open, so

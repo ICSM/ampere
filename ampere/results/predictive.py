@@ -47,6 +47,7 @@ from .provenance import ATTR_PREFIX
 
 __all__ = [
     "PREDICTIVE_FAILURE_FRACTION",
+    "PREDICTIVE_MIN_DRAWS",
     "PREDICTIVE_P_THRESHOLD",
     "PREDICTIVE_STREAM",
     "TOTAL_LABEL",
@@ -56,6 +57,10 @@ __all__ = [
 
 #: A p-value below this is reported as ``overdispersed``.
 PREDICTIVE_P_THRESHOLD = 0.01
+
+#: With fewer usable draws than this no verdict is given: p is a multiple of
+#: ``1 / n_draws``, so below 100 draws only p = 0 would be under the threshold.
+PREDICTIVE_MIN_DRAWS = 100
 
 #: More than this fraction of the chosen draws left unscored is warned about.
 PREDICTIVE_FAILURE_FRACTION = 0.05
@@ -94,7 +99,10 @@ class PredictiveCheck:
     median_difference
         The median of ``D_obs - D_rep``.
     verdict
-        ``"ok"`` or ``"overdispersed"`` (p below :data:`PREDICTIVE_P_THRESHOLD`).
+        ``"ok"`` or ``"overdispersed"`` (p below :data:`PREDICTIVE_P_THRESHOLD`);
+        ``"inapplicable"`` when it is withheld for want of draws (fewer than
+        :data:`PREDICTIVE_MIN_DRAWS` usable), as a
+        :class:`~ampere.results.ConvergenceVerdict` is for too short a run.
     excess
         The mean of ``D_obs`` less its minimum over the draws: a number to
         compare with `n_free`, without a verdict (see "The excess" in
@@ -173,6 +181,12 @@ def predictive_check(
     Nor does ``ok`` exclude a posterior that is too narrow: one centred on the
     right place fits the observation well, whatever its width. Coverage is what
     :func:`~ampere.results.sbc` tests.
+
+    With fewer than 100 usable draws (:data:`PREDICTIVE_MIN_DRAWS`) the verdict
+    is withheld, as ``inapplicable``, with a
+    :class:`~ampere.results.ResultsWarning`; p is reported all the same. An
+    exact posterior over one parameter has p below 0.01 in about 17 % of cases
+    with 5 draws and 5 % with 20, against 1 % with 100.
 
     A p near 1 (the data fit better than replicates of them, usually overstated
     uncertainties) is reported in ``p_value`` but is not given its own verdict.
@@ -259,7 +273,8 @@ def predictive_check(
         The problem the run was over (checked by ``problem_hash``).
     draws
         How many posterior draws to use, taken without replacement across all
-        chains; a run holding fewer gives all it has.
+        chains; a run holding fewer gives all it has. At least 100 for a
+        verdict.
     rng
         Generator for the choice of draws and the replicates. By default the
         problem's own ``"predictive_check"`` sub-stream.
@@ -347,6 +362,17 @@ def predictive_check(
         medians = np.median(d_obs - d_rep, axis=0)
         excesses = np.mean(d_obs, axis=0) - np.min(d_obs, axis=0)
     verdicts = ["overdispersed" if p < PREDICTIVE_P_THRESHOLD else "ok" for p in p_values]
+    n_usable = int(usable.sum())
+    if n_usable < PREDICTIVE_MIN_DRAWS:
+        verdicts = ["inapplicable"] * len(columns)
+        warnings.warn(
+            f"the predictive check had {n_usable} usable draw(s), fewer than the "
+            f"{PREDICTIVE_MIN_DRAWS} a verdict needs, so the verdict is withheld "
+            f"('inapplicable'); the p-value is reported but is coarse. Pass draws= at least "
+            f"{PREDICTIVE_MIN_DRAWS} on a run holding as many.",
+            ResultsWarning,
+            stacklevel=2,
+        )
 
     check = PredictiveCheck(
         p_value=_frozen({c: float(p) for c, p in zip(columns, p_values, strict=True)}),
@@ -356,7 +382,7 @@ def predictive_check(
         d_obs=_frozen({c: d_obs[:, i].copy() for i, c in enumerate(columns)}),
         d_rep=_frozen({c: d_rep[:, i].copy() for i, c in enumerate(columns)}),
         n_free=int(problem.free_size),
-        n_draws=int(usable.sum()),
+        n_draws=n_usable,
         n_failed=n_failed,
     )
     _attach_check(

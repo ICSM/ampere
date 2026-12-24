@@ -1822,7 +1822,7 @@ class TestCalibrateRunsThePredictiveCheck:
     @pytest.fixture(scope="class")
     def fitted(self) -> Any:
         engine = SBIEngine(bounded_problem(), method="npe", budget=80)
-        return engine, engine.run(draws=40, training=_QUICK)
+        return engine, engine.run(draws=120, training=_QUICK)
 
     @staticmethod
     def _calibrate(engine: Any, **options: Any) -> Any:
@@ -1830,13 +1830,13 @@ class TestCalibrateRunsThePredictiveCheck:
 
     def test_it_runs_by_default_when_a_run_is_attached(self, fitted: Any) -> None:
         engine, run = fitted
-        first = self._calibrate(engine, attach_to=run.copy(), predictive_draws=20)
+        first = self._calibrate(engine, attach_to=run.copy(), predictive_draws=100)
         attached = run.copy()
-        second = self._calibrate(engine, attach_to=attached, predictive_draws=20)
+        second = self._calibrate(engine, attach_to=attached, predictive_draws=100)
         stored = attached["calibration"].dataset
         for group in (stored, second):
             assert {"ranks", "predictive_p_value", "predictive_d_obs"} <= set(group.data_vars)
-        assert stored.sizes["predictive_draw"] == 20
+        assert stored.sizes["predictive_draw"] == 100
         np.testing.assert_array_equal(
             first["predictive_p_value"].values, second["predictive_p_value"].values
         )
@@ -1844,12 +1844,12 @@ class TestCalibrateRunsThePredictiveCheck:
     def test_a_second_calibration_keeps_the_predictive_variables(self, fitted: Any) -> None:
         engine, run = fitted
         attached = run.copy()
-        self._calibrate(engine, attach_to=attached, predictive_draws=20)
+        self._calibrate(engine, attach_to=attached, predictive_draws=100)
         before = attached["calibration"]["predictive_p_value"].values.copy()
         again = self._calibrate(engine, attach_to=attached, predictive=False)
         assert "predictive_p_value" not in again.data_vars
         np.testing.assert_array_equal(attached["calibration"]["predictive_p_value"].values, before)
-        self._calibrate(engine, attach_to=attached, predictive_draws=20)
+        self._calibrate(engine, attach_to=attached, predictive_draws=100)
         assert "predictive_p_value" in attached["calibration"].dataset.data_vars
 
     def test_predictive_false_leaves_the_check_out(self, fitted: Any) -> None:
@@ -1865,7 +1865,7 @@ class TestCalibrateRunsThePredictiveCheck:
         other = run.copy()
         other.attrs["ampere_problem_hash"] = "another problem's"
         with pytest.raises(ResultsError, match="different problem"):
-            self._calibrate(engine, attach_to=other, predictive_draws=20)
+            self._calibrate(engine, attach_to=other, predictive_draws=100)
 
     def test_asking_for_the_check_without_a_run_is_refused(self, fitted: Any) -> None:
         with pytest.raises(EngineError, match="needs a run"):

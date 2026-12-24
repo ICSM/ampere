@@ -806,7 +806,8 @@ whether the posterior returned for one observation reproduces it.
 discrepancy `-2 log L` of the data against that of replicates at the same
 draws (`results.md` §7). It lives with this family because it judges the
 inference, and it declines `AnomalyScore` for the same reason as the rank
-table. A p below 0.01 is reported `overdispersed`. From a converged exact
+table. A p below 0.01 is reported `overdispersed`; with fewer
+than 100 usable draws the verdict is withheld (`inapplicable`), with a warning. From a converged exact
 engine the same number is misspecification, which families B and C localise;
 the verdict `underfit` is reserved for them. A displaced posterior (biased,
 possibly over-confident) is reported `overdispersed` too, and `ok` does not

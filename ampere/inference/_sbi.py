@@ -2218,7 +2218,8 @@ class SBIEngine(Engine):
             (``run(score=False)``), pooled through the executor.
         predictive_draws
             How many of the run's posterior draws the predictive check uses;
-            a run holding fewer gives all it has.
+            a run holding fewer gives all it has, and with fewer than 100 the
+            check gives a p-value but no verdict.
 
         Returns
         -------

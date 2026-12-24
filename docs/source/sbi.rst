@@ -426,7 +426,9 @@ nothing runs.
 
 Draws the model fails at, or that lie outside the prior, cannot be scored and
 are left out (``check.n_failed``). Above 5 % of the draws that is a warning:
-a posterior reaching where the model cannot go is itself a finding.
+a posterior reaching where the model cannot go is itself a finding. With fewer
+than 100 usable draws the verdict is withheld (``inapplicable``), with a
+warning, and only p is reported.
 
 An ``ok`` is not a certificate, and in particular **a posterior far too wide in
 one parameter usually passes**. Some of its draws always land near the best fit

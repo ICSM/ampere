@@ -152,7 +152,7 @@ class TestCalibrationOfTheCheck:
             problem, displaced = exact_run(100, 1, seed, inflate=0.01, shift=10.0)
             check = predictive_check(displaced, problem, draws=200)
             assert check.verdict["total"] == "overdispersed"
-            # n = 100, seeds 0-4: a centred narrow posterior has nothing to show.
+            # Too narrow by the same factor but centred: nothing shows.
             problem, centred = exact_run(100, 1, seed, inflate=0.01)
             check = predictive_check(centred, problem, draws=200)
             assert check.verdict["total"] == "ok"
@@ -222,22 +222,22 @@ class TestTheExcess:
 class TestTheDiscrepancies:
     def test_replicates_and_observations_are_scored_alike(self) -> None:
         """D_obs is -2 x the stored log-likelihood; D_rep is chi-square + const."""
-        problem, run = exact_run(400, 1, 7, size=100)
-        check = predictive_check(run, problem, draws=50)
+        problem, run = exact_run(400, 1, 7)
+        check = predictive_check(run, problem, draws=100)
         picked = run["calibration"]["predictive_draw_index"].values
         stored = run["log_likelihood"]["default"].values[0, picked]
         np.testing.assert_allclose(check.d_obs["default"], -2.0 * stored)
         constant = 400 * np.log(2.0 * np.pi * SIGMA**2)
         chi_square = check.d_rep["default"] - constant
-        # chi^2 on 400: mean 400, sd 28; 50 draws put the mean within 20 of it.
+        # chi^2 on 400: mean 400, sd 28; 100 draws put the mean within 20 of it.
         assert abs(chi_square.mean() - 400.0) < 20.0
 
     def test_an_unscored_run_gives_the_same_answer(self) -> None:
-        problem, run = exact_run(32, 3, 11, size=100)
-        stored = predictive_check(run, problem, draws=60, rng=np.random.default_rng(5))
+        problem, run = exact_run(32, 3, 11)
+        stored = predictive_check(run, problem, draws=120, rng=np.random.default_rng(5))
         assert run["calibration"].attrs["ampere_predictive_d_obs_source"] == "stored"
         run.attrs["ampere_sbi_scored"] = 0
-        evaluated = predictive_check(run, problem, draws=60, rng=np.random.default_rng(5))
+        evaluated = predictive_check(run, problem, draws=120, rng=np.random.default_rng(5))
         assert run["calibration"].attrs["ampere_predictive_d_obs_source"] == "evaluated"
         np.testing.assert_allclose(evaluated.d_obs["total"], stored.d_obs["total"])
         np.testing.assert_allclose(evaluated.d_rep["total"], stored.d_rep["total"])
@@ -250,8 +250,8 @@ class TestTheDiscrepancies:
             for label in ("a", "b")
         ]
         problem = FittingProblem(Linear(design), datasets, seed=1)
-        run = run_of(problem, np.ones((40, 2)) + 0.05 * rng.normal(size=(40, 2)))
-        check = predictive_check(run, problem, draws=40)
+        run = run_of(problem, np.ones((120, 2)) + 0.05 * rng.normal(size=(120, 2)))
+        check = predictive_check(run, problem, draws=120)
         assert list(check.p_value) == ["a", "b", "total"]
         np.testing.assert_allclose(check.d_rep["total"], check.d_rep["a"] + check.d_rep["b"])
         np.testing.assert_allclose(check.d_obs["total"], check.d_obs["a"] + check.d_obs["b"])
@@ -259,8 +259,8 @@ class TestTheDiscrepancies:
     def test_a_joint_noise_group_is_one_entry(self) -> None:
         problem = joint_problem()
         theta = problem.parameters.pack({"model.pmra": 1.0, "model.pmdec": -1.0})
-        run = run_of(problem, np.stack([theta] * 10))
-        check = predictive_check(run, problem, draws=10)
+        run = run_of(problem, np.stack([theta] * 100))
+        check = predictive_check(run, problem, draws=100)
         assert list(check.p_value) == ["astrom", "total"]
         np.testing.assert_allclose(check.d_obs["total"], check.d_obs["astrom"])
         assert np.all(np.isfinite(check.d_rep["astrom"]))
@@ -298,6 +298,15 @@ class TestWhatCouldNotBeScored:
             check = predictive_check(run, problem, draws=2000)
         assert 1750 < check.n_failed < 1900
 
+    def test_few_draws_give_a_p_value_and_no_verdict(self) -> None:
+        problem, run = exact_run(40, 1, 2, inflate=1.0e8)
+        with pytest.warns(ResultsWarning, match="99 usable draw"):
+            check = predictive_check(run, problem, draws=99)
+        assert set(check.verdict.values()) == {"inapplicable"}
+        assert check.p_value["total"] < 0.01
+        assert str(run["calibration"]["predictive_verdict"].values[-1]) == "inapplicable"
+        assert predictive_check(run, problem, draws=100).verdict["total"] == "overdispersed"
+
     def test_a_run_that_scores_everywhere_is_silent(self) -> None:
         problem, run = exact_run(40, 1, 2)
         with warnings.catch_warnings():
@@ -308,28 +317,28 @@ class TestWhatCouldNotBeScored:
 
 class TestTheGroup:
     def test_it_sits_beside_sbc_variables_and_survives_them(self, tmp_path: Any) -> None:
-        problem, run = exact_run(32, 2, 4, size=60)
+        problem, run = exact_run(32, 2, 4)
         ranks = calibration_dataset(
             np.zeros((5, 2), dtype=int), ["a", "b"], posterior_draws=10, route="refit"
         )
         attach_calibration(run, ranks)
-        predictive_check(run, problem, draws=30)
+        predictive_check(run, problem, draws=130)
         assert {"ranks", "predictive_p_value"} <= set(run["calibration"].dataset.data_vars)
         # A second calibration keeps the predictive check; a second check replaces itself.
         attach_calibration(run, ranks)
-        assert run["calibration"].dataset["predictive_d_obs"].sizes["predictive_draw"] == 30
-        predictive_check(run, problem, draws=20)
-        assert run["calibration"].dataset["predictive_d_obs"].sizes["predictive_draw"] == 20
+        assert run["calibration"].dataset["predictive_d_obs"].sizes["predictive_draw"] == 130
+        predictive_check(run, problem, draws=120)
+        assert run["calibration"].dataset["predictive_d_obs"].sizes["predictive_draw"] == 120
         path = tmp_path / "run.nc"
         to_netcdf(run, path)
         stored = from_netcdf(path)["calibration"].dataset
         assert str(stored["predictive_verdict"].values[-1]) in ("ok", "overdispersed")
 
     def test_the_figure_and_the_refusals(self) -> None:
-        problem, run = exact_run(32, 2, 4, size=60)
+        problem, run = exact_run(32, 2, 4)
         with pytest.raises(ResultsError, match="predictive_check"):
             plot_predictive_check(run)
-        check = predictive_check(run, problem, draws=30)
+        check = predictive_check(run, problem, draws=100)
         figure = plot_predictive_check(run)
         metadata = figure_metadata(figure)
         assert metadata["total.predictive_verdict"] == check.verdict["total"]
