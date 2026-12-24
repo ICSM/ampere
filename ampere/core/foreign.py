@@ -348,11 +348,10 @@ class ForeignFunction:
         points = arrays[0]
         shared = all(n == 1 for n in points.shape[:levels])
         if shared:
-            # A copy, so a routine that scribbles on its input harms only itself.
-            grids = [np.array(points.reshape(points.shape[levels:]))] * count
+            grids = [points.reshape(points.shape[levels:])] * count
         else:
             event = points.shape[levels:]
-            grids = list(np.array(np.broadcast_to(points, lead + event)).reshape((count, *event)))
+            grids = list(np.broadcast_to(points, lead + event).reshape((count, *event)))
         stacks = [
             np.array(np.broadcast_to(array, lead + array.shape[levels:])).reshape(
                 (count, *array.shape[levels:])
@@ -361,13 +360,20 @@ class ForeignFunction:
         ]
         return lead, grids, shared, stacks
 
+    # A routine is free to write to its inputs, as a Fortran one may, so every
+    # call is given its own copy of each: *grids* and *stacks* are shared
+    # between the rows, and between the points of a finite difference.
+
     def _keywords(self, stacks: Sequence[np.ndarray], row: int) -> dict[str, Any]:
         if self.vectorised:
-            return {n: s[row : row + 1] for n, s in zip(self.arguments, stacks, strict=True)}
+            return {n: s[row : row + 1].copy() for n, s in zip(self.arguments, stacks, strict=True)}
         return {
-            name: float(stack[row]) if stack.ndim == 1 else stack[row]
+            name: float(stack[row]) if stack.ndim == 1 else stack[row].copy()
             for name, stack in zip(self.arguments, stacks, strict=True)
         }
+
+    def _stacked(self, stacks: Sequence[np.ndarray]) -> dict[str, Any]:
+        return {name: stack.copy() for name, stack in zip(self.arguments, stacks, strict=True)}
 
     def _rows(
         self, grids: Sequence[np.ndarray], shared: bool, stacks: Sequence[np.ndarray]
@@ -376,15 +382,15 @@ class ForeignFunction:
         count = len(grids)
         shape = self.output_shape(grids[0].shape) if count else self.output_shape(())
         if self.vectorised and shared and count > 1:
-            named = dict(zip(self.arguments, stacks, strict=True))
             try:
-                return self._checked(self.fn(grids[0], **named), (count, *shape))
+                raw = self.fn(grids[0].copy(), **self._stacked(stacks))
+                return self._checked(raw, (count, *shape))
             except self.failures:
                 pass  # one bad row must not take the others with it: go row by row
         result = np.empty((count, *shape), dtype=np.float64)
         for row, grid in enumerate(grids):
             try:
-                raw = self.fn(grid, **self._keywords(stacks, row))
+                raw = self.fn(grid.copy(), **self._keywords(stacks, row))
             except self.failures:
                 result[row] = np.nan
                 continue
@@ -396,7 +402,11 @@ class ForeignFunction:
         return result
 
     def _checked(self, raw: Any, expected: tuple[int, ...]) -> np.ndarray:
-        """*raw* as float64, refused where it is not what was declared."""
+        """A float64 copy of *raw*, refused where it is not what was declared.
+
+        A copy, because the callable may own the array and reuse it: a result
+        sharing that memory would change under whoever holds it.
+        """
         name = self._identity["callable"]
         if isinstance(raw, u.Quantity):
             raise TransformationError(
@@ -415,7 +425,7 @@ class ForeignFunction:
                 f"the foreign callable {name!r} returned dtype {array.dtype}; the declared output "
                 f"is {self.dtype}. Declare dtype= or convert inside the callable."
             )
-        return array.astype(np.float64, copy=False)
+        return array.astype(np.float64, copy=True)
 
     def _differences(
         self,
@@ -493,16 +503,13 @@ class ForeignFunction:
 
         if self.vectorised and shared and count > 1:
             try:
-                fill(
-                    slice(None),
-                    jacobian(grids[0], **dict(zip(self.arguments, stacks, strict=True))),
-                )
+                fill(slice(None), jacobian(grids[0].copy(), **self._stacked(stacks)))
                 return found
             except self.failures:
                 pass
         for row, grid in enumerate(grids):
             try:
-                fill(slice(row, row + 1), jacobian(grid, **self._keywords(stacks, row)))
+                fill(slice(row, row + 1), jacobian(grid.copy(), **self._keywords(stacks, row)))
             except self.failures:
                 for target in found:
                     target[row] = np.nan

@@ -254,3 +254,57 @@ class TestTheModel:
         theta = problem.parameters.pack({"model.norm": 1.1, "model.index": 0.9})
         clone = pickle.loads(pickle.dumps(problem))
         assert clone.log_prob(theta) == problem.log_prob(theta)
+
+
+def scribbled(grid: Any, norm: Any, offset: Any) -> Any:
+    """``norm * grid + offset``, by way of its own input array, as a Fortran routine may."""
+    grid *= 2.0
+    if np.any(norm < 0):
+        raise ArithmeticError("negative norm")
+    return norm * grid / 2.0 + offset
+
+
+def scribbled_stack(grid: Any, norm: Any, offset: Any) -> Any:
+    grid *= 2.0
+    if np.any(norm < 0):
+        raise ArithmeticError("negative norm")
+    flux = norm[:, None] * grid / 2.0 + offset[:, None]
+    norm *= 0.0
+    return flux
+
+
+def scribbled_slopes(grid: Any, norm: Any, offset: Any) -> Any:
+    grid *= 2.0
+    rows = np.shape(norm)
+    return {"norm": np.broadcast_to(grid / 2.0, (*rows, 3)), "offset": np.ones((*rows, 3))}
+
+
+class TestEveryCallHasItsOwnInputs:
+    """A routine that writes to its arguments harms nobody else's evaluation."""
+
+    @pytest.mark.parametrize("vectorised", [False, True])
+    @pytest.mark.parametrize("supplied", [False, True])
+    def test_the_values_and_both_jacobians(self, vectorised: bool, supplied: bool) -> None:
+        call = ForeignFunction(
+            scribbled_stack if vectorised else scribbled,
+            ["norm", "offset"],
+            jacobian=scribbled_slopes if supplied else "finite-difference",
+            step=None if supplied else 1e-6,
+            vectorised=vectorised,
+        )
+        norm, offset = np.array([1.0, 2.0, 3.0]), np.array([0.5])
+        args = (GRID[None], norm, offset)
+        base = call.host_values((1, 0, 0), *args)
+        np.testing.assert_allclose(base, norm[:, None] * GRID + 0.5)
+        by_norm, by_offset = call.host_jacobian((1, 0, 0), (True, True), base, *args)
+        np.testing.assert_allclose(by_norm, np.tile(GRID, (3, 1)), rtol=1e-6)
+        np.testing.assert_allclose(by_offset, np.ones((3, 3)), rtol=1e-6)
+
+    def test_the_row_by_row_retry(self) -> None:
+        call = ForeignFunction(
+            scribbled_stack, ["norm", "offset"], vectorised=True, failures=(ArithmeticError,)
+        )
+        norm = np.array([1.0, -1.0, 2.0])
+        found = call.host_values((1, 0, 0), GRID[None], norm, np.array([0.0]))
+        assert np.isnan(found[1]).all()
+        np.testing.assert_allclose(found[[0, 2]], norm[[0, 2], None] * GRID)

@@ -148,3 +148,69 @@ def test_it_pickles(native: Namespace) -> None:
     call = pickle.loads(pickle.dumps(two_channel(native)))
     found = call(native.asarray(GRID), {"norm": 1.0, "coefficients": np.array([1.0, 2.0])})
     np.testing.assert_allclose(np.asarray(found), surface(GRID, 1.0, np.array([1.0, 2.0])))
+
+
+def scribbled(grid: Any, norm: float, offset: float) -> Any:
+    """:func:`line`, by way of its own input array, as a Fortran routine may."""
+    grid *= 2.0
+    return norm * grid / 2.0 + offset
+
+
+def line(grid: Any, norm: float, offset: float) -> Any:
+    return norm * grid + offset
+
+
+def scribbled_stack(grid: Any, norm: Any, offset: Any) -> Any:
+    grid *= 2.0
+    return norm[:, None] * grid / 2.0 + offset[:, None]
+
+
+@pytest.mark.parametrize("vectorised", [False, True])
+def test_a_routine_that_writes_to_its_grid(native: Namespace, vectorised: bool) -> None:
+    grid = native.asarray(GRID)
+    stack = native.asarray(np.array([1.0, 2.0, 3.0]))
+    results = []
+    for fn, kwargs in (
+        (scribbled_stack if vectorised else scribbled, {"vectorised": vectorised}),
+        (line, {}),
+    ):
+        call = native.module.ForeignFunction(
+            fn, ["norm", "offset"], jacobian="finite-difference", step=1e-6, **kwargs
+        )
+
+        def total(pair: Any, call: Any = call) -> Any:
+            return (call(grid, {"norm": pair[0], "offset": pair[1]}) ** 2).sum()
+
+        pairs = native.asarray(np.array([[1.0, 0.5], [2.0, -0.5]]))
+        results.append(
+            [
+                np.asarray(found)
+                for found in (
+                    call(grid, {"norm": 2.0, "offset": 0.5}),
+                    native.vmap(lambda n, call=call: call(grid, {"norm": n, "offset": 0.5}))(stack),
+                    native.grad(total)(pairs[0]),
+                    native.vmap(native.grad(total))(pairs),
+                )
+            ]
+        )
+    for found, expected in zip(*results, strict=True):
+        np.testing.assert_allclose(found, expected, rtol=1e-7)
+
+
+def test_a_callable_that_reuses_its_output_buffer(native: Namespace) -> None:
+    buffer = np.empty((2, GRID.size))
+
+    def reused(grid: Any, norm: Any) -> Any:
+        return np.multiply(norm[:, None], grid, out=buffer)
+
+    call = native.module.ForeignFunction(
+        reused, ["norm"], vectorised=True, jacobian="finite-difference", step=1e-6, version="t"
+    )
+    grid = native.asarray(GRID)
+    batched = native.vmap(lambda n: call(grid, {"norm": n}))
+    first = batched(native.asarray(np.array([1.0, 2.0])))
+    batched(native.asarray(np.array([5.0, 6.0])))
+    np.testing.assert_allclose(np.asarray(first), np.stack([GRID, 2.0 * GRID]))
+    slope = native.vmap(native.grad(lambda n: call(grid, {"norm": n}).sum()))
+    found = np.asarray(slope(native.asarray(np.array([1.0, 2.0]))))
+    np.testing.assert_allclose(found, GRID.sum(), rtol=1e-6)
