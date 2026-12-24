@@ -210,9 +210,10 @@ Data (``ampere.legacy.data``)
        :meth:`SyntheticPhotometry.from_library <ampere.backends.reference.SyntheticPhotometry.from_library>`
      - The filter names move from the data class to the instrument step;
        ``reloadFilters`` has no counterpart because the model's grid is
-       negotiated, not set by hand. ``Photometry.fromFile`` has no shipped
-       reader: the twins read their VOTables with astropy in each package's
-       ``generators.py`` (see :ref:`migrating-twin-modified-blackbody`).
+       negotiated, not set by hand. ``Photometry.fromFile`` is
+       :func:`~ampere.photometry.read_photometry`
+       (:ref:`photometry-spectra-reader`), which refuses a filter it cannot
+       find where the legacy reader dropped it.
    * - ``Spectrum``
      - :class:`~ampere.core.Spectrum` observed in a
        :class:`~ampere.core.Dataset`, with an
@@ -410,23 +411,22 @@ Utilities (``ampere.legacy.utils``)
      - Note
    * - ``pyphot_compat`` (``get_unit``)
      - no equivalent; carried
-     - Not only legacy: v2's
-       :meth:`SyntheticPhotometry.from_library <ampere.backends.reference.SyntheticPhotometry.from_library>`
-       names this module's ``get_unit`` as the way to attach units for
-       pyphot 2, so it stays because the v2 library depends on it.
+     - v2 reads filter libraries without pyphot. Its own copy of the layer
+       serves only a library you have already opened with pyphot, and goes
+       when the bundled library does.
    * - ``makeFilterSet`` (two copies: ``makeFilterSet.py`` and
        ``makeFilterSet_mod.py``), ``getFilterList``, ``get_filter_svo``,
        ``get_filter_file``
-     - no equivalent; carried
-     - Build a pyphot filter library from a CSV or from the SVO service.
-       v2 uses the bundled library
-       (:func:`~ampere.backends.reference.bundled_filter_library`) and
-       accepts a ``library=`` of your own in ``from_library``.
+     - :class:`~ampere.photometry.FilterLibrary`
+     - ``from_csv`` reads the same two-column list and the same local curve
+       files, ``fetch`` asks the SVO, and ``from_pyphot`` imports a ``.hd5``
+       you already have: :ref:`photometry-spectra-porting-filters`. For a
+       script that stays on legacy, see
+       :ref:`photometry-spectra-legacy-filters`.
    * - ``make_alma_filter``
-     - no equivalent; carried
-     - A filter built from frequency windows. For a top-hat in v2, the
-       ``examples/star_disc`` twin builds ALMA and ATCA bands with
-       ``detector="energy"`` (:ref:`migrating-twin-star-disc`).
+     - :func:`~ampere.photometry.from_windows`
+     - A filter built from frequency windows; every library also holds the
+       ALMA bands B1 to B10 (:ref:`photometry-spectra-filters`).
    * - ``read_eso_filt``, ``eso_filt_to_csv``
      - no equivalent; carried
      - ESO filter-file converters, for building a library by hand.
@@ -753,9 +753,10 @@ The star is the PHOENIX emulator of :ref:`migrating-twin-phoenix-star`, with
 the corrected inverse-square law and no extinction (``QuickSED`` has none);
 the dust is transcribed exactly from the legacy ``__call__``. The model
 emits two channels, ``"sed"`` and ``"rvs"``, so the Gaia-RVS spectrum is
-modelled on its own grid. Two photometric bands that the bundled filter
-library lacks (ALMA band 6 and ATCA 9 mm) are top-hats with
-``detector="energy"``.
+modelled on its own grid. The photometry is read with
+:func:`~ampere.photometry.read_photometry`. Two bands with no measured curve
+(ALMA band 6 and ATCA 9 mm) are top-hats that every
+:class:`~ampere.photometry.FilterLibrary` holds, with ``detector="energy"``.
 The CSV's two flagged upper limits (SPIRE 500 micron, and LABOCA 870 micron
 as a third top-hat) are in the fit as a ``Censoring`` declaration, which the
 legacy never used; :ref:`the worked example <photometry-spectra-limits>` shows it.

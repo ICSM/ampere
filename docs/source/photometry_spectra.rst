@@ -397,6 +397,195 @@ process beside it is the flexible likelihood doing its job, not a stellar
 measurement: the residual structure is the instrument's and the model's, and
 this page does not try to tell them apart.
 
+.. _photometry-spectra-reader:
+
+Reading a photometric table: the reader
+-----------------------------------------
+
+The catalogue above is synthetic too. A real one is a table of filter names,
+fluxes and uncertainties, and :func:`~ampere.photometry.read_photometry` turns
+it into the :class:`~ampere.core.PhotometricPoints` a fit takes.
+:mod:`ampere.photometry` is the front door it lives behind, beside the filter
+library (next section) and the photometry step, in the shape of
+:mod:`ampere.spectroscopy`:
+
+.. code-block:: python
+
+    from ampere.core import Dataset, IndependentNoise, Instrument, Likelihood
+    from ampere.photometry import (
+        FilterLibrary, GaussianFamily, SyntheticPhotometry, read_photometry,
+    )
+
+    library = FilterLibrary.load("filters.json")       # or any library; see below
+    points, censoring = read_photometry("HD105_SED.vot", library=library)
+
+    step = SyntheticPhotometry.from_library(list(points.filters), grid, library=library)
+    likelihood = Likelihood(GaussianFamily(), IndependentNoise(), censoring=censoring)
+    dataset = Dataset(points, Instrument([step], channel="sed"), likelihood)
+
+The source is an astropy ``Table``, a CSV file or a VOTable. What the reader
+holds you to:
+
+* **Columns** are found by name (``sed_filter``, ``sed_flux`` and
+  ``sed_eflux``, or plainer names such as ``filter``, ``flux`` and
+  ``uncertainty``); ``filters=``, ``flux=`` and ``uncertainty=`` name others.
+* **Units** come from the table. ``unit="Jy"`` supplies one for columns that
+  declare none, as a CSV's cannot; a column with no unit from either is
+  refused, and so are magnitudes and :math:`F_\lambda`. Fluxes come out in Jy.
+* **Filter names** must resolve in the library. One that does not is refused,
+  with the names it is close to whatever their case, and is never dropped.
+  ``names={"WISEBAND1": "WISE/WISE.W1"}`` translates a table's private codes.
+* **Upper limits** are a column of true/false or 1/0 flags, ``upper_limit``.
+  They come back as ``censoring``, the declaration of
+  :ref:`the section above <photometry-spectra-limits>` (``None`` when no row is
+  flagged). It is aligned with the points index by index, so build the step
+  from ``points.filters``, as here.
+* **A row with no usable uncertainty** is masked, with a warning that names it.
+
+**Photometry from VizieR.** :func:`~ampere.photometry.query_vizier_sed`
+downloads what VizieR's photometry service holds around a position. The same
+measurement usually comes back many times, copied from catalogue to catalogue,
+so the reader refuses the table until ``catalogues=`` says which to trust, in
+order of preference:
+
+.. code-block:: python
+
+    from ampere.photometry import query_vizier_sed
+
+    table = query_vizier_sed("HD 105", radius=3.0)               # slow: keep a copy
+    table.write("hd105_vizier.vot", format="votable")
+    points, censoring = read_photometry(
+        table, catalogues=["II/328/allwise", "II/297/irc"], library=library)
+
+VizieR's own filter names (``2MASS:J``) are translated to the SVO's where their
+meaning is certain (:data:`~ampere.photometry.VIZIER_FILTERS`). ``Johnson:J``,
+which some catalogues use for 2MASS fluxes, is not: say what it is with
+``names=``. If the main server does not answer, pass a mirror, for example
+``server="vizier.cfa.harvard.edu"``.
+
+.. _photometry-spectra-filters:
+
+The filter library
+--------------------
+
+A :class:`~ampere.photometry.FilterLibrary` holds the filters one analysis
+needs, from any mixture of sources, and
+:meth:`~ampere.backends.reference.SyntheticPhotometry.from_library` (on any
+backend) builds a single step from it:
+
+.. code-block:: python
+
+    import astropy.units as u
+    from ampere.photometry import FilterLibrary, TopHat, from_windows
+
+    library = FilterLibrary()
+    library.fetch("2MASS/2MASS.J", "Euclid/NISP.Y", "AKARI/IRC.S9W")
+    library.add("MY_FILTER", wavelength, transmission, unit="nm", detector="photon")
+    library.add(TopHat("ATCA_7MM", 41 * u.GHz, 45 * u.GHz))
+    library.add(from_windows("MY_B6", [[213, 215], [215, 217], [228, 230], [230, 232]]))
+
+    names = ["2MASS/2MASS.J", "MY_FILTER", "MY_B6", "ALMA/ALMA.B7"]
+    step = SyntheticPhotometry.from_library(names, grid, library=library)
+    library.save("filters.json")                    # FilterLibrary.load reads it back
+
+**From the SVO.** Any filter of the `SVO Filter Profile Service
+<https://svo2.cab.inta-csic.es/theory/fps/>`_ by the service's own identifier.
+A curve is downloaded once and kept in ``~/.cache/ampere/filters`` (or
+``cache=``); ``offline=True`` reads only that cache, for a compute node with no
+network. If you publish with them, the service asks for an acknowledgement and
+a citation (Rodrigo et al. 2012, 2020, 2024; its pages give the wording).
+
+**By their edges.** :class:`~ampere.photometry.TopHat` and
+:func:`~ampere.photometry.from_windows` need no table. ALMA is not on the SVO, so
+every library already holds its ten receiver bands, ``ALMA/ALMA.B1`` to
+``ALMA/ALMA.B10``, at the edges in the Cycle 13 Technical Handbook. Those are
+the whole bands: a continuum flux was measured in a few windows inside one, and
+``from_windows`` describes them.
+
+**Your own curve.** :meth:`~ampere.photometry.FilterLibrary.add` takes two
+arrays, an astropy ``Table``, a two-column text file or an SVO VOTable. It is
+stored as you gave it and interpolated only when a step is built. You must say
+what the detector measures: ``"photon"`` for a photon counter (a CCD, most
+optical and near-infrared filters), ``"energy"`` for a bolometer or a radiometer.
+The two give different fluxes, so it is never guessed.
+
+**From a list.** A two-column file, your name for each filter and the SVO's,
+builds a library in one call:
+
+.. code-block:: text
+
+    AKARI_S9,AKARI/IRC.S9W
+    EUCLID_NISP_Y,Euclid/NISP.Y
+    ALMA_B6,ALMA/ALMA.B6
+
+.. code-block:: python
+
+    library = FilterLibrary.from_csv("filters.csv")
+
+A curve file beside the list is used before the built-in bands and the SVO, so
+``ALMA/ALMA.B6.csv`` with your own windows replaces the whole band. Rows that
+cannot be found are all named in one refusal; ``missing="warn"`` leaves them
+out instead. The test suite's ``tests/data/filters.csv`` is a worked example of
+42 rows, two of which show that refusal.
+
+.. _photometry-spectra-porting-filters:
+
+Porting a legacy filter library
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A pyphot ``.hd5`` library, one you built with ``makeFilterSet.py`` or the
+898-filter ``ampere_allfilters.hd5`` that ampere bundles, imports whole or by
+name, and does not need pyphot:
+
+.. code-block:: python
+
+    library = FilterLibrary.from_pyphot("my_filters.hd5")
+    library = FilterLibrary.from_pyphot(names=["2MASS_J", "WISE_RSR_W1"])   # ampere's own
+
+The curves, the detector types and the pivots are the ones pyphot reads.
+**The bundled file leaves the package at 1.0.0, or its first release
+candidate.** Until then ``from_library(["2MASS_J"], grid)`` still finds it, with
+a warning. To keep an analysis that uses it, save the filters it needs once
+(``FilterLibrary.from_pyphot(names=[...]).save("filters.json")``) and pass
+``library="filters.json"``.
+
+Moving to the SVO's curves instead can change the numbers: the tables may differ,
+and so may the detector type. The bundled WISE filters are photon counters, for
+example, and the SVO lists WISE as energy detectors.
+
+.. _photometry-spectra-legacy-filters:
+
+A local library for a legacy script
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A script on the legacy API takes a pyphot ``.hd5`` file as
+``Photometry.fromFile(..., libName="my_filters.hd5")``, and ``makeFilterSet.py``
+was the way to build one. It no longer runs as it stands: it calls ``logging``
+without importing it, pyphot 2 cannot write a library, and it reads the SVO's
+present files as photon counters whatever they say. Legacy is frozen, so write
+the file from a v2 library instead:
+
+.. code-block:: python
+
+    import h5py
+    import numpy as np
+
+    with h5py.File("my_filters.hd5", "w") as handle:
+        group = handle.create_group("filters")
+        for name in names:
+            item = library[name]
+            grid = np.geomspace(item.pivot / 3, item.pivot * 3, 20001)   # micron
+            rows = np.zeros(grid.size, dtype=[("THROUGHPUT", "f8"), ("WAVELENGTH", "f8")])
+            rows["WAVELENGTH"], rows["THROUGHPUT"] = grid, item.response(grid)
+            node = group.create_dataset(name.replace("/", "_"), data=rows)
+            node.attrs.update(NAME=name.replace("/", "_"), DETECTOR=item.detector,
+                              WAVELENGTH_UNIT="micron")
+
+Check the names against your table. The legacy reader turns ``/`` and ``:`` into
+``_``, ``WISE`` into ``WISE_RSR`` and ``Spitzer`` into ``SPITZER`` before it looks a
+filter up, and it **drops a filter it does not find with only a log message**:
+``STROMGREN_b`` against a library's ``STROMGREN_B`` is lost that way.
+
 See also
 ---------
 
@@ -408,6 +597,8 @@ See also
 * :mod:`ampere.spectroscopy` — the front door's API page, and
   :func:`~ampere.spectroscopy.read_jwst`'s full statement of what it reads,
   masks and refuses.
+* :mod:`ampere.photometry` — the same for photometry: the reader, the filter
+  library and every filter source in full.
 * :doc:`line_fluxes` — the same model compared with a table of integrated
   emission-line fluxes instead of a spectrum.
 * :doc:`astrometry` — another worked example of
