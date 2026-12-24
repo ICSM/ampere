@@ -243,8 +243,10 @@ out-of-sample predictions; ampere's holds no noise.)
 
 **W8.6**: model comparison across runs of the same data, with :doc:`compare` as
 the guide. :func:`~ampere.results.evidence_table` tabulates evidences, log Bayes
-factors and model probabilities; :func:`~ampere.results.bridge_evidence` and
-:func:`~ampere.results.savage_dickey` estimate them from stored draws, and
+factors and model probabilities; :func:`~ampere.results.bridge_evidence`
+estimates an evidence from stored draws,
+:func:`~ampere.results.savage_dickey` checks a nested model against the wider
+one's draws, and
 :func:`~ampere.results.average_predictives` mixes the models' predictives by
 them. ``EVIDENCE_METHODS`` is the vocabulary of ``ampere_evidence_method``, and
 ``PLANNED_EVIDENCE_METHODS`` the words reserved for methods to come.

@@ -10,16 +10,18 @@ estimates them for runs whose engine did not:
 :func:`bridge_evidence`
     Bridge sampling: the evidence of any exact sampler's run.
 :func:`savage_dickey`
-    The Bayes factor of a model that is another with parameters held fixed,
-    from the wider model's draws.
+    Whether the data want a parameter free: the Bayes factor of a model that is
+    another with parameters held fixed, from the wider model's draws. A
+    cross-check on the two routes above, not a third way to an evidence.
 :func:`attach_evidence`
     Writes an estimate into a run as the engine-neutral evidence attributes.
 :func:`average_predictives`
     Posterior predictives averaged over the models, weighted by the table.
 
 :data:`EVIDENCE_METHODS` is the vocabulary of ``ampere_evidence_method``
-(``results.md`` §9). The user guide's :doc:`/compare` page says when each
-estimator can be trusted.
+(``results.md`` §9). Nested sampling and the bridge are the recommended routes to
+an evidence and a Bayes factor. The user guide's :doc:`/compare` page says when
+each estimator can be trusted.
 """
 
 from __future__ import annotations
@@ -846,7 +848,9 @@ class SavageDickey:
         """The narrower model's evidence, given the wider one's.
 
         *wide* is the wider model's run, carrying an evidence, or an
-        :class:`Evidence` of it. The result enters :func:`evidence_table`.
+        :class:`Evidence` of it. The result enters :func:`evidence_table`, as a
+        cross-check: estimate the narrower model's evidence itself, by a nested
+        engine or :func:`bridge_evidence`, for the number to quote.
         """
         known = wide if isinstance(wide, Evidence) else Evidence.from_run(wide, name="the wide run")
         if known.problem_hash != self.wide_problem_hash:
@@ -884,6 +888,14 @@ def savage_dickey(
     the marginal posterior density of the wider model over its prior density at
     that point. Only the wider model has to be sampled.
 
+    **This is not the recommended route to an evidence.** Use a nested engine or
+    :func:`bridge_evidence` for both models, and this ratio as a cross-check on
+    them, or to ask of a run you already have whether the data want a parameter
+    free. The reason is its error, which is an estimate that can be several times
+    too small near a sharp feature of the marginal (3.4 times in the example
+    below), and results near the refusal floor
+    (:data:`MIN_DRAWS_NEAR_POINT`) lean towards the fixed model.
+
     The posterior density is a Gaussian kernel estimate with a normal start
     (Hjort and Glad 1995), made in the unconstrained coordinates after whitening
     the draws: the kernel smooths the ratio of the posterior to its fitted
@@ -906,7 +918,6 @@ def savage_dickey(
     bound the logarithm was low by 0.45 with a stated error of 0.13, a root mean
     square of 3.4 stated errors. Two warnings mark such places; the way out is to
     estimate both evidences instead.
-
     That the models are nested is checked and not assumed: the narrower
     problem's likelihood and prior are compared with the wider's at the fixed
     values, at up to eight of the stored draws.

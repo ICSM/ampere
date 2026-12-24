@@ -24,12 +24,17 @@ you already have, including ones read back from netCDF.
    * - A run from emcee, zeus or NUTS
      - :func:`~ampere.results.bridge_evidence`
      - The problem, and one model evaluation per proposal draw
-   * - Two models, one of which is the other with parameters held fixed
-     - :func:`~ampere.results.savage_dickey`
-     - A run of the wider model only, and both problems
+   * - A run of a model, and the question whether one of its parameters should
+       have been held fixed
+     - :func:`~ampere.results.savage_dickey`, as a check
+     - Both problems, but a run of the wider one only
    * - Several models, and a prediction to make
      - :func:`~ampere.results.average_predictives`
      - A table, and each run's stored predictions
+
+Nested sampling and the bridge are the routes to an evidence and to a Bayes
+factor. Savage–Dickey is a cross-check on them (see
+:ref:`when to trust each estimator <compare-when-to-trust>`).
 
 The table
 ---------
@@ -98,7 +103,9 @@ Savage–Dickey: is this parameter needed?
 
 If the narrower model is the wider one with a parameter fixed, the Bayes factor
 is the wider model's posterior density at that value over its prior density
-there. Nothing else has to be sampled:
+there. Nothing else has to be sampled, so a run you already have can say whether
+the data want the parameter free. Treat the answer as a check: for a Bayes factor
+to quote, estimate both evidences by nested sampling or the bridge.
 
 .. code-block:: python
 
@@ -108,7 +115,7 @@ there. Nothing else has to be sampled:
    result.log_bayes_factor             # positive favours the fixed value
    result.fixed                        # {"model.index": 2.0}
 
-   # With the wider model's evidence known, the narrower one's follows.
+   # Beside the wider model's evidence in a table, as a cross-check.
    evidence_table({"free": wide_run, "fixed": result.evidence(wide_run)})
 
 The parameters tested, and their values, are read off the two problems. For a
@@ -144,8 +151,13 @@ models' predictions, each weighted by its probability:
 ``group="predictions"`` averages the noise-free predictions of
 :func:`~ampere.results.add_predictions` instead.
 
+.. _compare-when-to-trust:
+
 When to trust each estimator
 ----------------------------
+
+The methods are in order of preference. The first two estimate an evidence; the
+third does not, and should not be the source of one you quote.
 
 .. list-table::
    :header-rows: 1
@@ -167,12 +179,19 @@ When to trust each estimator
        say so. A strongly curved or heavy-tailed posterior gives a large error
        and, above 0.3, a warning
    * - ``savage_dickey``
-     - The fixed value lies among the wider run's draws, and one or two
-       parameters are fixed
+     - As a cross-check on the two above, or to ask of a run you already have
+       whether the data want a parameter free. The fixed value should lie among
+       the run's draws, with one or two parameters fixed
      - The value is in the posterior's tail, where few draws set the density.
        Far enough out it is refused, and that refusal is itself a sign that the
        data dislike the value. The posterior changes sharply near the value: see
        below
+
+**Why Savage–Dickey ranks last.** Its error is an estimate, and near a sharp
+feature of the marginal posterior it can be several times too small (3.4 times, in
+the last row of the table below). Results that only just clear the refusal floor lean towards the
+fixed model too, by about a third of a stated error, because the runs that pass
+are those with a chance excess of draws near the value.
 
 **Savage–Dickey near a sharp feature.** The density is smoothed over a kernel's
 width, and part of the stated error is an estimate of the bias that causes. It is
@@ -196,7 +215,6 @@ and when more than 70 per cent of the density comes from one side of the value,
 which is what a cliff does. After the first, run the sampler for longer or estimate
 both evidences, by bridge or by a nested engine; after the second, estimate both
 evidences.
-
 A few more things to know:
 
 * **An error bar is the estimator's, not the model's.** It says how well
