@@ -509,6 +509,12 @@ class ForeignFunction:
                         f"the foreign Jacobian returned no entry for {name!r}, which is being "
                         f"differentiated; it returned {sorted(supplied)}."
                     )
+                if isinstance(supplied[name], u.Quantity):
+                    raise TransformationError(
+                        f"the foreign Jacobian's entry for {name!r} is a Quantity in "
+                        f"{supplied[name].unit}. Return bare numbers, in the output's declared "
+                        f"unit per the argument's: dropping the unit here would hide a wrong one."
+                    )
                 entry = np.asarray(supplied[name], dtype=np.float64)
                 rowed = (len(range(count)[rows]), *shape, *event)
                 expected = rowed if self.vectorised else rowed[1:]

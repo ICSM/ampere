@@ -329,3 +329,13 @@ class TestTheIdentityOfACallableObject:
     def test_a_wrapper_is_followed_to_the_source_it_wraps(self) -> None:
         wrapped = callable_identity(functools.lru_cache(power), version="1")
         assert wrapped == callable_identity(power, version="1")
+
+
+def test_a_user_jacobian_in_a_unit_is_refused() -> None:
+    def slopes(grid: Any, norm: float) -> Any:
+        return {"norm": grid * u.mJy}
+
+    call = ForeignFunction(double, ["norm"], jacobian=slopes, version="t")
+    args = (GRID, np.array(2.0))
+    with pytest.raises(TransformationError, match="entry for 'norm' is a Quantity in mJy"):
+        call.host_jacobian((1, 0), (True,), call.host_values((1, 0), *args), *args)
