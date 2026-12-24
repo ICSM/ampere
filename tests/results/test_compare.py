@@ -322,6 +322,38 @@ class TestTheBridge:
         with pytest.raises(ResultsError, match="too few"):
             bridge_evidence(exact_run(target, draws=20), target)
 
+    def test_unadjusted_draws_warn(self, wide: Any) -> None:
+        """What BlackjaxEngine records of an MCLMC run."""
+        target, run = wide
+        unadjusted = run.copy()
+        unadjusted.attrs = {**run.attrs, "ampere_blackjax_adjusted": 0}
+        with pytest.warns(ResultsWarning, match=r"bridge sampling.*unadjusted.*MCLMC"):
+            bridge_evidence(unadjusted, target)
+        with pytest.warns(ResultsWarning, match=r"Savage-Dickey.*unadjusted.*MCLMC"):
+            savage_dickey(unadjusted, target, problem(offset=0.2))
+
+    def test_a_proposal_that_often_misses_warns(self) -> None:
+        """The model fails over part of the space, where the proposal still goes."""
+        target = FittingProblem(
+            Failing(),
+            [Dataset(observed(), label="spec")],
+            seed=SEED,
+            simulator_failures=(FloatingPointError,),
+        )
+        _, centre, covariance = conjugate()
+        draws = np.random.default_rng(4).multivariate_normal(centre, covariance, size=4000)
+        kept = draws[draws[:, 1] > 0.0][:1000].reshape(2, 500, 2)
+        with pytest.warns(ResultsWarning, match=r"no posterior density.*failure_summary"):
+            result = bridge_evidence(emitted(target, kept), target)
+        assert result.n_outside > 0.05 * result.n_proposal
+
+    def test_the_refusal_counts_distinct_draws(self, wide: Any) -> None:
+        target, _ = wide
+        _, centre, covariance = conjugate()
+        few = np.random.default_rng(4).multivariate_normal(centre, covariance, size=5)
+        with pytest.raises(ResultsError, match=r"5 distinct draw.s. are too few"):
+            bridge_evidence(emitted(target, np.tile(few, (40, 1))[None]), target)
+
     def test_a_rejected_draw_is_refused(self, wide: Any) -> None:
         target, run = wide
         spoiled = run.copy()
@@ -330,6 +362,15 @@ class TestTheBridge:
         spoiled["sample_stats"] = stats
         with pytest.raises(ResultsError, match=r"1 stored draw.*burn-in"):
             bridge_evidence(spoiled, target)
+
+
+class Failing(Line):
+    """:class:`Line`, with no prediction for a negative offset."""
+
+    def evaluate(self, **values: Any) -> Spectrum:
+        if self.context(values)["offset"] < 0.0:
+            raise FloatingPointError("no prediction for a negative offset")
+        return super().evaluate(**values)
 
 
 class Tilted(Line):

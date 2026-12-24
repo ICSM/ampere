@@ -193,26 +193,40 @@ just inside a cliff                    2.5         3.4
 
 The function warns when the smoothing part of the error exceeds the sampling part,
 and when more than 70 per cent of the density comes from one side of the value,
-which is what a cliff does. Take either warning seriously: run the sampler for
-longer, or estimate both evidences, by bridge or by a nested engine.
+which is what a cliff does. After the first, run the sampler for longer or estimate
+both evidences, by bridge or by a nested engine; after the second, estimate both
+evidences.
 
-Three more things hold for all of them:
+A few more things to know:
 
 * **An error bar is the estimator's, not the model's.** It says how well
   :math:`Z` was computed, and nothing about whether either model is any good.
   Two poor models still have a Bayes factor. Look at the residuals first
   (:doc:`reading_the_diagnostics`).
 * **The likelihood's level must be exact.** A posterior does not care about a
-  constant in the likelihood; an evidence does. A likelihood whose level is
-  approximate should not feed a comparison. The case to know about is a
-  moment-matched Student-t, as in ``FixedCovarianceNoise(family="student_t")``
-  with independent errors, whose level is off by up to a few tenths of a nat
-  when the degrees of freedom are few. The same goes for a surrogate likelihood
-  learned by simulation-based inference.
+  constant in the likelihood; an evidence does. The approximate Gaussian-process
+  solvers (:class:`~ampere.core.HilbertSpaceGP`,
+  :class:`~ampere.core.VecchiaResponseGP`,
+  :class:`~ampere.core.EquispacedFourierGP`) return the marginal likelihood of
+  their approximation, so comparing a flexible-likelihood model fitted with one of
+  them against a standard one compares the approximation, not the kernel you
+  declared. Use an exact solver (:class:`~ampere.core.DenseGP`,
+  :class:`~ampere.core.QuasisepGP`) for a comparison, or check that the evidence
+  no longer moves as the approximation is refined. A surrogate likelihood learned
+  by simulation-based inference has an approximate level too.
+* **The draws must be the posterior's.** Draws from an approximation are refused.
+  MCLMC's are accepted with a warning: it is a Markov chain without the
+  accept-or-reject step that would make it exact, and the small bias that leaves
+  is not in the error. Check such a result against a run from NUTS or a nested
+  engine.
+* **The tested parameter's prior width counts in Savage–Dickey too** (the
+  Jeffreys–Lindley point): the ratio scales with that width exactly as an evidence
+  does, so a wide enough prior favours the fixed value whatever the data.
 * **Errors are combined as if independent.** A Bayes factor between a model and
   one whose evidence was derived from it by ``result.evidence(...)`` therefore
-  has too large an error in the table; the Savage–Dickey result has the
-  direct one.
+  has too large an error in the table, and so have the model probabilities; the
+  Savage–Dickey result has the direct one. A bridge row and a Savage–Dickey row
+  built from the same draws are also treated as independent, which they are not.
 
 Methods to come
 ~~~~~~~~~~~~~~~

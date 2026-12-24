@@ -95,6 +95,10 @@ MAX_PROPOSAL_DRAWS = 5000
 #: A bridge error above this is itself unreliable, and warns.
 BRIDGE_ERROR_WARNING = 0.3
 
+#: The share of proposal draws with no posterior density above which
+#: ``bridge_evidence`` warns: a well-placed proposal has almost none.
+MAX_OUTSIDE = 0.05
+
 #: Effective draws within the kernel's reach of the fixed value that a density
 #: estimate must rest on. When a value is far enough out that only some runs
 #: pass, those are the runs with a chance excess of draws there, so their
@@ -181,6 +185,10 @@ class Evidence:
 
 _TRIPLE = ("log_evidence", "log_evidence_err", "evidence_method")
 
+#: What :class:`~ampere.inference.BlackjaxEngine` records about MCLMC's draws: false
+#: where no Metropolis step corrects the integrator's error.
+_ADJUSTED = f"{ATTR_PREFIX}blackjax_adjusted"
+
 
 def _identity(run: Any, name: str = "this run") -> dict[str, Any]:
     """The hashes of the data and the problem a run was over."""
@@ -260,7 +268,10 @@ class EvidenceTable:
         The models' prior probabilities, summing to one.
     probabilities, probability_errors
         The posterior model probabilities, and their first-order errors from
-        those of the evidences.
+        those of the evidences. The evidences' errors are taken as independent.
+        That counts an error twice for a row derived from another one
+        (:meth:`SavageDickey.evidence`), and leaves out what a bridge row and a
+        Savage-Dickey row built from the same draws have in common.
     data_hash
         The data hash every run shares.
     """
@@ -524,7 +535,9 @@ def bridge_evidence(
     -----
     ampere.results.ResultsWarning
         If the error exceeds :data:`BRIDGE_ERROR_WARNING`, where the
-        first-order formula is no longer to be trusted.
+        first-order formula is no longer to be trusted; if more than
+        :data:`MAX_OUTSIDE` of the proposal draws have no posterior density; or if
+        the run's draws are from an unadjusted sampler (MCLMC).
     """
     from scipy.special import logsumexp
 
@@ -539,11 +552,12 @@ def bridge_evidence(
     half = draws // 2
     fitted = y[:, :half].reshape(-1, size)
     y1, log_q1 = y[:, half:], log_q[:, half:]
-    if len(np.unique(fitted, axis=0)) < 10 * size or draws - half < 4:
+    distinct = len(np.unique(fitted, axis=0))
+    if distinct < 10 * size or draws - half < 4:
         raise ResultsError(
             f"bridge sampling fits a normal proposal to the first half of each chain, and "
-            f"{len(fitted)} draw(s) are too few for {size} free parameter(s). Run the sampler "
-            f"for longer."
+            f"{distinct} distinct draw(s) are too few for {size} free parameter(s). Run the "
+            f"sampler for longer."
         )
     mean = fitted.mean(axis=0)
     try:
@@ -598,6 +612,16 @@ def bridge_evidence(
         float(np.var(f1) / np.mean(f1) ** 2) / n2
         + float(np.var(f2) / np.mean(f2) ** 2) / _effective_size(f2, y1)
     )
+    n_outside = int(np.sum(~np.isfinite(log_q2)))
+    if n_outside > MAX_OUTSIDE * n2:
+        warnings.warn(
+            f"ampere's bridge: {n_outside} of {n2} proposal draws have no posterior density. If "
+            f"the model failed there, the evidence leaves that region out and is too low: "
+            f"problem.failure_summary() says whether it did. Otherwise the posterior has a hard "
+            f"edge the prior's bounds do not declare; check the result against a nested engine.",
+            ResultsWarning,
+            stacklevel=2,
+        )
     if error > BRIDGE_ERROR_WARNING:
         warnings.warn(
             f"the bridge's error is {error:.2f} in ln Z, too large for its own formula to be "
@@ -613,7 +637,7 @@ def bridge_evidence(
         n_posterior=n1,
         n_effective=n_effective,
         n_proposal=n2,
-        n_outside=int(np.sum(~np.isfinite(log_q2))),
+        n_outside=n_outside,
         iterations=iteration,
     )
 
@@ -633,13 +657,21 @@ def harmonic_evidence(run: Any, problem: FittingProblem) -> Evidence:
 
 
 def _require_exact(run: Any, what: str) -> None:
-    """Refuse a run whose draws are not draws from the posterior."""
+    """Refuse a run whose draws are an approximation's; warn if they are unadjusted."""
     approximation = str(run.attrs.get(f"{ATTR_PREFIX}approximation", "none"))
     if approximation != "none":
         raise ResultsError(
             f"{what} needs draws from the posterior itself, and this run's are from an "
             f"approximation to it ({ATTR_PREFIX}approximation = {approximation!r}). Fit the "
             f"problem with an exact sampler (emcee, zeus, NUTS or a nested engine)."
+        )
+    if not run.attrs.get(_ADJUSTED, True):
+        warnings.warn(
+            f"ampere: {what} takes this run's draws as exact, and they are from an unadjusted "
+            f"sampler ({_ADJUSTED} = 0, as MCLMC's are), whose small step-size bias the error does "
+            f"not cover. Check the result against a run from NUTS, emcee or a nested engine.",
+            ResultsWarning,
+            stacklevel=3,
         )
 
 
@@ -879,9 +911,10 @@ def savage_dickey(
     Warns
     -----
     ampere.results.ResultsWarning
-        If the smoothing part of the error exceeds the sampling part, or if more
-        than :data:`MAX_ONE_SIDED` of the density estimate comes from one side of
-        the value: the error may then be too small.
+        If the draws are from an unadjusted sampler (MCLMC); or if the smoothing
+        part of the error exceeds the sampling part, or more than
+        :data:`MAX_ONE_SIDED` of the density estimate comes from one side of the
+        value, where the error may be too small.
     """
     from scipy.special import logsumexp
 
@@ -925,7 +958,8 @@ def savage_dickey(
                 f"estimate of the density cannot be trusted. Estimate both evidences instead "
                 f"(bridge_evidence, or a nested engine)."
             )
-        # |dy/dphi| converts the density in y back to the parameter's own.
+        # ln |dphi/dy| takes the prior's density to the coordinate y, where the
+        # posterior's is estimated; the ratio of the two is the same in either.
         log_prior += density + float(np.sum(bijection.log_abs_det_jacobian(y0)))
         y0_parts.append(y0)
         where = parameters.free_slice(name)
@@ -980,8 +1014,8 @@ def savage_dickey(
         warnings.warn(
             f"ampere's Savage-Dickey ratio at {dict(fixed)}: the smoothing part of its error "
             f"({smoothing:.2g}) exceeds the sampling part ({sampling:.2g}), and it estimates a "
-            f"bias rather than bounding it, so the ratio may be off by more than its error. Run the "
-            f"sampler for longer, or estimate both evidences instead (bridge_evidence, or a "
+            f"bias rather than bounding it, so the ratio may be off by more than its error. Run "
+            f"the sampler for longer, or estimate both evidences instead (bridge_evidence, or a "
             f"nested engine).",
             ResultsWarning,
             stacklevel=2,
