@@ -38,36 +38,40 @@ What lives here, shared by :mod:`.phoenix_star` and :mod:`examples.star_disc`:
 The inverse-square law
 ----------------------
 ``F_nu(Jy) = shape x f_bol(1 L_sun, 1 pc) x 10**log_luminosity / d_pc**2 x
-3.34e5 lambda_A**2``, where ``f_bol(1 L_sun, 1 pc) = L_sun / (4 pi pc**2)``
+3.34e4 lambda_A**2``, where ``f_bol(1 L_sun, 1 pc) = L_sun / (4 pi pc**2)``
 already carries the ``4 pi``. The legacy scripts (``phoenixstar.py`` line 53,
-``QuickSED.py`` line 148) divide by ``4 pi d**2`` a *second* time, making their
-fluxes ``4 pi`` too faint; the twins do not reproduce that.
+``QuickSED.py`` line 148) divide by ``4 pi d**2`` a *second* time and use a
+conversion constant ten times too large, ``3.34e5``, so their fluxes are
+``10 / (4 pi)``, about 0.80, of the correct ones; the twins reproduce neither.
 
 Where the emulator errs
 -----------------------
 The GP smooths rather than interpolates (see :mod:`.train_emulator`, "The
 jitter"), so it misses the grid by a few per cent at its worst pixels. The
-three maxima the training reports all sit at the cool edge of the grid and the
-blue end of segment A, outside every fitted passband:
+three maxima the training reports all sit at the blue end of segment A or
+inside segment B, at these nodes:
 
-* at the nodes (check (ii)), 7.9 % against the PCA reconstruction (7.8 %
-  against the true spectrum) at 0.3015 micron, node Teff 5400 K, log g 4.5,
+* at the nodes (check (ii)), 7.4 % against the PCA reconstruction (7.4 %
+  against the true spectrum) at 0.300 micron, node Teff 5400 K, log g 4.5,
   [Fe/H] +0.5;
-* leave-one-out on segment A (check (i)), 14 % at 0.300 micron, node 5000 K,
+* leave-one-out on segment A (check (i)), 5.7 % at 0.300 micron, node 5000 K,
   4.0, 0.0 -- a corner of the grid, so an extrapolation when held out;
-* leave-one-out on segment B, 2.0 % at 0.8668 micron, the same node -- inside
-  the RVS window and the Gaia G and RP passbands.
+* leave-one-out on segment B, 1.7 % at 0.8665 micron, node 5800 K, 4.5, +0.5
+  -- inside the RVS window and the Gaia G and RP passbands.
+
+With the whole log g = 4.5 plane held out (check (iii), 52 nodes), the maxima
+are 7.1 % on A and 2.3 % on B, and the RMS errors 0.62 % and 0.31 %.
 
 The eight filters of :mod:`.phoenix_star` start at 0.328 micron (Gaia BP, at
 1 % of peak), so the two segment-A maxima lie blueward of every passband and
-outside the RVS window (0.842-0.872 micron). Both nodes lie below the twins'
-Teff priors (6000 K for :mod:`.phoenix_star`, 5500 K for
+outside the RVS window (0.842-0.872 micron). Both of their nodes lie below the
+twins' Teff priors (6000 K for :mod:`.phoenix_star`, 5500 K for
 :mod:`examples.star_disc`). Errors above 1 % are not confined there, though:
-over all nodes, 297 of the 371 segment-A pixels that exceed 1 % somewhere
+over all nodes, 308 of the 387 segment-A pixels that exceed 1 % somewhere
 against the true spectrum lie inside a passband, and in segment B every such
-pixel is inside the RVS window (41 pixels at the nodes, 24 leave-one-out, at
-most 2.5 % at a node). The RMS errors are 0.38 % (A) and 0.21 % (B) at the
-nodes, and 0.61 % and 0.29 % leave-one-out.
+pixel is inside the RVS window (44 pixels at the nodes, 27 leave-one-out, at
+most 2.5 % at a node). The RMS errors are 0.39 % (A) and 0.21 % (B) at the
+nodes, and 0.50 % and 0.25 % leave-one-out.
 """
 
 from __future__ import annotations
@@ -107,9 +111,11 @@ EMULATOR_FILE = Path(__file__).resolve().parent / "phoenix_emulator.npz"
 #: the legacy ``fbol_1l1p`` (``phoenixstar.py`` lines 23-26).
 FBOL_1L1P = float((constants.L_sun / (4 * np.pi * (1 * u.pc) ** 2)).to(u.erg / u.s / u.cm**2).value)
 
-#: ``F_lambda`` (erg s^-1 cm^-2 A^-1) to ``F_nu`` (Jy) is ``x 3.34e5 lambda_A**2``,
-#: the legacy's own constant.
-FNU_FACTOR = 3.34e5
+#: ``F_lambda`` (erg s^-1 cm^-2 A^-1) to ``F_nu`` (Jy) is ``x 3.34e4 lambda_A**2``:
+#: ``F_nu = F_lambda lambda**2 / c`` with ``c = 2.998e18`` A s^-1, and 1 Jy is
+#: 1e-23 erg s^-1 cm^-2 Hz^-1, so the factor is ``1e23 / c = 3.336e4``. The
+#: legacy scripts have ten times this (see :doc:`legacy`).
+FNU_FACTOR = 3.34e4
 
 #: The channel each emulator segment serves.
 SEGMENTS = ("sed", "rvs")

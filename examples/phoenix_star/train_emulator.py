@@ -50,9 +50,11 @@ A PCA on the mean-subtracted ``log10`` grid (:func:`numpy.linalg.svd`), keeping
 the smallest K that reconstructs every grid spectrum to 0.5 % RMS in flux on A
 and 1 % on B, capped at 16 (:func:`choose_components`). Each PCA weight is then
 regressed on standardised (Teff, log g, [Fe/H]) by a Gaussian process with an
-ARD squared-exponential kernel (:func:`fit_gp`: three length scales in
-0.05-5 standardised units, an amplitude, and a jitter between 1e-8 and 1e-4 of
-the amplitude squared, by maximising the marginal likelihood).
+ARD squared-exponential kernel (:func:`fit_gp`: three length scales, at most 20
+standardised units and at least 0.05 for Teff and the grid spacing for log g
+and [Fe/H] (:func:`length_lower_bounds`; 1.22 and 2), an amplitude, and a
+jitter between 1e-8 and 1e-4 of the amplitude squared, by maximising the
+marginal likelihood).
 
 **Why a GP and not the MLP the item prefers** (W6.13 lets the tranche choose):
 it trains in seconds with scipy alone in the ``dev`` environment, and its
@@ -64,29 +66,42 @@ in a framework the ``dev`` environment does not have.
 The jitter
 ----------
 The dispatch expected the GP to interpolate every node exactly, up to a jitter
-floored at 1e-8. On this grid the marginal likelihood does not agree. The PCA
-weights vary with Teff on the scale of the 100 K grid step, and the log g axis
-has only three nodes, so a noise-free GP needs length scales near the grid
-spacing. It then reproduces the nodes (to 3e-6 in flux) but predicts poorly
-between them: leave-one-out RMS 9 % on A and 5 % on B. With the jitter free
-up to 1e-4, the likelihood uses it and the GP smooths rather than
-interpolates. Leave-one-out improves to 0.6 % RMS on A and 0.3 % on B, but a
-node is then reproduced only to the smoothing, several per cent at the worst
-pixel (the ultraviolet end of A for the coolest stars). An emulator exists to
-predict between nodes, so the committed file uses the smoothing GP. Its
-provenance record and the W6.13 (4) report carry the numbers. Ruled by Peter
-on 2026-09-30, at the W6.13 (4) review: the smoothing GP is accepted, the
-1e-3 node-exactness check replaced by the check against the stored true
-spectra, after the exact GP had measured 9 % / 5 % leave-one-out RMS.
+floored at 1e-8. On this grid the marginal likelihood does not agree: with the
+jitter free up to 1e-4, the likelihood uses it and the GP smooths rather than
+interpolates. A node is then reproduced only to the smoothing, several per
+cent at the worst pixel (the ultraviolet end of A for the coolest stars). An
+emulator exists to predict between nodes, so the committed file uses the
+smoothing GP. Ruled by Peter on 2026-09-30, at the W6.13 (4) review: the
+smoothing GP is accepted, the 1e-3 node-exactness check replaced by the check
+against the stored true spectra, after the exact GP (length scales then
+floored at 0.05 on every axis) had measured 9 % / 5 % leave-one-out RMS on A
+/ B. With the present floors (measured 2026-12-24), holding the jitter at 1e-8
+gives leave-one-out RMS 0.78 % / 0.49 % against the smoothing GP's 0.50 % /
+0.25 %, and still misses the PCA reconstruction by up to 3.7 % at a node.
+
+The length-scale floors
+-----------------------
+The first committed file let every length scale fall to 0.05 standardised
+units. The grid has three log g and two [Fe/H] nodes, and the leading PCA
+component, the one that carries the temperature, took that floor in log g:
+away from a node it fell back to the grid mean, and the spectral energy
+distribution lost its temperature dependence (at log g 4.4,
+F_nu(0.44 micron) / F_nu(2.2 micron) ran only from 1.17 to 1.21 between 5500
+and 7000 K, against 0.64 to 2.22 at log g 4.5). Leave-one-out cannot see
+this, since a held-out node's neighbours at its log g stay. The floors are now
+the grid spacing on those two axes, and check (iii) holds out a whole plane:
+max 12 % and RMS 1.23 % on A with the old recipe, 7.1 % and 0.62 % now.
 
 Checks
 ------
 (i) leave-one-out on every seventh node (the GPs refitted without it, the PCA
 basis kept), against the true PHOENIX spectrum; (ii) the emulator at every node
 against its PCA reconstruction and against the true spectrum (the maximum and
-RMS fractional error in flux). Both go into the file's provenance record and
-are printed. The file also stores four nodes' true spectra, and a smoke row
-(:mod:`tests.examples.test_phoenix_star`) checks the emulator against them.
+RMS fractional error in flux); (iii) the whole log g = 4.5 plane held out and
+predicted from the 4.0 and 5.0 planes, against the true spectra. All three go
+into the file's provenance record and are printed. The file also stores four
+nodes' true spectra, and a smoke row (:mod:`tests.examples.test_phoenix_star`)
+checks the emulator against them.
 """
 
 from __future__ import annotations
@@ -331,9 +346,7 @@ def fit_gp(
         solved = np.linalg.solve(chol, y)
         return float(0.5 * solved @ solved + np.log(np.diag(chol)).sum())
 
-    start = np.concatenate(
-        [np.maximum(0.0, np.log(2.0 * lower)), [np.log(scale), np.log(1e-6)]]
-    )
+    start = np.concatenate([np.maximum(0.0, np.log(2.0 * lower)), [np.log(scale), np.log(1e-6)]])
     bounds = [(np.log(lo), np.log(LENGTH_BOUNDS[1])) for lo in lower] + [
         (np.log(scale) - 5.0, np.log(scale) + 5.0),
         (np.log(JITTER_FLOOR), np.log(JITTER_CAP)),

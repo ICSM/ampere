@@ -127,6 +127,28 @@ scripts is recorded here and left. The known ones:
   (:class:`ampere.core.DenseGP`, :class:`ampere.core.QuasisepGP`) do not
   truncate and are not affected.
 
+* **The** ``F_lambda`` **to** ``F_nu`` **constant of** ``QuickSEDModel`` **is ten
+  times too large.** ``ampere/legacy/models/QuickSED.py`` (line 147) converts
+  :math:`F_\lambda` in erg s\ :sup:`-1` cm\ :sup:`-2` Å\ :sup:`-1` to
+  :math:`F_\nu` in Jy as ``3.34e5 * wavelength**2``, with the wavelength in
+  ångström. Since :math:`F_\nu = F_\lambda \lambda^2 / c` and 1 Jy is
+  :math:`10^{-23}` erg s\ :sup:`-1` cm\ :sup:`-2` Hz\ :sup:`-1`, the constant
+  is :math:`10^{23} / c = 3.34 \times 10^4`, so the model's photospheric
+  :math:`F_\nu` comes out a factor of ten high. The dust term does not use it.
+  It affects anything built on ``QuickSEDModel``, which in this repository is
+  ``examples/star_disc.py``; that script also repeats the constant
+  (line 104) to synthesise its Gaia-RVS spectrum, and
+  ``examples/examples_paper/phoenixstar.py`` carries its own copy in the same
+  way. In all of these the luminosity is a free parameter that multiplies the
+  whole photosphere, so it absorbs the factor. It does so together with the
+  second division by :math:`4\pi d^2` (:ref:`migrating-twin-star-disc`), which
+  works the other way: the legacy photosphere is :math:`10 / 4\pi \approx
+  0.80` of the correct one at a given luminosity, and a luminosity fitted with
+  it is :math:`4\pi / 10 \approx 1.26` times the physical one. **Do not read
+  the fitted luminosity as physical**, and note that any prior limits on it
+  apply to the biased value. The v2 twins (``examples/phoenix_star``,
+  ``examples/star_disc``) use ``3.34e4``.
+
 v2's own deprecations are a separate rule
 -------------------------------------------
 
