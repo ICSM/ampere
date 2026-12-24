@@ -39,6 +39,7 @@ The group and dimension names
 .. autodata:: ampere.results.emission.CONSTANT_DATA_GROUP
 .. autodata:: ampere.results.derived.POSTERIOR_PREDICTIVE_GROUP
 .. autodata:: ampere.results.derived.RESIDUALS_GROUP
+.. autodata:: ampere.results.derived.PREDICTIONS_GROUP
 .. autodata:: ampere.results.derived.POINTWISE_LOG_LIKELIHOOD_GROUP
 .. autodata:: ampere.results.derived.FACTORISED_DECOMPOSITION
 .. autodata:: ampere.results.derived.CONDITIONAL_LOO_DECOMPOSITION
@@ -210,6 +211,26 @@ re-evaluate at most :data:`~ampere.results.derived.MAX_DERIVED_DRAWS` draws by
 default, evenly spaced, with the retained indices as the group's ``draw``
 coordinate; ``thin=1`` restores every draw. :func:`~ampere.results.add_pointwise_log_likelihood` keeps every draw:
 its consumer, ``arviz.loo``, treats the draws as the sample.
+
+**W8.19**: :func:`~ampere.results.add_predictions` stores the model's
+noise-free prediction for each retained draw in the derived group
+``predictions``: one variable per dataset, named as ``residuals`` names them,
+at the observed coordinates and in the data's own units, so that
+``observed_data - predictions`` is the unstandardised residual. Masked samples
+carry the predicted value, and a draw the forward model could not complete is a
+NaN row. With ``channels=True`` each model channel is stored too, as
+``<model>.<channel>`` on the model's own grid with its coordinates, which is the
+intrinsic curve for a "model over data" figure. A file carrying the group can be
+read with xarray alone, and :func:`~ampere.results.plot_posterior_predictive`
+draws the model band when it is there. (ArviZ uses the same group name for
+out-of-sample predictions; ampere's holds no noise.)
+
+.. code-block:: python
+
+   from ampere.results import add_predictions, to_netcdf
+
+   add_predictions(run, problem, channels=True)
+   to_netcdf(run, "run.nc")
 
 .. autodata:: ampere.results.diagnostics.WHITENESS_STREAM
 .. autodata:: ampere.results.diagnostics.GP_LOCALISATION_PROVENANCE
