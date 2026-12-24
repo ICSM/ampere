@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import functools
 import math
 import pickle
@@ -308,3 +309,23 @@ class TestEveryCallHasItsOwnInputs:
         found = call.host_values((1, 0, 0), GRID[None], norm, np.array([0.0]))
         assert np.isnan(found[1]).all()
         np.testing.assert_allclose(found[[0, 2]], norm[[0, 2], None] * GRID)
+
+
+class TestTheIdentityOfACallableObject:
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            (np.sin, np.cos),
+            (ctypes.pythonapi.Py_IsInitialized, ctypes.pythonapi.Py_GetVersion),
+            (functools.lru_cache(power), functools.lru_cache(weights)),
+        ],
+        ids=["ufunc", "ctypes", "lru_cache"],
+    )
+    def test_two_of_one_type_differ(self, first: Any, second: Any) -> None:
+        assert callable_identity(first, version="1") != callable_identity(second, version="1")
+        with pytest.warns(UserWarning, match="version="):
+            callable_identity(first)
+
+    def test_a_wrapper_is_followed_to_the_source_it_wraps(self) -> None:
+        wrapped = callable_identity(functools.lru_cache(power), version="1")
+        assert wrapped == callable_identity(power, version="1")

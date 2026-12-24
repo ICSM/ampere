@@ -64,8 +64,11 @@ def callable_identity(fn: Callable[..., Any], *, version: str | None = None) -> 
     a different function. It cannot see the code behind a compiled entry point,
     or state the callable carries (a closure, a bound instance, a
     :func:`functools.partial`'s arguments), or tell two lambdas on one line
-    apart. *version* is the user's own statement of any of these, and without
-    one a warning says the identity is incomplete. **Not warned about, because
+    apart. A callable that is an object rather than a function -- a numpy
+    ufunc, a :mod:`ctypes` entry point -- is named by its type and its own name,
+    and one that wraps another (``__wrapped__``, as :func:`functools.lru_cache`
+    sets) by what it wraps. *version* is the user's own statement of any of
+    these, and without one a warning says the identity is incomplete. **Not warned about, because
     not detectable**: helpers, module globals and shared libraries the
     callable's own source merely names. A Python wrapper around a compiled
     routine is that case, so give one a *version*.
@@ -74,13 +77,21 @@ def callable_identity(fn: Callable[..., Any], *, version: str | None = None) -> 
     'math.sqrt'
     """
     target: Any = fn
-    stateful = False
-    while isinstance(target, functools.partial):
-        target, stateful = target.func, True
+    stateful, own = False, ""
+    plain = (types.FunctionType, types.BuiltinFunctionType, types.MethodType, type)
+    while True:
+        if isinstance(target, functools.partial):
+            target, stateful = target.func, True
+        elif not isinstance(target, plain) and callable(getattr(target, "__wrapped__", None)):
+            target, stateful = target.__wrapped__, True
+        else:
+            break
     if isinstance(target, types.MethodType):
         stateful = stateful or not isinstance(target.__self__, type)
         target = target.__func__
-    elif not isinstance(target, (types.FunctionType, types.BuiltinFunctionType, type)):
+    elif not isinstance(target, plain):
+        # np.sin and np.cos are both a numpy.ufunc: the instance's name tells them apart.
+        own = getattr(target, "__qualname__", None) or getattr(target, "__name__", None) or ""
         target, stateful = type(target), True
     # A lambda's source is the line it sits on, which another may share.
     if getattr(target, "__closure__", None) or getattr(target, "__name__", "") == "<lambda>":
@@ -88,6 +99,8 @@ def callable_identity(fn: Callable[..., Any], *, version: str | None = None) -> 
     module = getattr(target, "__module__", None) or ""
     qualname = getattr(target, "__qualname__", None) or repr(target)
     name = f"{module}.{qualname}" if module else str(qualname)
+    if own:
+        name = f"{name}[{own}]"
     try:
         source: str | None = inspect.getsource(target)
     except (OSError, TypeError):
