@@ -154,7 +154,9 @@ def read_uvtable(
     jansky unless the column line gives another flux unit.
 
     **``.npz``** archives hold ``u``, ``v``, either a complex ``V`` or ``Re`` and ``Im``
-    (jansky), and ``weights`` (or ``weight``, ``w``).
+    (jansky), and ``weights`` (or ``weight``, ``w``). Other keys are not loaded
+    and nothing is unpickled: ``frank``'s ``units`` dict is therefore not read, and
+    its archives need *uv_unit*.
 
     **Weights to uncertainties.** A weight is the inverse variance of *each* of
     the real and imaginary parts, so ``uncertainty = 1 / sqrt(weight)``, the
@@ -301,11 +303,20 @@ class _Table:
         self.header_wavelength: float | None = None
 
 
+#: The keys of an ``.npz`` archive that are read; the others are never loaded, so
+#: ``frank``'s pickled ``units`` dict is left alone.
+_NPZ_KEYS = frozenset(
+    {"u", "v", "V", "vis", "Re", "re", "Im", "im", "weights", "weight", "w"}
+    | {"wavelength", "wle", "frequency", "freq", "freqs"}
+)
+
+
 def _read_npz(file: Path) -> _Table:
     table = _Table()
     try:
         with np.load(file, allow_pickle=False) as archive:
-            arrays = {name: np.asarray(archive[name]) for name in archive.files}
+            present = list(archive.files)
+            arrays = {name: np.asarray(archive[name]) for name in present if name in _NPZ_KEYS}
     except (ValueError, OSError, zipfile.BadZipFile) as exc:
         raise UVTableError(f"read_uvtable: {file.name} is not a readable .npz ({exc}).") from exc
 
@@ -325,7 +336,7 @@ def _read_npz(file: Path) -> _Table:
     if missing:
         raise UVTableError(
             f"read_uvtable: {file.name} has no array for {', '.join(missing)} (it has "
-            f"{sorted(arrays)}). The form is u, v, V (or Re and Im) and weights."
+            f"{sorted(present)}). The form is u, v, V (or Re and Im) and weights."
         )
     n = np.atleast_1d(wanted["u"]).size
     for name, value in wanted.items():

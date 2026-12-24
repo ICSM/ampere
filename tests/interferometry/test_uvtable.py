@@ -190,7 +190,38 @@ class TestText:
         assert got.meta["n_nonpositive_error"] == 1
 
 
+FRANK_UNITS = {"u": "lambda", "v": "lambda", "V": "Jy", "weights": "Jy^-2"}
+
+
 class TestNpz:
+    def test_franks_own_archive_with_its_pickled_units(self, tmp_path: Path) -> None:
+        t = columns()
+        path = tmp_path / "uv.npz"
+        # As frank.io.save_uvtable writes it; the dict is stored as a pickled object.
+        vis = t["re"] + 1j * t["im"]
+        np.savez(path, u=t["u"], v=t["v"], V=vis, weights=t["weight"], units=FRANK_UNITS)
+        check(read_uvtable(path, uv_unit="lambda", wavelength=WAVE * u.m))
+        with pytest.raises(UVTableError, match="what units u and v are in"):
+            read_uvtable(path, wavelength=WAVE * u.m)
+
+    @pytest.mark.parametrize(
+        ("header", "kwargs"),
+        [
+            ("u [lambda]\tv [lambda]\tRe(V)  [Jy]\tIm(V) [Jy]\tWeight [Jy^-2]", {}),
+            ("u  [m]          v  [m]          Re  [Jy]        Im  [Jy]        w", {"m": True}),
+        ],
+    )
+    def test_the_tools_own_text_headers(
+        self, tmp_path: Path, header: str, kwargs: dict[str, bool]
+    ) -> None:
+        path = tmp_path / "uv.txt"
+        table = columns(metres=bool(kwargs))
+        np.savetxt(path, np.column_stack(list(table.values())), header=header)
+        check(read_uvtable(path, wavelength=WAVE * u.m))
+        if kwargs:
+            with pytest.raises(UVTableError, match="no observing wavelength"):
+                read_uvtable(path)
+
     def test_frank_form(self, tmp_path: Path) -> None:
         t = columns()
         path = tmp_path / "uv.npz"
