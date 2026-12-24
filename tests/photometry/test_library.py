@@ -308,6 +308,21 @@ class TestAUsersOwnCurve:
         item = FilterLibrary().add("J", any_cache / "2MASS" / "2MASS.J.vot")
         assert (item.name, item.detector) == ("J", "photon")
 
+    def test_a_users_votable_without_a_unit_needs_one_and_takes_it(self, tmp_path: Path) -> None:
+        path = tmp_path / "mine.vot"
+        path.write_bytes(svo_votable(None, self.WAVELENGTH * 1000.0, self.CURVE, unit=None))
+        held = FilterLibrary()
+        with pytest.raises(FilterError, match=r"'x'.*no unit\. Pass unit="):
+            held.add("x", path)
+        item = held.add("x", path, unit="nm")
+        assert item.unit == u.nm and item.meta["source"] == "user"  # type: ignore[attr-defined]
+        assert np.allclose(item.response([1.0, 1.5, 2.0, 3.0]), [0.0, 0.5, 1.0, 0.0])
+        # The service's own reply is in angstrom, said or not.
+        path.write_bytes(svo_votable("Made/Up.X", [1e4, 2e4, 3e4], self.CURVE, unit=None))
+        assert held.add("y", path).unit == u.AA  # type: ignore[attr-defined]
+        with pytest.raises(FilterError, match="drop one"):
+            held.add("z", path, unit="nm")
+
     def test_the_detector_and_the_unit_are_never_guessed(self, tmp_path: Path) -> None:
         held = FilterLibrary()
         with pytest.raises(FilterError, match="detector='photon'"):

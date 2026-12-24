@@ -537,8 +537,14 @@ def _parse_votable(content: bytes) -> tuple[Table, dict[str, Any]] | None:
         return tables[0].to_table(use_names_over_ids=True), params
 
 
-def _svo_filter(name: str, content: bytes, *, detector: str | None = None) -> Filter | None:
-    """An SVO VOTable as a filter; ``None`` when it says the filter does not exist."""
+def _svo_filter(
+    name: str, content: bytes, *, detector: str | None = None, unit: Any = None
+) -> Filter | None:
+    """A VOTable, the SVO's or a user's, as a filter; ``None`` when it holds no table.
+
+    *detector* overrides the file's. *unit* is for a user's table that declares
+    none; only a reply of the service, known by its metadata, is in angstrom.
+    """
     parsed = _parse_votable(content)
     if parsed is None:
         return None
@@ -546,7 +552,8 @@ def _svo_filter(name: str, content: bytes, *, detector: str | None = None) -> Fi
     if detector is None:
         code = str(params.get("DetectorType", "")).strip()
         detector = {"0": "energy", "1": "photon"}.get(code)
-    meta: dict[str, Any] = {"source": "SVO Filter Profile Service"}
+    service = "filterID" in params or "WavelengthUnit" in params
+    meta: dict[str, Any] = {"source": "SVO Filter Profile Service" if service else "user"}
     for key, param in (
         ("svo_id", "filterID"),
         ("description", "Description"),
@@ -560,9 +567,16 @@ def _svo_filter(name: str, content: bytes, *, detector: str | None = None) -> Fi
         meta["zero_point_jy"] = float(params["ZeroPoint"])
     if "WavelengthPivot" in params and str(params.get("WavelengthUnit")) == "Angstrom":
         meta["svo_pivot_um"] = float(params["WavelengthPivot"]) * 1e-4
-    wavelength, transmission, unit = _curve_columns(name, table)
+    wavelength, transmission, declared = _curve_columns(name, table)
+    if declared is None and service:
+        declared = str(params.get("WavelengthUnit", "")).strip() or "Angstrom"
     return TabulatedFilter(
-        name, wavelength, transmission, unit=unit or "Angstrom", detector=detector, meta=meta
+        name,
+        wavelength,
+        transmission,
+        unit=unit if declared is None else declared,
+        detector=detector,
+        meta=meta,
     )
 
 
@@ -813,8 +827,8 @@ class FilterLibrary:
           Quantity);
         * an astropy ``Table`` as *wavelength*, with ``Wavelength`` and
           ``Transmission`` columns or exactly two columns;
-        * a path to an SVO VOTable (``.vot``, ``.xml``), which declares its own
-          unit and detector;
+        * a path to a VOTable (``.vot``, ``.xml``). The SVO's declare their own
+          unit and detector; one of yours may need *unit* and *detector*;
         * a path to a two-column text file, comma- or space-separated. The
           legacy ``makeFilterSet.py`` layout is recognised: a line of column
           names, then a line with the wavelength unit and the detector
@@ -856,7 +870,7 @@ class FilterLibrary:
                 raise FileNotFoundError(f"filter {name!r}: no file at {str(path)!r}.")
             meta["file"] = path.name
             if path.suffix.lower() in {".vot", ".xml", ".votable"}:
-                item = _svo_filter(name, path.read_bytes(), detector=detector)
+                item = _svo_filter(name, path.read_bytes(), detector=detector, unit=unit)
                 if not isinstance(item, TabulatedFilter):
                     raise FilterError(f"filter {name!r}: {path} holds no table.")
                 item.meta["file"] = path.name
