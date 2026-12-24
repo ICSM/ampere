@@ -63,6 +63,11 @@ class TestTheData:
             "ATCA/ATCA.9mm": (299792.458 / 38, 299792.458 / 30),
             "APEX/LABOCA.870": (299792.458 / 375, 299792.458 / 315),
         }
+        pivots = {
+            "ALMA/ALMA.B6": 1244.84,
+            "ATCA/ATCA.9mm": 8873.58,
+            "APEX/LABOCA.870": 869.78,
+        }
         for name, (blue, red) in by_hand.items():
             row = names.index(name)
             curve = ((GRID >= blue) & (GRID <= red)).astype(float)
@@ -70,10 +75,8 @@ class TestTheData:
             assert np.abs(response[row] - curve).max() <= 1e-12
             weights = step.buffers["weights"].array[row] - alone.buffers["weights"].array[0]
             assert np.abs(weights).max() <= 1e-12
-            # The coordinate is now the energy detector's pivot, within 0.7 per cent
-            # of the photon counter's formula the hand-stitched step used.
-            assert step.pivots()[row] != alone.pivots()[0]
-            assert step.pivots()[row] == pytest.approx(alone.pivots()[0], rel=7e-3)
+            # Both routes label the point at the energy detector's pivot.
+            assert step.pivots()[row] == alone.pivots()[0] == pytest.approx(pivots[name], abs=5e-3)
 
     def test_the_csv_limits_are_the_two_flagged_rows(self) -> None:
         names, wavelength, flux, error = generators.read_limits()

@@ -757,6 +757,10 @@ modelled on its own grid. The photometry is read with
 :func:`~ampere.photometry.read_photometry`. Two bands with no measured curve
 (ALMA band 6 and ATCA 9 mm) are top-hats that every
 :class:`~ampere.photometry.FilterLibrary` holds, with ``detector="energy"``.
+Their points sit at the energy detector's pivot wavelength: on the twin's grid,
+1244.84 micron for ALMA band 6, 8873.58 for ATCA and 869.78 for LABOCA (below),
+where the photon counter's formula of earlier releases gave 1252.41, 8912.16 and
+872.03. The predicted fluxes do not depend on it.
 The CSV's two flagged upper limits (SPIRE 500 micron, and LABOCA 870 micron
 as a third top-hat) are in the fit as a ``Censoring`` declaration, which the
 legacy never used; :ref:`the worked example <photometry-spectra-limits>` shows it.

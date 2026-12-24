@@ -658,6 +658,49 @@ class TestThePyphotLibraries:
         assert step.detectors == ("energy",)
 
 
+@pytest.mark.parametrize("backend", ["reference", "torch", "jax"])
+@pytest.mark.parametrize("override", [None, "photon", "energy"])
+def test_arrays_and_the_library_give_one_pivot_and_the_same_flux(
+    backend: str, override: str | None, synthetic: FilterLibrary
+) -> None:
+    pytest.importorskip("numpy" if backend == "reference" else backend)
+    module = pytest.importorskip(f"ampere.backends.{backend}")
+    if backend == "jax":
+        module.configure_x64()
+    names = ["APEX/LABOCA.870", "ALMA/ALMA.B6", "2MASS/2MASS.J"]
+    items = synthetic.resolve(names)
+    grid = np.geomspace(1.0, 1600.0, 60001)
+    kinds = [override or item.detector for item in items]
+    response = np.vstack([item.response(grid) for item in items])
+    by_name = module.SyntheticPhotometry.from_library(
+        names, grid, library=synthetic, detector=override
+    )
+    by_array = module.SyntheticPhotometry(names, grid, response, detector=kinds)
+    assert np.array_equal(by_name.pivots(), by_array.pivots())
+    expected = [
+        library.pivot_wavelength(*curve) for curve in zip([grid] * 3, response, kinds, strict=True)
+    ]
+    assert by_name.pivots() == pytest.approx(expected, rel=1e-12)
+    if override is None:  # the grid is fine enough to recover the filter's own
+        assert by_name.pivots() == pytest.approx([item.pivot for item in items], rel=1e-4)
+    # The flux is the detector's weighted mean of f_nu, whatever the pivots say.
+    spectrum = Spectrum(grid * u.um, grid**-2.0 * u.Jy)
+    labelled = module.SyntheticPhotometry(
+        names, grid, response, detector=kinds, pivots=[880.0, 1300.0, 1.2]
+    )
+    middle = 0.5 * (grid[1:] + grid[:-1])
+    width = np.zeros(grid.size)
+    width[1:-1] = np.diff(middle)  # no curve reaches the grid's ends
+    for row, kind, *fluxes in zip(
+        response,
+        kinds,
+        *(step(spectrum, None).values for step in (by_name, by_array, labelled)),
+        strict=True,
+    ):
+        weight = row * width / grid ** {"photon": 1.0, "energy": 2.0}[kind]
+        assert fluxes == pytest.approx([(weight * grid**-2.0).sum() / weight.sum()] * 3, rel=1e-12)
+
+
 @pytest.mark.parametrize("backend", ["torch", "jax"])
 def test_every_backend_builds_the_same_step(backend: str, any_library: FilterLibrary) -> None:
     pytest.importorskip(backend)
