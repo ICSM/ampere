@@ -897,6 +897,7 @@ on acquisition):
 
 - **D16 — the truncated reading-list entry.** Is arXiv:2610.18945
   (Stevenson, Bürkner, Heathcote and Radev) the paper meant?
+  **Ruled 2026-12-24 (Peter): yes, that is the paper.**
 
 ## 7. What was not done
 
