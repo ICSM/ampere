@@ -396,7 +396,7 @@ class TestUVFITS:
 
     def test_baselines_in_wavelengths_are_refused(self, tmp_path: Path) -> None:
         path, _ = write_uvfits(tmp_path / "v.uvfits", uv_names=("UU-L-SIN", "VV-L-SIN"))
-        with pytest.raises(UVTableError, match="UU-L-SIN, VV-L-SIN.*wavelengths"):
+        with pytest.raises(UVTableError, match=r"UU-L-SIN, VV-L-SIN.*wavelengths"):
             read_uvtable(path)
 
     def test_autocorrelations_are_masked(self, tmp_path: Path) -> None:
@@ -507,9 +507,7 @@ class TestRefusals:
         table["weight"] = table["weight"] / 1e6
         header = "# u[klambda] v[klambda] visr[mJy] visi[mJy] weight[mJy^-2]\n"
         path = write_text(tmp_path / "uv.txt", table, header)
-        check(
-            read_uvtable(path, columns=["u", "v", "re", "im", "weight"], wavelength=WAVE * u.m)
-        )
+        check(read_uvtable(path, columns=["u", "v", "re", "im", "weight"], wavelength=WAVE * u.m))
 
     @pytest.mark.parametrize(
         "header",

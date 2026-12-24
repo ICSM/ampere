@@ -581,8 +581,7 @@ def _read_text(file: Path, columns: Sequence[str] | None) -> _Table:
                 f"read_uvtable: columns= names {unknown}; the names are {sorted(_COLUMN_NAMES)}."
             )
         names = [
-            str(name)
-            for name, _ in _resolve_w([(_COLUMN_NAMES[c.lower()], None) for c in columns])
+            str(name) for name, _ in _resolve_w([(_COLUMN_NAMES[c.lower()], None) for c in columns])
         ]
         if len(names) != n_columns:
             raise UVTableError(
