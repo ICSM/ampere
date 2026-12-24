@@ -10,6 +10,7 @@ the text and ``.npz`` layouts below are the ones those tools document.
 from __future__ import annotations
 
 import gzip
+import warnings
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,9 @@ from ampere.interferometry import (
     VisibilitySet,
     read_uvtable,
 )
+
+# Most tests are not about the sign; TestSign checks the warning itself.
+pytestmark = pytest.mark.filterwarnings("ignore:.*the phase sign was not stated")
 
 MAS = np.pi / (180.0 * 3600.0 * 1000.0)
 C = 299792458.0
@@ -394,19 +398,23 @@ class TestRefusals:
             read_uvtable(tmp_path / "absent.txt")
 
 
-def test_the_container_composes_and_the_sign_is_the_steps(tmp_path: Path) -> None:
-    """A binary read from a table scores higher at its position angle than mirrored."""
+def binary_table(position_angle: float, *, frank: bool = False) -> dict[str, np.ndarray]:
+    """A uv table of a binary; ``frank`` writes it with the exp(+2 pi i) sign."""
     um, vm = baselines_m()
-    ul, vl = um / 2.0e-2, vm / 2.0e-2  # short baselines, so a coarse image grid serves
-    separation, position_angle, ratio, fwhm = 5.0, np.deg2rad(30.0), 0.3, 0.9
-    x, y = (separation * f(position_angle) * MAS for f in (np.sin, np.cos))
-    ul, vl = ul * 1000.0, vl * 1000.0
-    envelope = np.exp(-2.0 * np.pi**2 * (fwhm / 2.354820045 * MAS) ** 2 * (ul**2 + vl**2))
-    vis = envelope * (1.0 + ratio * np.exp(-2j * np.pi * (ul * x + vl * y))) / (1.0 + ratio)
-    table = {"u": ul, "v": vl, "re": vis.real, "im": vis.imag, "weight": np.full(N, 1.0e4)}
-    path = write_text(tmp_path / "uv.txt", table)
-    data = read_uvtable(path, uv_unit="lambda", wavelength=2.0 * u.um)
+    # Short baselines, so a coarse image grid serves.
+    ul, vl = um / 2.0e-2 * 1000.0, vm / 2.0e-2 * 1000.0
+    x, y = (BINARY_SEPARATION * f(position_angle) * MAS for f in (np.sin, np.cos))
+    envelope = np.exp(-2.0 * np.pi**2 * (BINARY_FWHM / 2.354820045 * MAS) ** 2 * (ul**2 + vl**2))
+    vis = envelope * (1.0 + 0.3 * np.exp(-2j * np.pi * (ul * x + vl * y))) / 1.3
+    if frank:
+        vis = np.conj(vis)
+    return {"u": ul, "v": vl, "re": vis.real, "im": vis.imag, "weight": np.full(N, 1.0e4)}
 
+
+BINARY_SEPARATION, BINARY_FWHM = 5.0, 0.9  # mas
+
+
+def binary_problem(data: VisibilitySet) -> FittingProblem:
     fov = 16.0 * u.mas
     instrument = Instrument(
         [FourierSample.from_observed(data, field_of_view=fov)], channel="sky", label="uv"
@@ -415,13 +423,13 @@ def test_the_container_composes_and_the_sign_is_the_steps(tmp_path: Path) -> Non
         fov,
         4,
         channels="sky",
-        component_fwhm=fwhm,
+        component_fwhm=BINARY_FWHM,
         separation=st.uniform(2.0, 8.0),
         position_angle=st.uniform(0.0, 2 * np.pi),
-        flux_ratio=ratio,
+        flux_ratio=0.3,
         flux=1.0,
     )
-    problem = FittingProblem(
+    return FittingProblem(
         model,
         DatasetCollection(
             {
@@ -432,8 +440,58 @@ def test_the_container_composes_and_the_sign_is_the_steps(tmp_path: Path) -> Non
         ),
         seed=8120,
     )
-    truth = {"model.separation": separation, "model.position_angle": float(position_angle)}
+
+
+def margin(data: VisibilitySet, position_angle: float) -> float:
+    """log p at the true position angle minus log p at the mirrored one."""
+    problem = binary_problem(data)
+    truth = {"model.separation": BINARY_SEPARATION, "model.position_angle": position_angle}
     at_truth = problem.log_prob(truth)
     assert np.isfinite(at_truth)
-    mirrored = {**truth, "model.position_angle": float(position_angle + np.pi)}
-    assert at_truth > problem.log_prob(mirrored) + 100.0
+    mirrored = {**truth, "model.position_angle": position_angle + np.pi}
+    return float(at_truth - problem.log_prob(mirrored))
+
+
+def test_the_container_composes_and_the_sign_is_the_steps(tmp_path: Path) -> None:
+    """A binary read from a table scores higher at its position angle than mirrored."""
+    pa = float(np.deg2rad(30.0))
+    path = write_text(tmp_path / "uv.txt", binary_table(pa))
+    data = read_uvtable(path, uv_unit="lambda", wavelength=2.0 * u.um, conjugate=False)
+    assert margin(data, pa) > 100.0
+
+
+class TestSign:
+    def test_a_frank_convention_table_needs_conjugate(self, tmp_path: Path) -> None:
+        east = float(np.pi / 2.0)
+        path = write_text(tmp_path / "uv.txt", binary_table(east, frank=True))
+        kwargs: dict[str, Any] = {"uv_unit": "lambda", "wavelength": 2.0 * u.um}
+        right = read_uvtable(path, conjugate=True, **kwargs)
+        assert margin(right, east) > 100.0
+        wrong = read_uvtable(path, conjugate=False, **kwargs)
+        assert margin(wrong, east) < -100.0
+
+    def test_an_unstated_sign_warns_once(self, tmp_path: Path) -> None:
+        path = write_text(tmp_path / "uv.txt", columns())
+        kwargs: dict[str, Any] = {"uv_unit": "lambda", "wavelength": WAVE * u.m}
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            got = read_uvtable(path, **kwargs)
+        assert len(caught) == 1
+        message = str(caught[0].message)
+        assert message.startswith("ampere.interferometry.read_uvtable: uv.txt")
+        assert "conjugate=True" in message
+        assert "exportuvfits" not in message
+        assert caught[0].filename == __file__
+        assert got.meta["conjugate_stated"] is False
+        assert got.meta["conjugated"] is False
+        for stated in (True, False):
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                got = read_uvtable(path, conjugate=stated, **kwargs)
+            assert got.meta["conjugate_stated"] is True
+            assert got.meta["conjugated"] is stated
+
+    def test_an_unstated_sign_warns_for_uvfits(self, tmp_path: Path) -> None:
+        path, _ = write_uvfits(tmp_path / "v.uvfits")
+        with pytest.warns(UserWarning, match="exportuvfits.*not been verified"):
+            read_uvtable(path)

@@ -24,6 +24,7 @@ from __future__ import annotations
 import gzip
 import os
 import re
+import warnings
 import zipfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -121,7 +122,7 @@ def read_uvtable(
     wavelength: u.Quantity | None = None,
     columns: Sequence[str] | None = None,
     stokes: str | None = None,
-    conjugate: bool = False,
+    conjugate: bool | None = None,
 ) -> VisibilitySet:
     """Read a uv table or a UVFITS file into an ampere ``VisibilitySet``.
 
@@ -165,11 +166,13 @@ def read_uvtable(
     (infinite weight).
 
     **Sign convention.** The container's is ``V = integral of I exp(-2 pi i (u x
-    + v y))``, with ``x`` east and ``y`` north. The file's ``(u, v, V)`` are taken as
-    they stand. Negating ``(u, v)`` *and* conjugating ``V`` changes nothing for a
-    real sky, so only a file that pairs them with the opposite sign matters:
-    ``conjugate=True`` conjugates ``V`` for such a file (a source that comes out
-    point-reflected through the phase centre is the sign of one).
+    + v y))``, with ``x`` east and ``y`` north. Tables in the convention of
+    ``frank`` and ``galario`` are written with the opposite sign, ``exp(+2 pi i
+    (u x + v y))``, and need ``conjugate=True``; read as they stand, an
+    off-centre source appears at its mirror position through the phase centre.
+    Nothing in a file says which it is, so state it: ``conjugate=None`` (the
+    default) reads the values as they stand and warns. ``meta`` records
+    ``conjugated`` and ``conjugate_stated``.
 
     **UVFITS.** One sample per random group, IF and channel. A file with several
     polarisation products is refused until *stokes* says which: a product's
@@ -195,7 +198,9 @@ def read_uvtable(
     stokes
         UVFITS only: the polarisation product to read.
     conjugate
-        Conjugate the visibilities, for a file written with the other sign.
+        ``True`` to conjugate the visibilities, for a file written with the
+        ``exp(+2 pi i ...)`` sign; ``False`` to take them as they stand;
+        ``None`` (not stated) takes them as they stand with a warning.
 
     Returns
     -------
@@ -234,7 +239,10 @@ def read_uvtable(
                 f"read_uvtable: {source.name} is a FITS file, which declares its own units, "
                 f"frequencies and layout; do not pass {', '.join(given)}."
             )
-        return _read_uvfits(source, stokes=stokes, conjugate=conjugate)
+        container = _read_uvfits(source, stokes=stokes, conjugate=conjugate)
+        if conjugate is None:
+            _warn_sign(source, uvfits=True)
+        return container
     if stokes is not None:
         raise UVTableError(
             f"read_uvtable: {source.name} is a uv table with no polarisation axis; stokes= "
@@ -249,7 +257,32 @@ def read_uvtable(
         table = _read_npz(source)
     else:
         table = _read_text(source, columns)
-    return _from_table(source, table, uv_unit=uv_unit, wavelength=wavelength, conjugate=conjugate)
+    container = _from_table(
+        source, table, uv_unit=uv_unit, wavelength=wavelength, conjugate=conjugate
+    )
+    if conjugate is None:
+        _warn_sign(source, uvfits=False)
+    return container
+
+
+def _warn_sign(file: Path, *, uvfits: bool) -> None:
+    """Warn that the caller did not say which sign the file's phases have."""
+    message = (
+        f"ampere.interferometry.read_uvtable: {file.name}: the phase sign was not stated, and "
+        f"the visibilities are read as they stand. ampere's forward model uses "
+        f"exp(-2 pi i (u x + v y)) with x east; tables in frank's and galario's convention (and "
+        f"the measurement-set data they are made from) use the opposite sign and need "
+        f"conjugate=True, or an asymmetric or off-centre source is fitted at its mirror "
+        f"position. To check: the peak of the dirty image, sum w Re[V exp(2 pi i (u x + v y))], "
+        f"of a source of known offset (x east, y north) must be at (x, y), not at (-x, -y). "
+        f"Pass conjugate=True or conjugate=False to say which."
+    )
+    if uvfits:
+        message += (
+            " The sign of a CASA exportuvfits file relative to ampere's has not been verified "
+            "against a real file."
+        )
+    warnings.warn(message, UserWarning, stacklevel=3)
 
 
 # ---------------------------------------------------------------------------
@@ -571,7 +604,7 @@ def _from_table(
     *,
     uv_unit: str | u.UnitBase | None,
     wavelength: u.Quantity | None,
-    conjugate: bool,
+    conjugate: bool | None,
 ) -> VisibilitySet:
     stated = None if table.uv_unit is None else _uv_scale(file, table.uv_unit)
     asked = None if uv_unit is None else _uv_scale(file, uv_unit)
@@ -619,7 +652,7 @@ def _container(
     vis: np.ndarray,
     weight: np.ndarray,
     *,
-    conjugate: bool,
+    conjugate: bool | None,
     extra: Mapping[str, np.ndarray],
     meta: Mapping[str, Any],
 ) -> VisibilitySet:
@@ -653,7 +686,8 @@ def _container(
             "file": file.name,
             **meta,
             "observable": "complex_visibility",
-            "conjugated": conjugate,
+            "conjugated": bool(conjugate),
+            "conjugate_stated": conjugate is not None,
             "n_flagged": int(flagged.sum()),
             "n_nonfinite": int(nonfinite.sum()),
             "n_nonpositive_error": int(infinite.sum()),
@@ -683,7 +717,7 @@ def _parameter(data: Any, prefix: str) -> np.ndarray | None:
     return None
 
 
-def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool) -> VisibilitySet:
+def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool | None) -> VisibilitySet:
     with fits.open(file, memmap=False) as hdus:
         primary = hdus[0]
         if not isinstance(primary, fits.GroupsHDU) or primary.header.get("GCOUNT", 0) < 1:
