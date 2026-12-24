@@ -27,6 +27,7 @@ import pytest
 from astropy.io import fits
 
 from ampere.spectroscopy import CASSISError, read_cassis
+from ampere.spectroscopy.cassis import FLAG_COLUMNS
 
 NAME = "cassis_yaaar_spcfw_5295616t.fits"
 SHA256 = "205f6cbe95d76088438f97dc028d8bcc5b78b75b06cdebd57fcdfa0c5afd7340"
@@ -37,7 +38,14 @@ URL = (
 VENDORED = Path(__file__).resolve().parents[1] / "data" / NAME
 
 #: The file's own numbers (``tests/data/README.md``).
-N_ROWS, N_SHARED, N_FLAGGED_ROWS = 387, 27, 128
+N_ROWS, N_SHARED, N_FLAGGED_ROWS = 387, 27, 91
+#: A second real product, present in a checkout but not copied into ``tests/data``.
+SECOND = (
+    Path(__file__).resolve().parents[2]
+    / "examples"
+    / "test_data"
+    / "cassis_yaaar_spcfw_14191360t.fits"
+)
 
 
 def _sha256(path: Path) -> str:
@@ -140,7 +148,8 @@ class TestTheRoundTrip:
         assert len(shared) == N_SHARED
         assert np.all(order[np.isin(axis, shared)] != 3)
 
-    def test_the_flags_mask_by_default(self, sample: Path) -> None:
+    def test_the_flags_mask_by_default(self, sample: Path, table: np.ndarray) -> None:
+        assert np.any(table[:, 11:15] != 0, axis=1).sum() == N_FLAGGED_ROWS
         spectrum = read_cassis(sample)
         flag = np.asarray(spectrum.extra_coords["flag1"])
         assert np.array_equal(spectrum.mask, flag != 0)
@@ -148,8 +157,29 @@ class TestTheRoundTrip:
         assert np.all(spectrum.values[spectrum.mask] == 0.0)
         assert np.all(spectrum.uncertainty[spectrum.mask] == 1.0)
         # An unmasked sample wins over a masked one at a shared wavelength, so
-        # fewer are masked than the file has flagged rows.
-        assert spectrum.mask.sum() < N_FLAGGED_ROWS
+        # fewer are masked than the file has flagged rows. Always preferring
+        # the nominal order would mask 84.
+        assert spectrum.mask.sum() == 80
+
+    def test_an_unmasked_bonus_sample_wins_over_a_masked_nominal_one(
+        self, sample: Path, table: np.ndarray
+    ) -> None:
+        rows = table[np.abs(table[:, 0] - 8.06) < 0.005]
+        (nominal,) = rows[rows[:, 9] != 3]
+        (bonus,) = rows[rows[:, 9] == 3]
+        assert nominal[12] != 0 and bonus[12] == 0 and nominal[1] != bonus[1]
+        for flags, row in ((FLAG_COLUMNS, bonus), ((), nominal)):
+            spectrum = read_cassis(sample, mask_flags=flags)
+            (i,) = np.flatnonzero(spectrum.spectral_axis.values == bonus[0])
+            assert not spectrum.mask[i]
+            assert (spectrum.values[i], spectrum.uncertainty[i]) == (row[1], row[2])
+            assert np.asarray(spectrum.extra_coords["order"])[i] == row[9]
+
+    def test_the_meta_counts_the_bonus_samples(self, sample: Path) -> None:
+        for flags, count in ((FLAG_COLUMNS, 5), ((), 1)):
+            spectrum = read_cassis(sample, mask_flags=flags)
+            assert spectrum.meta["n_bonus_order"] == count
+            assert (np.asarray(spectrum.extra_coords["order"]) == 3).sum() == count
 
     def test_mask_flags_chooses_the_columns(self, sample: Path) -> None:
         spectrum = read_cassis(sample, mask_flags=("status", "flag2", "flag3"))
@@ -183,6 +213,34 @@ class TestTheRoundTrip:
             "module": "all",
             "n_rows": N_ROWS,
         }
+
+
+@pytest.mark.parametrize("which", ["sample", "second"])
+def test_the_coding_the_docstring_states(which: str, sample: Path) -> None:
+    # Module numbers against orders and wavelengths, and the error column as
+    # the linear sum (not the quadrature sum) of its two terms.
+    path = sample if which == "sample" else SECOND
+    if not path.is_file():
+        pytest.skip(f"{path.name} is not in this checkout")
+    data = np.asarray(fits.getdata(path), dtype=np.float64)
+    found = {
+        (int(m), int(o)): (
+            round(float(data[(data[:, 8] == m) & (data[:, 9] == o), 0].min()), 3),
+            round(float(data[(data[:, 8] == m) & (data[:, 9] == o), 0].max()), 3),
+        )
+        for m, o in np.unique(data[:, 8:10], axis=0)
+    }
+    assert found == {
+        (0, 1): (7.576, 13.987),
+        (1, 2): (5.247, 7.485),
+        (1, 3): (7.455, 8.483),
+        (2, 1): (20.589, 37.355),
+        (3, 2): (14.069, 20.505),
+        (3, 3): (19.912, 21.436),
+    }
+    total, rms, systematic = data[:, 2], data[:, 3], data[:, 4]
+    assert np.allclose(total, rms + systematic, rtol=1e-6, atol=0.0)
+    assert not np.allclose(total, np.hypot(rms, systematic), rtol=0.1, atol=0.0)
 
 
 class TestTheSelection:

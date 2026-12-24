@@ -9,8 +9,8 @@ readers, in one import. :ref:`photometry-spectra-jwst` and
 .. automodule:: ampere.spectroscopy
    :no-members:
 
-The reader
-----------
+The readers
+-----------
 
 .. automodule:: ampere.spectroscopy.jwst
    :members:

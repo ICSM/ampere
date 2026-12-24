@@ -34,10 +34,11 @@ __all__ = ["FLAG_COLUMNS", "MODULES", "CASSISError", "read_cassis"]
 FLAG_COLUMNS = ("status", "flag1", "flag2", "flag3")
 
 #: The selectable names, each as the ``(module numbers, order)`` it stands for;
-#: ``order=None`` takes every order. The file numbers the modules 0 and 1 for
-#: Short-Low and 2 and 3 for Long-Low (the split legacy ampere made), and the
-#: orders 1 and 2 within a module pair are the two nominal ones, with 3 the
-#: short "bonus" order that overlaps order 1.
+#: ``order=None`` takes every order. In the two files looked at the module
+#: column is 0 for SL1, 1 for SL2 and SL3, 2 for LL1 and 3 for LL2 and LL3, so
+#: 0 and 1 are Short-Low and 2 and 3 Long-Low (the split legacy ampere made).
+#: Orders 1 and 2 are the nominal ones; 3 is the short "bonus" order, which
+#: overlaps order 2 (7.455 micron; 19.9-20.4 micron) as well as order 1.
 MODULES: dict[str, tuple[tuple[int, ...], int | None]] = {
     "SL": ((0, 1), None),
     "SL1": ((0, 1), 1),
@@ -100,16 +101,20 @@ def read_cassis(
     (``3`` is the short bonus order; see :data:`MODULES`). The name is not
     case-sensitive.
 
-    The bonus orders repeat wavelengths of the nominal ones, sample for sample,
+    The bonus orders repeat wavelengths of the nominal ones (a few have no
+    nominal partner, such as SL3's 7.5156 micron, and are kept like any other),
     and a ``Spectrum``'s axis is strictly increasing, so one sample is kept at
     each wavelength: an unmasked one before a masked one, then a nominal order
     before the bonus order, then the file's order. The samples dropped are
-    counted in ``meta["n_duplicate"]``. No averaging is done; read the orders
-    one at a time to keep both.
+    counted in ``meta["n_duplicate"]``, and those returned that came from a
+    bonus order in ``meta["n_bonus_order"]``. No averaging is done; read the
+    orders one at a time to keep both.
 
     **Columns and units.** The values are ``flux`` in the unit of ``BUNIT``
     (refused when absent, unparseable or not a spectral flux density), the uncertainties ``error (RMS+SYS)``,
-    the statistical and systematic terms CASSIS has combined, and the spectral
+    which CASSIS gives as the linear sum of its ``error (RMS)`` and
+    ``error (SYS)`` columns, not their quadrature sum (true to float32 rounding
+    in both files looked at), and the spectral
     axis ``wavelength`` in micron. The flux offset uncertainty of the
     calibration (``offset uncertainty (CAL)``) and the sky columns are not
     read: a calibration error is common to a whole module, which a
@@ -122,11 +127,17 @@ def read_cassis(
     finite, or its uncertainty is not positive. A masked sample's value and
     uncertainty are replaced by the placeholders ``0`` and ``1``. **The default
     is strict and can remove much of a spectrum**: in the file ampere tests with,
-    ``flag1`` is 1 or 2 on a third of the samples, which otherwise look as good
-    as their neighbours (their uncertainties are simply larger). The file says
+    ``flag1`` is 1 or 2 on 91 of 387 rows (about a quarter), which otherwise
+    look as good as their neighbours (their uncertainties are simply larger). The file says
     nothing about what each value means; ``mask_flags=("status", "flag2",
     "flag3")`` keeps those samples. ``mask_flags=()`` masks on no flag. The raw
     flags are kept per sample in ``extra_coords`` whatever is masked.
+
+    **``mask_flags`` changes values, not only the mask.** It also decides which
+    sample is kept where two orders share a wavelength, because an unmasked one
+    wins. With the default, four wavelengths of HD 105's file carry the bonus
+    order's value and uncertainty where ``mask_flags=()`` gives the nominal
+    order's.
 
     **What is kept.** ``extra_coords`` carry ``module``, ``order``, ``status``,
     ``flag1``, ``flag2`` and ``flag3``. ``meta`` carries ``aorkey`` (the AOR key,
@@ -136,7 +147,7 @@ def read_cassis(
     ``detection_level``, ``extent_arcsec`` (``None`` where the card is absent),
     ``file``, ``module`` (the selection, or ``"all"``), ``mask_flags``, and the
     counts ``n_rows`` (in the file), ``n_selected``, ``n_nonfinite_wavelength``
-    (rows dropped), ``n_duplicate`` and, over the samples returned,
+    (rows dropped), ``n_duplicate`` and, over the samples returned, ``n_bonus_order``,
     ``n_flagged``, ``n_nonfinite``, ``n_nonpositive_error`` and ``n_masked``.
 
     Parameters
@@ -223,6 +234,7 @@ def read_cassis(
         n_selected=int(rows.size),
         n_nonfinite_wavelength=int((~finite).sum()),
         n_duplicate=int(rows.size - kept.size),
+        n_bonus_order=int(bonus[kept].sum()),
         n_flagged=int(flagged[kept].sum()),
         n_nonfinite=int(nonfinite[kept].sum()),
         n_nonpositive_error=int(nonpositive[kept].sum()),

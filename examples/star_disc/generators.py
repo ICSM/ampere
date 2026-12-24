@@ -61,8 +61,8 @@ CSV = DATA_DIR / "HD105_SED.csv"
 IRS_FILE = DATA_DIR / "cassis_yaaar_spcfw_5295616t.fits"
 
 #: The flags that mask a sample of :data:`IRS_FILE`. ``flag1`` is left out: it is
-#: 1 or 2 on a third of the samples, which the legacy script fits and which look
-#: as good as their neighbours (see :func:`~ampere.spectroscopy.read_cassis`).
+#: 1 or 2 on about a quarter of the rows (91 of 387), which the legacy script
+#: fits and which look as good as their neighbours (see :func:`~ampere.spectroscopy.read_cassis`).
 IRS_MASK_FLAGS: tuple[str, ...] = ("status", "flag2", "flag3")
 
 #: The CSV's filter codes (the legacy's short names) for its two flagged rows,
