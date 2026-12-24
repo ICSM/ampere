@@ -191,8 +191,8 @@ The posterior-median model flux at 500 and 880 micron is 0.29 and 0.09 mJy,
 1.10 and 0.15 mJy, and 0.42 and 0.13 mJy at the three seeds, with and without
 the limits alike: below both recorded values (2.1 and 10.7 mJy), where the
 Tobit term is nearly flat. At a point that sits above them the limits do bind
-(these four figures recomputed on 2026-12-24 with the present emulator and
-constant): at the synthetic truth the two terms are -65.1 and -1.8, and their
+(the figures for the synthetic truth recomputed on 2026-12-24 with the present
+emulator and constant): at the synthetic truth the two terms are -65.1 and -1.8, and their
 sum falls monotonically as ``t_dust`` rises (-16 at 35 K, -67 at 60 K, -179 at
 90 K, the other parameters at the truth), which is the direction they imply, a cooler
 disc; ``tests/examples/test_star_disc.py`` pins that sign. A 40 x 3000
