@@ -138,7 +138,8 @@ class TestCalibrationOfTheCheck:
             problem, broad = exact_run(32, 16, seed, inflate=9.0)
             check = predictive_check(broad, problem, draws=200)
             assert check.verdict["total"] == "overdispersed"
-            assert check.p_value["total"] < 0.002  # threshold is 0.01
+            # The p-value of 20 000 draws is below 0.001 for each of 2000 data
+            # sets; 200 draws resolve it to 0.005, so only the verdict is pinned.
             assert check.median_difference["total"] > 30.0
 
     def test_the_same_problem_with_its_exact_posterior_is_not(self) -> None:
