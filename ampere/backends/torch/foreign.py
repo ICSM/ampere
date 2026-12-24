@@ -48,8 +48,11 @@ class _Jacobian(torch.autograd.Function):
     def forward(  # pyrefly: ignore[bad-override]
         function: Any, levels: int, active: tuple[bool, ...], output: torch.Tensor, *rest: Any
     ) -> tuple[torch.Tensor, ...]:
+        # A float32 output was rounded on its way in. A difference taken against
+        # it would divide that rounding by the step, so the host recomputes it.
+        base = _host(output) if output.dtype == torch.float64 else None
         found = function.host_jacobian(
-            _ranks(levels, rest), active, _host(output), *(_host(t) for t in rest)
+            _ranks(levels, rest), active, base, *(_host(t) for t in rest)
         )
         return tuple(torch.as_tensor(a, dtype=output.dtype, device=output.device) for a in found)
 
@@ -128,8 +131,12 @@ class ForeignFunction(_CoreForeignFunction):
     """:class:`ampere.core.ForeignFunction` inside a torch computation.
 
     The same declaration, called with and returning tensors on the grid's dtype
-    and device, under ``torch.func.vmap`` and (with a declared Jacobian)
-    autograd. ``DIFFERENTIABLE`` is ``True`` on an instance that declares one.
+    (float64 for an integer grid) and device, under ``torch.func.vmap`` and
+    (with a declared Jacobian) autograd. ``DIFFERENTIABLE`` is ``True`` on an
+    instance that declares one.
+
+    In a float32 problem the values and the gradient are rounded to float32, but
+    a finite difference is taken on the host in float64, at one extra call.
     """
 
     BACKEND: ClassVar[str] = BACKEND
@@ -142,6 +149,8 @@ class ForeignFunction(_CoreForeignFunction):
         points = (
             grid if isinstance(grid, torch.Tensor) else torch.as_tensor(grid, dtype=DEFAULT_DTYPE)
         )
+        if not points.is_floating_point():
+            points = points.to(DEFAULT_DTYPE)
         tensors = [
             torch.as_tensor(value, dtype=points.dtype, device=points.device)
             for value in self._select(values)

@@ -64,8 +64,11 @@ def callable_identity(fn: Callable[..., Any], *, version: str | None = None) -> 
     a different function. It cannot see the code behind a compiled entry point,
     or state the callable carries (a closure, a bound instance, a
     :func:`functools.partial`'s arguments), or tell two lambdas on one line
-    apart. *version* is the user's own statement of any of these, and without
-    one a warning says the identity is incomplete. **Not warned about, because
+    apart. A callable that is an object rather than a function -- a numpy
+    ufunc, a :mod:`ctypes` entry point -- is named by its type and its own name,
+    and one that wraps another (``__wrapped__``, as :func:`functools.lru_cache`
+    sets) by what it wraps. *version* is the user's own statement of any of
+    these, and without one a warning says the identity is incomplete. **Not warned about, because
     not detectable**: helpers, module globals and shared libraries the
     callable's own source merely names. A Python wrapper around a compiled
     routine is that case, so give one a *version*.
@@ -74,13 +77,21 @@ def callable_identity(fn: Callable[..., Any], *, version: str | None = None) -> 
     'math.sqrt'
     """
     target: Any = fn
-    stateful = False
-    while isinstance(target, functools.partial):
-        target, stateful = target.func, True
+    stateful, own = False, ""
+    plain = (types.FunctionType, types.BuiltinFunctionType, types.MethodType, type)
+    while True:
+        if isinstance(target, functools.partial):
+            target, stateful = target.func, True
+        elif not isinstance(target, plain) and callable(getattr(target, "__wrapped__", None)):
+            target, stateful = target.__wrapped__, True
+        else:
+            break
     if isinstance(target, types.MethodType):
         stateful = stateful or not isinstance(target.__self__, type)
         target = target.__func__
-    elif not isinstance(target, (types.FunctionType, types.BuiltinFunctionType, type)):
+    elif not isinstance(target, plain):
+        # np.sin and np.cos are both a numpy.ufunc: the instance's name tells them apart.
+        own = getattr(target, "__qualname__", None) or getattr(target, "__name__", None) or ""
         target, stateful = type(target), True
     # A lambda's source is the line it sits on, which another may share.
     if getattr(target, "__closure__", None) or getattr(target, "__name__", "") == "<lambda>":
@@ -88,6 +99,8 @@ def callable_identity(fn: Callable[..., Any], *, version: str | None = None) -> 
     module = getattr(target, "__module__", None) or ""
     qualname = getattr(target, "__qualname__", None) or repr(target)
     name = f"{module}.{qualname}" if module else str(qualname)
+    if own:
+        name = f"{name}[{own}]"
     try:
         source: str | None = inspect.getsource(target)
     except (OSError, TypeError):
@@ -158,6 +171,17 @@ class ForeignFunction:
         for every argument, or a mapping naming each. Required by
         ``"finite-difference"`` and refused otherwise. A gradient costs one call
         per differentiated argument element.
+
+        **It can leave the prior's support**: at a value within one step of the
+        upper bound, *fn* is called beyond it. A negative step differences
+        backwards, which moves the trouble to the lower bound. An exception named
+        in *failures* makes the gradient NaN there; any other stops the run.
+
+        **A float32 callable needs a large step**, because its rounding (about
+        6e-8 of the output) is divided by the step. For ``a * grid**0.37`` at
+        ``a = 60``, a step of 1e-3 gives the slope to 0.02 per cent, 1e-4 to one
+        per cent, 1e-5 is six per cent out and 1e-6 wrong by a factor of three.
+        About 2e-5 of the argument's own size is the practical minimum.
     vectorised
         ``False``: a stack of parameter vectors is a loop over *fn* on the host.
         ``True``: *fn* (and a callable *jacobian*) **always** receives every value
@@ -323,12 +347,17 @@ class ForeignFunction:
 
         *output* is the value already computed at this point, so that a
         finite difference costs one call per argument element and not one more.
+        ``None`` spends that one more: what a caller passes when its own copy of
+        the value has been rounded below float64.
         """
         lead, grids, shared, stacks = self._unstack(ndims, grid, values)
         chosen = [index for index, wanted in enumerate(active) if wanted]
         shape = self.output_shape(grids[0].shape)
         if self.jacobian == FINITE_DIFFERENCE:
-            base = np.broadcast_to(np.asarray(output, dtype=np.float64), lead + shape)
+            if output is None:
+                base = self._rows(grids, shared, stacks)
+            else:
+                base = np.broadcast_to(np.asarray(output, dtype=np.float64), lead + shape)
             found = self._differences(
                 chosen, base.reshape((len(grids), *shape)), grids, shared, stacks
             )
@@ -348,11 +377,10 @@ class ForeignFunction:
         points = arrays[0]
         shared = all(n == 1 for n in points.shape[:levels])
         if shared:
-            # A copy, so a routine that scribbles on its input harms only itself.
-            grids = [np.array(points.reshape(points.shape[levels:]))] * count
+            grids = [points.reshape(points.shape[levels:])] * count
         else:
             event = points.shape[levels:]
-            grids = list(np.array(np.broadcast_to(points, lead + event)).reshape((count, *event)))
+            grids = list(np.broadcast_to(points, lead + event).reshape((count, *event)))
         stacks = [
             np.array(np.broadcast_to(array, lead + array.shape[levels:])).reshape(
                 (count, *array.shape[levels:])
@@ -361,13 +389,20 @@ class ForeignFunction:
         ]
         return lead, grids, shared, stacks
 
+    # A routine is free to write to its inputs, as a Fortran one may, so every
+    # call is given its own copy of each: *grids* and *stacks* are shared
+    # between the rows, and between the points of a finite difference.
+
     def _keywords(self, stacks: Sequence[np.ndarray], row: int) -> dict[str, Any]:
         if self.vectorised:
-            return {n: s[row : row + 1] for n, s in zip(self.arguments, stacks, strict=True)}
+            return {n: s[row : row + 1].copy() for n, s in zip(self.arguments, stacks, strict=True)}
         return {
-            name: float(stack[row]) if stack.ndim == 1 else stack[row]
+            name: float(stack[row]) if stack.ndim == 1 else stack[row].copy()
             for name, stack in zip(self.arguments, stacks, strict=True)
         }
+
+    def _stacked(self, stacks: Sequence[np.ndarray]) -> dict[str, Any]:
+        return {name: stack.copy() for name, stack in zip(self.arguments, stacks, strict=True)}
 
     def _rows(
         self, grids: Sequence[np.ndarray], shared: bool, stacks: Sequence[np.ndarray]
@@ -376,15 +411,15 @@ class ForeignFunction:
         count = len(grids)
         shape = self.output_shape(grids[0].shape) if count else self.output_shape(())
         if self.vectorised and shared and count > 1:
-            named = dict(zip(self.arguments, stacks, strict=True))
             try:
-                return self._checked(self.fn(grids[0], **named), (count, *shape))
+                raw = self.fn(grids[0].copy(), **self._stacked(stacks))
+                return self._checked(raw, (count, *shape))
             except self.failures:
                 pass  # one bad row must not take the others with it: go row by row
         result = np.empty((count, *shape), dtype=np.float64)
         for row, grid in enumerate(grids):
             try:
-                raw = self.fn(grid, **self._keywords(stacks, row))
+                raw = self.fn(grid.copy(), **self._keywords(stacks, row))
             except self.failures:
                 result[row] = np.nan
                 continue
@@ -396,7 +431,11 @@ class ForeignFunction:
         return result
 
     def _checked(self, raw: Any, expected: tuple[int, ...]) -> np.ndarray:
-        """*raw* as float64, refused where it is not what was declared."""
+        """A float64 copy of *raw*, refused where it is not what was declared.
+
+        A copy, because the callable may own the array and reuse it: a result
+        sharing that memory would change under whoever holds it.
+        """
         name = self._identity["callable"]
         if isinstance(raw, u.Quantity):
             raise TransformationError(
@@ -415,7 +454,7 @@ class ForeignFunction:
                 f"the foreign callable {name!r} returned dtype {array.dtype}; the declared output "
                 f"is {self.dtype}. Declare dtype= or convert inside the callable."
             )
-        return array.astype(np.float64, copy=False)
+        return array.astype(np.float64, copy=True)
 
     def _differences(
         self,
@@ -481,6 +520,12 @@ class ForeignFunction:
                         f"the foreign Jacobian returned no entry for {name!r}, which is being "
                         f"differentiated; it returned {sorted(supplied)}."
                     )
+                if isinstance(supplied[name], u.Quantity):
+                    raise TransformationError(
+                        f"the foreign Jacobian's entry for {name!r} is a Quantity in "
+                        f"{supplied[name].unit}. Return bare numbers, in the output's declared "
+                        f"unit per the argument's: dropping the unit here would hide a wrong one."
+                    )
                 entry = np.asarray(supplied[name], dtype=np.float64)
                 rowed = (len(range(count)[rows]), *shape, *event)
                 expected = rowed if self.vectorised else rowed[1:]
@@ -493,16 +538,13 @@ class ForeignFunction:
 
         if self.vectorised and shared and count > 1:
             try:
-                fill(
-                    slice(None),
-                    jacobian(grids[0], **dict(zip(self.arguments, stacks, strict=True))),
-                )
+                fill(slice(None), jacobian(grids[0].copy(), **self._stacked(stacks)))
                 return found
             except self.failures:
                 pass
         for row, grid in enumerate(grids):
             try:
-                fill(slice(row, row + 1), jacobian(grid, **self._keywords(stacks, row)))
+                fill(slice(row, row + 1), jacobian(grid.copy(), **self._keywords(stacks, row)))
             except self.failures:
                 for target in found:
                     target[row] = np.nan

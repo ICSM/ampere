@@ -40,6 +40,7 @@ from ampere.core import (
     registered_realisations,
 )
 from ampere.inference import (
+    BlackjaxEngine,
     DynestyEngine,
     EmceeEngine,
     EngineError,
@@ -48,6 +49,7 @@ from ampere.inference import (
     ZeusEngine,
     optimise,
 )
+from ampere.inference._blackjax import supported_backends as blackjax_backends
 
 from .composition import DatasetSpec, NoiseKind, build_likelihood
 from .protocol import (
@@ -282,11 +284,20 @@ def test_every_gradient_free_engine_agrees(
 # -- (d) the refusals ------------------------------------------------------------
 
 
+def _needs_blackjax(backend: ConformanceBackend) -> None:
+    if backend.name not in blackjax_backends():
+        pytest.skip(f"blackjax does not run on the {backend.name!r} backend")
+    if importlib.util.find_spec("blackjax") is None:
+        pytest.skip("blackjax is not installed")
+
+
 class TestWithoutAJacobian:
-    @pytest.mark.parametrize("engine", [NUTSEngine, VIEngine])
+    @pytest.mark.parametrize("engine", [NUTSEngine, VIEngine, BlackjaxEngine])
     def test_the_gradient_engines_refuse(
         self, backend: ConformanceBackend, realised: ForeignPieces, engine: type
     ) -> None:
+        if engine is BlackjaxEngine:
+            _needs_blackjax(backend)
         target = problem(backend, foreign(realised))
         assert target.differentiable is False
         with pytest.raises(EngineError, match="ForeignModel"):
@@ -340,6 +351,19 @@ class TestWithAJacobian:
             warnings.simplefilter("ignore")
             run = VIEngine(target).run(draws=200, steps=600)
         assert np.all(np.isfinite(np.asarray(run["posterior"]["model.temperature"])))
+
+
+def test_blackjax_runs_through_a_jacobian(
+    backend: ConformanceBackend, realised: ForeignPieces
+) -> None:
+    _needs_blackjax(backend)
+    target = problem(backend, foreign(realised, **JACOBIANS["user"][0]))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        run = BlackjaxEngine(target).run(draws=1000)
+    for name, truth in TRUTH.items():
+        draws = np.asarray(run["posterior"][f"model.{name}"])
+        assert abs(draws.mean() - truth) < 5.0 * draws.std(), name
 
 
 def test_the_mode_and_its_covariance(backend: ConformanceBackend, realised: ForeignPieces) -> None:

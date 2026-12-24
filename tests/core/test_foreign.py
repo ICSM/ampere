@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import functools
 import math
 import pickle
@@ -254,3 +255,113 @@ class TestTheModel:
         theta = problem.parameters.pack({"model.norm": 1.1, "model.index": 0.9})
         clone = pickle.loads(pickle.dumps(problem))
         assert clone.log_prob(theta) == problem.log_prob(theta)
+
+
+def scribbled(grid: Any, norm: Any, offset: Any) -> Any:
+    """``norm * grid + offset``, by way of its own input array, as a Fortran routine may."""
+    grid *= 2.0
+    if np.any(norm < 0):
+        raise ArithmeticError("negative norm")
+    return norm * grid / 2.0 + offset
+
+
+def scribbled_stack(grid: Any, norm: Any, offset: Any) -> Any:
+    grid *= 2.0
+    if np.any(norm < 0):
+        raise ArithmeticError("negative norm")
+    flux = norm[:, None] * grid / 2.0 + offset[:, None]
+    norm *= 0.0
+    return flux
+
+
+def scribbled_slopes(grid: Any, norm: Any, offset: Any) -> Any:
+    grid *= 2.0
+    rows = np.shape(norm)
+    return {"norm": np.broadcast_to(grid / 2.0, (*rows, 3)), "offset": np.ones((*rows, 3))}
+
+
+class TestEveryCallHasItsOwnInputs:
+    """A routine that writes to its arguments harms nobody else's evaluation."""
+
+    @pytest.mark.parametrize("vectorised", [False, True])
+    @pytest.mark.parametrize("supplied", [False, True])
+    def test_the_values_and_both_jacobians(self, vectorised: bool, supplied: bool) -> None:
+        call = ForeignFunction(
+            scribbled_stack if vectorised else scribbled,
+            ["norm", "offset"],
+            jacobian=scribbled_slopes if supplied else "finite-difference",
+            step=None if supplied else 1e-6,
+            vectorised=vectorised,
+        )
+        norm, offset = np.array([1.0, 2.0, 3.0]), np.array([0.5])
+        args = (GRID[None], norm, offset)
+        base = call.host_values((1, 0, 0), *args)
+        np.testing.assert_allclose(base, norm[:, None] * GRID + 0.5)
+        by_norm, by_offset = call.host_jacobian((1, 0, 0), (True, True), base, *args)
+        np.testing.assert_allclose(by_norm, np.tile(GRID, (3, 1)), rtol=1e-6)
+        np.testing.assert_allclose(by_offset, np.ones((3, 3)), rtol=1e-6)
+
+    def test_the_row_by_row_retry(self) -> None:
+        call = ForeignFunction(
+            scribbled_stack, ["norm", "offset"], vectorised=True, failures=(ArithmeticError,)
+        )
+        norm = np.array([1.0, -1.0, 2.0])
+        found = call.host_values((1, 0, 0), GRID[None], norm, np.array([0.0]))
+        assert np.isnan(found[1]).all()
+        np.testing.assert_allclose(found[[0, 2]], norm[[0, 2], None] * GRID)
+
+
+class TestTheIdentityOfACallableObject:
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            (np.sin, np.cos),
+            (ctypes.pythonapi.Py_IsInitialized, ctypes.pythonapi.Py_GetVersion),
+            (functools.lru_cache(power), functools.lru_cache(weights)),
+        ],
+        ids=["ufunc", "ctypes", "lru_cache"],
+    )
+    def test_two_of_one_type_differ(self, first: Any, second: Any) -> None:
+        assert callable_identity(first, version="1") != callable_identity(second, version="1")
+        with pytest.warns(UserWarning, match="version="):
+            callable_identity(first)
+
+    def test_a_wrapper_is_followed_to_the_source_it_wraps(self) -> None:
+        wrapped = callable_identity(functools.lru_cache(power), version="1")
+        assert wrapped == callable_identity(power, version="1")
+
+
+def test_a_user_jacobian_in_a_unit_is_refused() -> None:
+    def slopes(grid: Any, norm: float) -> Any:
+        return {"norm": grid * u.mJy}
+
+    call = ForeignFunction(double, ["norm"], jacobian=slopes, version="t")
+    args = (GRID, np.array(2.0))
+    with pytest.raises(TransformationError, match="entry for 'norm' is a Quantity in mJy"):
+        call.host_jacobian((1, 0), (True,), call.host_values((1, 0), *args), *args)
+
+
+def test_a_routine_on_an_instrument_step_is_identified_by_a_buffer_only() -> None:
+    """The documented limit (``lowering.md`` §8.1) and the documented way round it."""
+    from ampere.backends.reference import BlackBody, CalibrationScale
+    from ampere.core import Instrument
+    from ampere.results import provenance_attrs
+
+    class Routine(CalibrationScale):
+        def __init__(self, fn: Any, version: float | None = None) -> None:
+            super().__init__(1.0)
+            self.routine = ForeignFunction(fn, ["norm"], version=str(version))
+            if version is not None:
+                self.register_buffer("routine_version", version)
+
+    def hashes(step: Any) -> tuple[Any, Any]:
+        observed = Spectrum(GRID * u.um, GRID * u.Jy, uncertainty=np.full(3, 0.1) * u.Jy)
+        model = BlackBody(GRID, temperature=st.uniform(50, 50), scale=st.uniform(0, 5))
+        attrs = provenance_attrs(FittingProblem(model, [Dataset(observed, Instrument([step]))]))
+        assert "ampere_foreign_callables" not in attrs
+        return attrs["ampere_model_hash"], attrs["ampere_problem_hash"]
+
+    assert hashes(Routine(single)) == hashes(Routine(double))
+    first, second = hashes(Routine(single, 1.0)), hashes(Routine(double, 2.0))
+    assert first[0] != second[0]
+    assert first[1] != second[1]

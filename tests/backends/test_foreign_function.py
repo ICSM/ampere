@@ -14,10 +14,21 @@ import pickle
 from collections.abc import Callable
 from typing import Any
 
+import astropy.units as u
 import numpy as np
 import pytest
+import scipy.stats as st
 
-from ampere.core import ForeignDerivativeError
+from ampere.core import (
+    Dataset,
+    FittingProblem,
+    ForeignDerivativeError,
+    GaussianFamily,
+    Likelihood,
+    Parameter,
+    Spectrum,
+)
+from ampere.inference import EngineError, NUTSEngine, VIEngine
 
 GRID = np.array([1.0, 2.0, 4.0])
 
@@ -148,3 +159,144 @@ def test_it_pickles(native: Namespace) -> None:
     call = pickle.loads(pickle.dumps(two_channel(native)))
     found = call(native.asarray(GRID), {"norm": 1.0, "coefficients": np.array([1.0, 2.0])})
     np.testing.assert_allclose(np.asarray(found), surface(GRID, 1.0, np.array([1.0, 2.0])))
+
+
+def scribbled(grid: Any, norm: float, offset: float) -> Any:
+    """:func:`line`, by way of its own input array, as a Fortran routine may."""
+    grid *= 2.0
+    return norm * grid / 2.0 + offset
+
+
+def line(grid: Any, norm: float, offset: float) -> Any:
+    return norm * grid + offset
+
+
+def scribbled_stack(grid: Any, norm: Any, offset: Any) -> Any:
+    grid *= 2.0
+    return norm[:, None] * grid / 2.0 + offset[:, None]
+
+
+@pytest.mark.parametrize("vectorised", [False, True])
+def test_a_routine_that_writes_to_its_grid(native: Namespace, vectorised: bool) -> None:
+    grid = native.asarray(GRID)
+    stack = native.asarray(np.array([1.0, 2.0, 3.0]))
+    results = []
+    for fn, kwargs in (
+        (scribbled_stack if vectorised else scribbled, {"vectorised": vectorised}),
+        (line, {}),
+    ):
+        call = native.module.ForeignFunction(
+            fn, ["norm", "offset"], jacobian="finite-difference", step=1e-6, **kwargs
+        )
+
+        def total(pair: Any, call: Any = call) -> Any:
+            return (call(grid, {"norm": pair[0], "offset": pair[1]}) ** 2).sum()
+
+        pairs = native.asarray(np.array([[1.0, 0.5], [2.0, -0.5]]))
+        results.append(
+            [
+                np.asarray(found)
+                for found in (
+                    call(grid, {"norm": 2.0, "offset": 0.5}),
+                    native.vmap(lambda n, call=call: call(grid, {"norm": n, "offset": 0.5}))(stack),
+                    native.grad(total)(pairs[0]),
+                    native.vmap(native.grad(total))(pairs),
+                )
+            ]
+        )
+    for found, expected in zip(*results, strict=True):
+        np.testing.assert_allclose(found, expected, rtol=1e-7)
+
+
+def test_a_callable_that_reuses_its_output_buffer(native: Namespace) -> None:
+    buffer = np.empty((2, GRID.size))
+
+    def reused(grid: Any, norm: Any) -> Any:
+        return np.multiply(norm[:, None], grid, out=buffer)
+
+    call = native.module.ForeignFunction(
+        reused, ["norm"], vectorised=True, jacobian="finite-difference", step=1e-6, version="t"
+    )
+    grid = native.asarray(GRID)
+    batched = native.vmap(lambda n: call(grid, {"norm": n}))
+    first = batched(native.asarray(np.array([1.0, 2.0])))
+    batched(native.asarray(np.array([5.0, 6.0])))
+    np.testing.assert_allclose(np.asarray(first), np.stack([GRID, 2.0 * GRID]))
+    slope = native.vmap(native.grad(lambda n: call(grid, {"norm": n}).sum()))
+    found = np.asarray(slope(native.asarray(np.array([1.0, 2.0]))))
+    np.testing.assert_allclose(found, GRID.sum(), rtol=1e-6)
+
+
+def test_an_integer_grid_does_not_truncate_the_arguments(native: Namespace) -> None:
+    call = native.module.ForeignFunction(fussy, ["norm"])
+    found = np.asarray(call(native.asarray(np.array([1, 2, 4])), {"norm": 0.5}))
+    assert found.dtype == np.float64
+    np.testing.assert_allclose(found, [0.5, 1.0, 2.0])
+
+
+def shallow(grid: Any, norm: float) -> Any:
+    return norm * grid**0.37
+
+
+@pytest.mark.parametrize("step", [1e-3, 1e-5])
+def test_a_float32_problem_keeps_the_difference_in_float64(step: float) -> None:
+    """torch only: a jax problem is float64 throughout."""
+    torch = pytest.importorskip("torch")
+    module = importlib.import_module("ampere.backends.torch")
+    call = module.ForeignFunction(shallow, ["norm"], jacobian="finite-difference", step=step)
+    grid = torch.tensor(GRID, dtype=torch.float32)
+    norm = torch.tensor(60.1, dtype=torch.float32, requires_grad=True)
+    call(grid, {"norm": norm}).sum().backward()
+    assert float(norm.grad) == pytest.approx((GRID**0.37).sum(), rel=1e-6)
+
+
+def _held(native: Namespace, stated: bool | None = None, **kwargs: Any) -> FittingProblem:
+    """A user's model holding a routine, whose author may have forgotten the flag."""
+
+    class Holder(native.module.PortableModel):
+        def __init__(self) -> None:
+            super().__init__(GRID)
+            self.register_parameter(Parameter("norm", st.uniform(0.0, 5.0)))
+            self.routine = self.FOREIGN(fussy, ["norm"], **kwargs)
+            if stated is not None:
+                self.DIFFERENTIABLE = stated
+
+        def _flux(self, grid: Any, context: Any) -> Any:
+            return self.routine(grid, context)
+
+    observed = Spectrum(GRID * u.um, GRID * u.Jy, uncertainty=np.full(3, 0.1) * u.Jy)
+    likelihood = Likelihood(GaussianFamily(), native.module.IndependentNoise())
+    return FittingProblem(Holder(), [Dataset(observed, likelihood=likelihood)])
+
+
+def test_a_model_holding_a_routine_without_a_jacobian_is_not_differentiable(
+    native: Namespace,
+) -> None:
+    forgotten = _held(native)
+    assert forgotten.differentiable is False
+    for engine in (NUTSEngine, VIEngine):
+        with pytest.raises(EngineError, match="Holder"):
+            engine(forgotten)
+    assert _held(native, jacobian="finite-difference", step=1e-6).differentiable is True
+    # Its arguments may all be held fixed: what the author then states is believed.
+    assert _held(native, stated=True).differentiable is True
+
+
+def table(grid: Any, norm: float) -> Any:
+    if not 0.0 <= norm <= 4.0:
+        raise ValueError(f"norm={norm} is outside the table")
+    return norm * grid
+
+
+def test_a_step_out_of_the_support(native: Namespace) -> None:
+    """At an upper bound a negative step stays inside; a positive one leaves it."""
+
+    def slope(step: float) -> float:
+        call = native.module.ForeignFunction(
+            table, ["norm"], jacobian="finite-difference", step=step, failures=(ValueError,)
+        )
+        total = native.grad(lambda n: call(native.asarray(GRID), {"norm": n}).sum())
+        return float(total(native.asarray(np.array(4.0))))
+
+    assert slope(-1e-3) == pytest.approx(GRID.sum(), rel=1e-9)
+    assert np.isnan(slope(1e-3))
