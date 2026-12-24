@@ -42,8 +42,9 @@ amplitude on the head's standard deviations.
 The probe builds its own problem: ``feh`` is held at each object's true node
 value and the Teff prior is the grid's ``U(5000, 8000)``. Each object's
 luminosity and extinction truths are drawn from their priors with a recorded
-seed (:data:`OBJECT_SEED`). The engine is emcee on the reference backend from
-its default start (the optimiser's mode, W7.12), and every fit records
+seed (:data:`OBJECT_SEED`). The engine is emcee on the reference backend,
+started at an eight-start optimiser's mode (:func:`_start` says why not the
+single-start default), and every fit records
 :func:`ampere.results.check_convergence`'s verdict. Unconverged fits are
 reported, never dropped.
 
@@ -136,6 +137,11 @@ FRACTION_PRIOR_SCALE = 0.05
 GP_PRIORS = {"catalogue": (0.05, 1.0), "rvs": (0.01, 0.01)}
 DEFAULT_STEPS = 4000
 DEFAULT_BURN_IN = 2000
+#: Starts of the optimiser that places the walkers (:func:`_start`).
+STARTS = 8
+#: The coefficients' starting ball, in their prior's standard deviations: the
+#: data hold them far tighter than the prior does.
+COEFFICIENT_BALL = 0.02
 
 
 # -- training -----------------------------------------------------------------
@@ -418,6 +424,56 @@ def _revision() -> str:
         return "unknown"
 
 
+def _start(
+    problem: FittingProblem, engine: Any, holdout: str, index: int, model: str, output: Path
+) -> tuple[np.ndarray, str]:
+    """Where the walkers start: an eight-start optimum, never the single-start default.
+
+    The ensemble's default start is one scipy start from one prior draw
+    (W7.12). On the sixteen-dimensional ``coefficients`` problem the smoke test
+    saw it stop 2360 log units below the mode, at 7494 K for a 5100 K star with
+    coefficients of twenty standard deviations, and the walkers stayed there.
+    So: ``optimise(problem, starts=8)`` for the three models without
+    coefficients, and for the coefficient models the eight-start optimum of the
+    same object's ``none`` problem with the coefficients in a small ball about
+    zero -- the order a user would work in, and one that needs no truth.
+
+    The positions are built here and passed as an array. A supplied
+    :class:`~ampere.results.Optimum` is a plain ball, and a mode on a bound
+    collapses the ball in that coordinate; an ensemble with no spread in a
+    coordinate can never move in it. Such a coordinate starts from the prior
+    instead, as the engine's own default (mixed) start does.
+    """
+    from ampere.inference import EmceeEngine, optimise
+
+    carried = model.startswith("coefficients")
+    plain = build_problem(holdout, index, "none", output) if carried else problem
+    optimum = optimise(plain, method="scipy", starts=STARTS)
+    count = engine.walkers
+    base = np.asarray(EmceeEngine(plain, walkers=count).initial_positions(count, around=optimum))
+    rng = np.random.default_rng([OBJECT_SEED, HOLDOUTS.index(holdout), index, 1])
+    column = {name: base[:, i] for i, name in enumerate(plain.parameters.free_names)}
+    from_prior = []
+    for name, values in column.items():
+        if np.ptp(values) < 1e-9 * (1.0 + abs(float(values.mean()))):
+            column[name] = np.array([float(plain.sample_prior(rng)[name]) for _ in range(count)])
+            from_prior.append(name)
+    positions = np.empty((count, problem.free_size))
+    for i, name in enumerate(problem.parameters.free_names):
+        if name in column:
+            positions[:, i] = column[name]
+        elif name == "model.error_scale":
+            positions[:, i] = np.exp(COEFFICIENT_BALL * rng.standard_normal(count))
+        else:
+            positions[:, i] = COEFFICIENT_BALL * rng.standard_normal(count)
+    how = f"optimise(starts={STARTS})"
+    if carried:
+        how = f"the none problem's {how}, coefficients in a ball of {COEFFICIENT_BALL} about zero"
+    if from_prior:
+        how += f"; from the prior (mode on a bound): {', '.join(from_prior)}"
+    return positions, how
+
+
 def result_path(output: Path, holdout: str, index: int, model: str) -> Path:
     return output / "fits" / holdout / f"{index:02d}_{model}.json"
 
@@ -455,7 +511,8 @@ def fit_one(
     try:
         problem = build_problem(holdout, index, model, output)
         engine = EmceeEngine(problem, **({} if walkers is None else {"walkers": walkers}))
-        run = engine.run(steps, burn_in=burn_in)
+        initial, record["start"] = _start(problem, engine, holdout, index, model, output)
+        run = engine.run(steps, burn_in=burn_in, initial=initial)
         posterior = run["posterior"].dataset
         verdict = check_convergence(run)
         record.update(
