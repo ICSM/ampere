@@ -100,7 +100,10 @@ class NumpyroEngine(Engine):
         not. ``"sa"`` treats a zero-density point as one of a very large finite
         potential, so that it is rejected rather than kept in the population.
     method
-        ``"sa"`` (default), ``"barker"`` or ``"nested"``. See :data:`METHODS`.
+        ``"sa"``, ``"barker"`` or ``"nested"``; required. See :data:`METHODS`.
+        There is no default: ``sa`` is gradient-free and slow, needing a long
+        warm-up and thinning, so it should be chosen knowingly. A call without
+        one raises :class:`~ampere.inference.EngineError`.
     cache_size
         See :class:`~ampere.inference.engine.Engine`.
 
@@ -141,14 +144,18 @@ class NumpyroEngine(Engine):
         self,
         problem: FittingProblem,
         *,
-        method: str = "sa",
+        method: str | None = None,
         cache_size: int = DEFAULT_CACHE_SIZE,
     ) -> None:
-        if method not in METHODS:
+        if method is None or method not in METHODS:
             known = "; ".join(f"{name!r} -- {what}" for name, what in sorted(METHODS.items()))
+            problem_with_it = (
+                "needs a method= and has no default"
+                if method is None
+                else f"does not know the method {method!r}"
+            )
             raise EngineError(
-                f"{self.NAME} does not know the method {method!r}. Available: {known}. NUTS is "
-                f"NUTSEngine's."
+                f"{self.NAME} {problem_with_it}. Available: {known}. NUTS is NUTSEngine's."
             )
         self.method = str(method)
         #: Read by ``Engine.__init__``'s ``check_engine``: per method, not per class.

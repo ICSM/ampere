@@ -222,6 +222,13 @@ class TestRefusals:
         with pytest.raises(EngineError, match="'barker'"):
             NumpyroEngine(small_problem(), method="nuts")
 
+    def test_no_method(self) -> None:
+        with pytest.raises(EngineError, match="has no default") as error:
+            NumpyroEngine(small_problem())
+        for name, what in NUMPYRO_METHODS.items():
+            assert f"{name!r} -- {what}" in str(error.value)
+        assert "NUTSEngine" in str(error.value)
+
     def test_a_reference_problem(self) -> None:
         from ampere.backends import reference
 
@@ -231,7 +238,7 @@ class TestRefusals:
             seed=SEED,
         )
         with pytest.raises(EngineError, match="'reference' backend"):
-            NumpyroEngine(problem)
+            NumpyroEngine(problem, method="sa")
 
     @pytest.mark.parametrize(
         ("method", "options"),
@@ -243,7 +250,7 @@ class TestRefusals:
 
     def test_no_draws(self) -> None:
         with pytest.raises(EngineError, match="at least one draw"):
-            NumpyroEngine(small_problem()).run()
+            NumpyroEngine(small_problem(), method="sa").run()
 
     def test_nested_without_jaxns_says_how_to_install_it(
         self, monkeypatch: pytest.MonkeyPatch

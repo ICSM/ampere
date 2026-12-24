@@ -1241,7 +1241,9 @@ marginal likelihood.
 
 `NumpyroEngine(method=)` joins the engine list, jax-only like
 `BlackjaxEngine` and reaching the problem the same way, through §10a's
-realisation. `sa` and `barker` consume `log_prob_unconstrained` alone and are
+realisation. `method=` is required and has no default (`sa` is gradient-free
+and slow, so it is chosen knowingly); a call without it is an `EngineError`
+listing the methods. `sa` and `barker` consume `log_prob_unconstrained` alone and are
 Markov chains; `sa` uses no gradient, so it does not require
 `differentiable=True`. `nested` (numpyro's jaxns wrapper) needs the prior and
 likelihood apart, which §10a's mandatory surface does not offer: it takes the

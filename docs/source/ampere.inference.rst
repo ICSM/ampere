@@ -154,9 +154,11 @@ numpyro's other kernels, on jax
 :class:`~ampere.inference.NumpyroEngine` (the ``jax`` extra) takes
 ``method=`` as the blackjax driver does, and runs three of numpyro's kernels
 over the same jax problem. NUTS stays
-:class:`~ampere.inference.NUTSEngine`'s.
+:class:`~ampere.inference.NUTSEngine`'s. ``method=`` has no default, because
+``sa`` is gradient-free and slow, needing a long warm-up and thinning, so it
+should be chosen knowingly.
 
-* ``method="sa"`` (the default) — Sample Adaptive MCMC, **gradient-free**: one
+* ``method="sa"`` — Sample Adaptive MCMC, **gradient-free**: one
   density evaluation per step and a proposal built from a population of
   earlier states. It does not require ``problem.differentiable``, only that
   jax can trace the problem. It moves slowly, so give it a long ``warmup`` and
