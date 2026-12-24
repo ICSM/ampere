@@ -514,6 +514,8 @@ class TestThePyphotLibraries:
 def test_every_backend_builds_the_same_step(backend: str, any_library: FilterLibrary) -> None:
     pytest.importorskip(backend)
     module = pytest.importorskip(f"ampere.backends.{backend}")
+    if backend == "jax":
+        module.configure_x64()
     names = ["2MASS/2MASS.J", "IRAS/IRAS.60mu", "ALMA/ALMA.B8"]
     grid = np.geomspace(0.9, 1500.0, 4000)
     native = module.SyntheticPhotometry.from_library(names, grid, library=any_library)
