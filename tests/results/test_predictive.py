@@ -1,0 +1,219 @@
+"""W8.17: the posterior predictive check in observation space.
+
+The reference problem is linear and Gaussian, ``y = X w + e``, whose posterior
+is known in closed form, so a posterior can be handed to the check exactly,
+inflated, or fitted by a real engine. What the check must not do is pass
+everything, so the rows come in pairs: the exact posterior is not rejected and
+one nine times too broad in covariance is. Every draw is seeded.
+
+The p-value is close to uniform only when the parameters are few beside the
+data (the uniformity row has 1 against 60), and has power against a broad
+posterior only when they are not (the inflation row has 16 against 32).
+"""
+
+from __future__ import annotations
+
+import warnings
+from typing import Any
+
+import astropy.units as u
+import matplotlib
+import numpy as np
+import pytest
+import scipy.stats as st
+from test_joint_pointwise import _problem as joint_problem
+
+matplotlib.use("Agg")
+
+from ampere.core import (
+    Dataset,
+    FittingProblem,
+    Model,
+    Parameter,
+    Spectrum,
+)
+from ampere.core.exceptions import ResultsError
+from ampere.inference import EmceeEngine
+from ampere.results import (
+    ResultsWarning,
+    calibration_dataset,
+    attach_calibration,
+    emit,
+    figure_metadata,
+    from_netcdf,
+    plot_predictive_check,
+    plot_sbc_ranks,
+    predictive_check,
+    to_netcdf,
+)
+
+SIGMA = 0.5
+PRIOR_SD = 10.0
+
+
+class Linear(Model):
+    """``X w`` on a fixed design."""
+
+    def __init__(self, design: np.ndarray) -> None:
+        self.design = design
+        self.register_buffer("grid", np.arange(1.0, len(design) + 1), unit=u.um)
+        self.register_parameter(
+            Parameter("w", st.norm(0.0, PRIOR_SD), shape=(design.shape[1],))
+        )
+
+    def evaluate(self, **values: Any) -> Spectrum:
+        ctx = self.context(values)
+        return Spectrum(ctx["grid"] * u.um, (self.design @ ctx["w"]) * u.Jy)
+
+
+def spectrum(values: np.ndarray) -> Spectrum:
+    n = len(values)
+    return Spectrum(
+        np.arange(1.0, n + 1) * u.um,
+        values * u.Jy,
+        uncertainty=np.full(n, SIGMA) * u.Jy,
+    )
+
+
+def linear(n: int, k: int, seed: int) -> tuple[FittingProblem, np.ndarray, np.ndarray]:
+    """A seeded problem with its exact posterior mean and covariance."""
+    rng = np.random.default_rng(seed)
+    design = rng.normal(size=(n, k))
+    data = design @ rng.normal(size=k) + SIGMA * rng.normal(size=n)
+    covariance = np.linalg.inv(design.T @ design / SIGMA**2 + np.eye(k) / PRIOR_SD**2)
+    mean = covariance @ design.T @ data / SIGMA**2
+    problem = FittingProblem(Linear(design), [Dataset(spectrum(data))], seed=seed)
+    return problem, mean, covariance
+
+
+def run_of(problem: FittingProblem, thetas: np.ndarray) -> Any:
+    """A one-chain run holding *thetas*, scored."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ResultsWarning)
+        return emit(problem, thetas[None], [problem.evaluate(t) for t in thetas])
+
+
+def exact_run(n: int, k: int, seed: int, *, inflate: float = 1.0, size: int = 200) -> Any:
+    problem, mean, covariance = linear(n, k, seed)
+    thetas = np.random.default_rng(seed + 1).multivariate_normal(
+        mean, inflate * covariance, size=size
+    )
+    return problem, run_of(problem, thetas)
+
+
+class TestCalibrationOfTheCheck:
+    def test_exact_posterior_gives_uniform_p_values(self) -> None:
+        """200 seeds, 1 parameter against 60 points; KS against U(0,1)."""
+        values = []
+        for seed in range(200):
+            problem, run = exact_run(60, 1, seed, size=100)
+            values.append(predictive_check(run, problem, draws=100).p_value["total"])
+        assert st.kstest(values, "uniform").pvalue > 0.01
+
+    def test_covariance_inflated_ninefold_is_overdispersed(self) -> None:
+        for seed in range(5):
+            problem, broad = exact_run(32, 16, seed, inflate=9.0)
+            check = predictive_check(broad, problem, draws=200)
+            assert check.verdict["total"] == "overdispersed"
+            assert check.p_value["total"] < 0.002  # threshold is 0.01
+            assert check.median_difference["total"] > 30.0
+
+    def test_the_same_problem_with_its_exact_posterior_is_not(self) -> None:
+        for seed in range(5):
+            problem, run = exact_run(32, 16, seed)
+            check = predictive_check(run, problem, draws=200)
+            assert check.verdict["total"] == "ok"
+            assert check.p_value["total"] > 0.05
+
+    def test_an_emcee_run_goes_through_the_same_function(self) -> None:
+        problem, _, _ = linear(40, 2, 3)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResultsWarning)
+            run = EmceeEngine(problem, walkers=12).run(600, burn_in=300)
+        check = predictive_check(run, problem, draws=200)
+        assert check.verdict["total"] == "ok"
+        assert check.n_draws == 200
+        assert check.n_failed == 0
+
+
+class TestTheDiscrepancies:
+    def test_replicates_and_observations_are_scored_alike(self) -> None:
+        """D_obs is -2 x the stored log-likelihood; D_rep is chi-square + const."""
+        problem, run = exact_run(400, 1, 7, size=100)
+        check = predictive_check(run, problem, draws=50)
+        picked = run["calibration"]["predictive_draw_index"].values
+        stored = run["log_likelihood"]["default"].values[0, picked]
+        np.testing.assert_allclose(check.d_obs["default"], -2.0 * stored)
+        constant = 400 * np.log(2.0 * np.pi * SIGMA**2)
+        chi_square = check.d_rep["default"] - constant
+        # chi^2 on 400: mean 400, sd 28; 50 draws put the mean within 20 of it.
+        assert abs(chi_square.mean() - 400.0) < 20.0
+
+    def test_an_unscored_run_gives_the_same_answer(self) -> None:
+        problem, run = exact_run(32, 3, 11, size=100)
+        stored = predictive_check(run, problem, draws=60, rng=np.random.default_rng(5))
+        assert run["calibration"].attrs["ampere_predictive_d_obs_source"] == "stored"
+        run.attrs["ampere_sbi_scored"] = 0
+        evaluated = predictive_check(run, problem, draws=60, rng=np.random.default_rng(5))
+        assert run["calibration"].attrs["ampere_predictive_d_obs_source"] == "evaluated"
+        np.testing.assert_allclose(evaluated.d_obs["total"], stored.d_obs["total"])
+        np.testing.assert_allclose(evaluated.d_rep["total"], stored.d_rep["total"])
+
+    def test_the_total_is_the_sum_over_datasets(self) -> None:
+        rng = np.random.default_rng(1)
+        design = rng.normal(size=(20, 2))
+        datasets = [
+            Dataset(spectrum(design @ np.ones(2) + SIGMA * rng.normal(size=20)), label=label)
+            for label in ("a", "b")
+        ]
+        problem = FittingProblem(Linear(design), datasets, seed=1)
+        run = run_of(problem, np.ones((40, 2)) + 0.05 * rng.normal(size=(40, 2)))
+        check = predictive_check(run, problem, draws=40)
+        assert list(check.p_value) == ["a", "b", "total"]
+        np.testing.assert_allclose(check.d_rep["total"], check.d_rep["a"] + check.d_rep["b"])
+        np.testing.assert_allclose(check.d_obs["total"], check.d_obs["a"] + check.d_obs["b"])
+
+    def test_a_joint_noise_group_is_one_entry(self) -> None:
+        problem = joint_problem()
+        theta = problem.parameters.pack({"model.pmra": 1.0, "model.pmdec": -1.0})
+        run = run_of(problem, np.stack([theta] * 10))
+        check = predictive_check(run, problem, draws=10)
+        assert list(check.p_value) == ["astrom", "total"]
+        np.testing.assert_allclose(check.d_obs["total"], check.d_obs["astrom"])
+        assert np.all(np.isfinite(check.d_rep["astrom"]))
+
+
+class TestTheGroup:
+    def test_it_sits_beside_sbc_variables_and_survives_them(self, tmp_path: Any) -> None:
+        problem, run = exact_run(32, 2, 4, size=60)
+        ranks = calibration_dataset(
+            np.zeros((5, 2), dtype=int), ["a", "b"], posterior_draws=10, route="refit"
+        )
+        attach_calibration(run, ranks)
+        predictive_check(run, problem, draws=30)
+        assert {"ranks", "predictive_p_value"} <= set(run["calibration"].dataset.data_vars)
+        # A second calibration keeps the predictive check; a second check replaces itself.
+        attach_calibration(run, ranks)
+        assert run["calibration"].dataset["predictive_d_obs"].sizes["predictive_draw"] == 30
+        predictive_check(run, problem, draws=20)
+        assert run["calibration"].dataset["predictive_d_obs"].sizes["predictive_draw"] == 20
+        path = tmp_path / "run.nc"
+        to_netcdf(run, path)
+        stored = from_netcdf(path)["calibration"].dataset
+        assert str(stored["predictive_verdict"].values[-1]) in ("ok", "overdispersed")
+
+    def test_the_figure_and_the_refusals(self) -> None:
+        problem, run = exact_run(32, 2, 4, size=60)
+        with pytest.raises(ResultsError, match="predictive_check"):
+            plot_predictive_check(run)
+        check = predictive_check(run, problem, draws=30)
+        figure = plot_predictive_check(run)
+        metadata = figure_metadata(figure)
+        assert metadata["total.predictive_verdict"] == check.verdict["total"]
+        with pytest.raises(ResultsError, match="calibration"):
+            plot_sbc_ranks(run)
+        other, _, _ = linear(32, 2, 99)
+        with pytest.raises(ResultsError, match="different problem"):
+            predictive_check(run, other)
+        with pytest.raises(ResultsError, match="at least one"):
+            predictive_check(run, problem, draws=0)

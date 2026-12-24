@@ -86,6 +86,7 @@ __all__ = [
     "plot_anomaly_score",
     "plot_corner",
     "plot_coverage",
+    "plot_predictive_check",
     "plot_gp_localisation",
     "plot_posterior_predictive",
     "plot_residuals",
@@ -1447,6 +1448,67 @@ def plot_anomaly_score(
 MAX_RANK_PANELS = 40
 
 
+def plot_predictive_check(
+    result: Any, *, datasets: Sequence[str] | None = None, **kwargs: Any
+) -> Any:
+    """``D_obs`` against ``D_rep``, one panel per dataset and one for the total.
+
+    Draws what :func:`~ampere.results.predictive_check` wrote into the
+    ``calibration`` group: one point per posterior draw, with the diagonal
+    ``D_obs = D_rep``. The p-value ``P(D_rep >= D_obs)`` is the fraction of
+    points on or above the line with ``D_obs`` on the horizontal axis, so a
+    cloud to the right of it is a posterior that fits the observation worse
+    than its own replicates.
+
+    Parameters
+    ----------
+    result
+        A run carrying a predictive check, or its ``calibration`` group.
+    datasets
+        Which entries to draw (``"total"`` among them); all by default.
+    **kwargs
+        Forwarded to the scatter artist.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        With :func:`~ampere.results.figure_metadata` carrying each entry's
+        p-value and verdict.
+    """
+    children = getattr(result, "children", None)
+    group = result
+    if children is not None and CALIBRATION_GROUP in children:
+        group = result[CALIBRATION_GROUP].dataset
+    if "predictive_d_obs" not in getattr(group, "data_vars", {}):
+        raise ResultsError(
+            f"this plot draws the posterior predictive check in the {CALIBRATION_GROUP!r} "
+            f"group and there is none. Call ampere.results.predictive_check(run, problem) first."
+        )
+    available = [str(name) for name in np.asarray(group.coords["predictive_dataset"].values)]
+    labels = _p.select_datasets(available, datasets, what="predictive check")
+    figure, axes = _p.grid_axes(1, len(labels), size=(4.0, 3.8))
+    marker = {"s": 8, "alpha": 0.6, **kwargs}
+    for index, label in enumerate(labels):
+        panel = axes[0, index]
+        entry = group.sel(predictive_dataset=label)
+        observed = np.asarray(entry["predictive_d_obs"].values, dtype=float)
+        replicated = np.asarray(entry["predictive_d_rep"].values, dtype=float)
+        p_value = float(entry["predictive_p_value"].values)
+        verdict = str(entry["predictive_verdict"].values)
+        finite = np.concatenate([observed, replicated])
+        finite = finite[np.isfinite(finite)]
+        limits = [float(finite.min()), float(finite.max())]
+        panel.plot(limits, limits, color="0.5", linestyle="--", linewidth=0.9)
+        panel.scatter(observed, replicated, **marker)
+        panel.set_xlabel("D_obs")
+        panel.set_ylabel("D_rep")
+        panel.set_title(f"{label}: p = {p_value:.3g} ({verdict})", fontsize="small")
+        _p.attach_metadata(figure, f"{label}.predictive_p_value", f"{p_value:.6g}")
+        _p.attach_metadata(figure, f"{label}.predictive_verdict", verdict)
+    figure.tight_layout()
+    return figure
+
+
 def _calibration_of(result: Any) -> Any:
     """A calibration group, from either the group itself or the run holding it.
 
@@ -1460,7 +1522,9 @@ def _calibration_of(result: Any) -> Any:
         return result
     children = getattr(result, "children", None)
     if children is not None and CALIBRATION_GROUP in children:
-        return result[CALIBRATION_GROUP].dataset
+        # A group holding only a predictive check has no ranks to draw.
+        if "ranks" in result[CALIBRATION_GROUP].dataset.data_vars:
+            return result[CALIBRATION_GROUP].dataset
     raise ResultsError(
         f"this plot draws a {CALIBRATION_GROUP!r} group and was given a "
         f"{type(result).__name__} that is neither one nor a run carrying one. Compute it with "

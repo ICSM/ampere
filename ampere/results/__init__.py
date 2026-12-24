@@ -150,6 +150,7 @@ from .plots import (
     plot_anomaly_score,
     plot_corner,
     plot_coverage,
+    plot_predictive_check,
     plot_gp_localisation,
     plot_posterior_predictive,
     plot_residuals,
@@ -168,6 +169,12 @@ from .population import (
     effective_sample_sizes,
     fit_population,
     runs_from_netcdf_directory,
+)
+from .predictive import (
+    PREDICTIVE_P_THRESHOLD,
+    PREDICTIVE_STREAM,
+    PredictiveCheck,
+    predictive_check,
 )
 from .provenance import (
     ATTR_PREFIX,
@@ -329,6 +336,11 @@ __all__ = [
     "plot_anomaly_score",
     "plot_corner",
     "plot_coverage",
+    "plot_predictive_check",
+    "PREDICTIVE_P_THRESHOLD",
+    "PREDICTIVE_STREAM",
+    "PredictiveCheck",
+    "predictive_check",
     "plot_gp_localisation",
     "plot_posterior_predictive",
     "plot_residuals",
