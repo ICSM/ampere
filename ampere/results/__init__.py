@@ -99,9 +99,11 @@ from .compare import (
     BridgeEvidence,
     Evidence,
     EvidenceTable,
+    SavageDickey,
     attach_evidence,
     bridge_evidence,
     evidence_table,
+    savage_dickey,
 )
 from .derived import (
     COMPONENTS,
@@ -311,6 +313,7 @@ __all__ = [
     "ResultsError",
     "ResultsWarning",
     "RunColumns",
+    "SavageDickey",
     "StartSummary",
     "TrainingSet",
     "WhitenessTest",
@@ -379,6 +382,7 @@ __all__ = [
     "replace_observations",
     "residual_whiteness",
     "runs_from_netcdf_directory",
+    "savage_dickey",
     "sbc",
     "separation_binned_autocorrelation",
     "spec_hashes",

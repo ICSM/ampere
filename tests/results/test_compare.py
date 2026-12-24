@@ -27,6 +27,7 @@ from ampere.results import (
     emit,
     evidence_table,
     from_netcdf,
+    savage_dickey,
     to_netcdf,
 )
 
@@ -315,3 +316,118 @@ class TestTheBridge:
         spoiled["sample_stats"] = stats
         with pytest.raises(ResultsError, match=r"1 stored draw.*burn-in"):
             bridge_evidence(spoiled, target)
+
+
+class Tilted(Line):
+    """:class:`Line` with another likelihood: the same names, not nested."""
+
+    def evaluate(self, **values: Any) -> Spectrum:
+        base = super().evaluate(**values)
+        return base.with_values(np.asarray(base.values) * 1.01)
+
+
+class NoOffset(Model):
+    """:class:`Line` without the offset, rather than with it fixed."""
+
+    def __init__(self) -> None:
+        self.register_buffer("x", GRID, unit=u.um)
+        self.register_parameter(Parameter("slope", st.norm(*PRIOR["slope"])))
+
+    def evaluate(self, **values: Any) -> Spectrum:
+        c = self.context(values)
+        return Spectrum(c["x"] * u.um, c["slope"] * c["x"] * u.Jy)
+
+
+class TestSavageDickey:
+    @pytest.mark.parametrize("value", [0.7, 0.2, 0.0])
+    def test_the_conjugate_ratio(self, wide: Any, value: float) -> None:
+        target, run = wide
+        result = savage_dickey(run, target, problem(offset=value))
+        exact = conjugate(offset=value)[0] - conjugate()[0]
+        assert result.fixed == {"model.offset": value}
+        assert result.log_prior_density == pytest.approx(st.norm(*PRIOR["offset"]).logpdf(value))
+        assert result.log_bayes_factor_err < 0.25
+        assert abs(result.log_bayes_factor - exact) < 4.0 * result.log_bayes_factor_err
+
+    def test_the_error_describes_the_scatter(self) -> None:
+        """Forty independent runs: the error is neither too small nor padded."""
+        target, nested = problem(), problem(offset=0.0)
+        exact = conjugate(offset=0.0)[0] - conjugate()[0]
+        pulls = []
+        for seed in range(40):
+            result = savage_dickey(exact_run(target, draws=1000, seed=seed), target, nested)
+            pulls.append((result.log_bayes_factor - exact) / result.log_bayes_factor_err)
+        assert 0.5 < np.sqrt(np.mean(np.square(pulls))) < 1.4
+
+    def test_a_logarithmic_coordinate(self) -> None:
+        """A positive prior: the ratio must not depend on the Jacobian of the map."""
+        prior = st.lognorm(0.5, scale=2.0)
+        target = problem(slope=prior, offset=0.0)
+        nested = problem(slope=1.95, offset=0.0)
+        nodes = np.linspace(1.0, 3.0, 8001)
+        log_p = np.array([target.log_prob([node]) for node in nodes])
+        density = np.exp(log_p - log_p.max())
+        log_z = math.log(np.trapezoid(density, nodes)) + log_p.max()
+        cdf = np.cumsum(density)
+        uniform = np.random.default_rng(9).uniform(size=(2, 2000))
+        theta = np.interp(uniform, cdf / cdf[-1], nodes)[..., None]
+        run = emit(target, theta, [[target.evaluate(row) for row in chain] for chain in theta])
+        result = savage_dickey(run, target, nested)
+        exact = nested_log_likelihood(nested) - log_z
+        assert abs(result.log_bayes_factor - exact) < 4.0 * result.log_bayes_factor_err
+
+    def test_the_narrow_evidence_enters_the_table(self, wide: Any) -> None:
+        target, run = wide
+        ratio = savage_dickey(run, target, problem(offset=0.0))
+        wide_run = with_evidence(run, conjugate()[0], 0.05)
+        table = evidence_table({"wide": wide_run, "narrow": ratio.evidence(wide_run)})
+        assert table.evidences["narrow"].method == "savage_dickey"
+        factor = table.bayes_factor("narrow", "wide")
+        assert factor.log_bayes_factor == pytest.approx(ratio.log_bayes_factor)
+        with pytest.raises(ResultsError, match="not the wider model's"):
+            ratio.evidence(ratio.evidence(wide_run))
+
+    def test_a_parameter_the_narrow_model_lacks(self, wide: Any) -> None:
+        target, run = wide
+        lacking = FittingProblem(NoOffset(), [Dataset(observed(), label="spec")], seed=SEED)
+        with pytest.raises(ResultsError, match=r"at=\{'model.offset': value\}"):
+            savage_dickey(run, target, lacking)
+        given = savage_dickey(run, target, lacking, at={"model.offset": 0.0})
+        fixed = savage_dickey(run, target, problem(offset=0.0))
+        assert given.log_bayes_factor == pytest.approx(fixed.log_bayes_factor)
+        with pytest.raises(ResultsError, match="not nested"):
+            savage_dickey(run, target, lacking, at={"model.offset": 0.5})
+
+    def test_what_is_not_nested_is_refused(self, wide: Any) -> None:
+        target, run = wide
+        tilted = FittingProblem(Tilted(offset=0.0), [Dataset(observed(), label="spec")], seed=SEED)
+        with pytest.raises(ResultsError, match=r"not nested.*likelihoods differ"):
+            savage_dickey(run, target, tilted)
+        with pytest.raises(ResultsError, match=r"not nested.*priors differ"):
+            savage_dickey(run, target, problem(slope=st.norm(1.5, 2.0), offset=0.0))
+        with pytest.raises(ResultsError, match=r"different data.*'spec'"):
+            savage_dickey(run, target, problem(data=DATA + 0.1, offset=0.0))
+        with pytest.raises(ResultsError, match="nothing to test"):
+            savage_dickey(run, target, problem())
+
+    def test_a_value_no_draw_reaches_is_refused(self, wide: Any) -> None:
+        target, run = wide
+        with pytest.raises(ResultsError, match=r"effective draw.*bridge_evidence"):
+            savage_dickey(run, target, problem(offset=4.0))
+
+    def test_a_value_on_or_beyond_the_edge_of_the_prior(self) -> None:
+        target = problem(slope=st.uniform(1.0, 2.0), offset=0.0)
+        rng = np.random.default_rng(2)
+        theta = rng.normal(2.05, 0.05, size=(2, 200, 1))
+        run = emit(target, theta, [[target.evaluate(row) for row in chain] for chain in theta])
+        with pytest.raises(ResultsError, match="edge of its prior"):
+            savage_dickey(run, target, problem(slope=1.0, offset=0.0))
+        with pytest.raises(ResultsError, match="no finite density"):
+            savage_dickey(run, target, problem(slope=0.5, offset=0.0))
+
+
+def nested_log_likelihood(target: FittingProblem) -> float:
+    """The evidence of a model with nothing free, straight from the data."""
+    c = {p.name: p.value for p in target.parameters}
+    predicted = c["model.slope"] * GRID + c["model.offset"]
+    return float(st.norm(predicted, SIGMA).logpdf(DATA).sum())

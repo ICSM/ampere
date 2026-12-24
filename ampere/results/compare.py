@@ -42,7 +42,7 @@ from .derived import _require_same_problem, _stored_thetas
 from .diagnostics import require_scored
 from .emission import SAMPLE_STATS_GROUP
 from .plots import ResultsWarning
-from .provenance import ATTR_PREFIX
+from .provenance import ATTR_PREFIX, hash_container, hash_of, problem_fingerprint
 
 __all__ = [
     "EVIDENCE_METHODS",
@@ -51,9 +51,11 @@ __all__ = [
     "BridgeEvidence",
     "Evidence",
     "EvidenceTable",
+    "SavageDickey",
     "attach_evidence",
     "bridge_evidence",
     "evidence_table",
+    "savage_dickey",
 ]
 
 #: The named random sub-stream (``lowering.md`` §9.2) of the bridge's proposal.
@@ -65,6 +67,14 @@ MAX_PROPOSAL_DRAWS = 5000
 
 #: A bridge error above this is itself unreliable, and warns.
 BRIDGE_ERROR_WARNING = 0.3
+
+#: Effective draws within the kernel's reach of the fixed value that a density
+#: estimate must rest on.
+MIN_DRAWS_NEAR_POINT = 10.0
+
+#: Largest disagreement, in nats, allowed between the two problems' densities
+#: when ``savage_dickey`` checks that one is nested in the other.
+NESTING_TOLERANCE = 1e-3
 
 #: The values of ``ampere_evidence_method`` and what each says about the number
 #: beside it. This is the one place in the code the vocabulary is defined.
@@ -676,3 +686,325 @@ def _effective_size(series: np.ndarray, points: np.ndarray) -> float:
             "estimated. Run the sampler for longer."
         )
     return max(1.0, min(kish, autocorrelated, float(series.size)))
+
+
+# ---------------------------------------------------------------------------
+# Savage-Dickey
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class SavageDickey:
+    """The result of :func:`savage_dickey`.
+
+    Attributes
+    ----------
+    log_bayes_factor, log_bayes_factor_err
+        ``ln(Z_narrow / Z_wide)`` and its error: positive favours holding the
+        parameters fixed.
+    fixed
+        The parameters the narrower model fixes, and their values.
+    log_posterior_density, log_prior_density
+        The two log densities whose difference is the Bayes factor, at the
+        fixed values and in the parameters' own coordinates.
+    sampling_err, smoothing_err
+        The two parts of the error, added in quadrature.
+    n_effective
+        How many effective draws lie within the kernel's reach of the point.
+    wide_problem_hash, narrow_problem_hash, data_hash, data_hashes
+        What was compared.
+    """
+
+    log_bayes_factor: float
+    log_bayes_factor_err: float
+    fixed: Mapping[str, Any]
+    log_posterior_density: float
+    log_prior_density: float
+    sampling_err: float
+    smoothing_err: float
+    n_effective: float
+    wide_problem_hash: str
+    narrow_problem_hash: str
+    data_hash: str
+    data_hashes: Mapping[str, str]
+
+    def evidence(self, wide: Any) -> Evidence:
+        """The narrower model's evidence, given the wider one's.
+
+        *wide* is the wider model's run, carrying an evidence, or an
+        :class:`Evidence` of it. The result enters :func:`evidence_table`.
+        """
+        known = wide if isinstance(wide, Evidence) else Evidence.from_run(wide, name="the wide run")
+        if known.problem_hash != self.wide_problem_hash:
+            raise ResultsError(
+                "that evidence is not the wider model's: its problem hash differs from the one "
+                "this Savage-Dickey ratio was computed over."
+            )
+        return Evidence(
+            known.log_evidence + self.log_bayes_factor,
+            math.hypot(known.log_evidence_err, self.log_bayes_factor_err),
+            "savage_dickey",
+            self.data_hash,
+            self.data_hashes,
+            self.narrow_problem_hash,
+        )
+
+
+def savage_dickey(
+    run: Any,
+    problem: FittingProblem,
+    narrow: FittingProblem,
+    *,
+    at: Mapping[str, Any] | None = None,
+) -> SavageDickey:
+    r"""The Bayes factor of a model nested in the one that was fitted.
+
+    If the narrower model is the wider with parameters :math:`\phi` held at
+    :math:`\phi_0`, and everything else the same, then
+
+    .. math::
+
+        \frac{Z_\mathrm{narrow}}{Z_\mathrm{wide}}
+            = \frac{p(\phi_0 \mid y, \mathrm{wide})}{\pi(\phi_0 \mid \mathrm{wide})},
+
+    the marginal posterior density of the wider model over its prior density at
+    that point. Only the wider model has to be sampled.
+
+    The posterior density is a Gaussian kernel estimate with a normal start
+    (Hjort and Glad 1995), made in the unconstrained coordinates after whitening
+    the draws: the kernel smooths the ratio of the posterior to its fitted
+    normal rather than the posterior itself, so a nearly normal posterior is
+    estimated almost without smoothing bias. The bandwidth is Scott's,
+    :math:`h = n_\mathrm{eff}^{-1/(d+4)}` for :math:`d` fixed values. The error
+    adds in quadrature the Monte Carlo error of the kernel average, over its
+    effective number of draws, and the change in the estimate when
+    :math:`h^2` is doubled, which is the leading smoothing bias itself.
+
+    That the models are nested is checked and not assumed: the narrower
+    problem's likelihood and prior are compared with the wider's at the fixed
+    values, at up to eight of the stored draws.
+
+    Parameters
+    ----------
+    run
+        The wider model's run.
+    problem
+        The problem it was over (checked by its hash).
+    narrow
+        The narrower problem, over the same data. The parameters free in
+        *problem* and fixed in *narrow* are the ones tested, at the values
+        *narrow* fixes them to.
+    at
+        Values for parameters the narrower model does not declare at all (a
+        component it lacks, say, whose amplitude would be zero).
+
+    Raises
+    ------
+    ampere.core.exceptions.ResultsError
+        If the problem is not the run's; if the draws are from an approximation;
+        if the two problems are over different data or are not nested; if a
+        fixed parameter has a hierarchical prior, whose density at a point is
+        not available; if the value lies outside the prior's support or on its
+        edge; if more than three values are fixed at once; or if too few draws
+        lie near the value for a density.
+    """
+    from scipy.special import logsumexp
+
+    from ampere.core.parameter import log_density
+
+    _require_same_problem(run, problem)
+    _require_exact(run, "a Savage-Dickey ratio")
+    identity = _identity(run)
+    narrow_identity = _problem_identity(narrow)
+    if narrow_identity["data_hash"] != identity["data_hash"]:
+        raise ResultsError(
+            f"the two problems are over different data; "
+            f"{_data_difference(identity['data_hashes'], narrow_identity['data_hashes'])}."
+        )
+    fixed = _fixed_values(problem, narrow, at)
+
+    parameters = problem.parameters
+    log_prior = 0.0
+    y0_parts, columns = [], []
+    for name, value in fixed.items():
+        parameter = parameters[name]
+        if parameter.is_hierarchical:
+            raise ResultsError(
+                f"{name!r} has a hierarchical prior in the wider model, so its marginal prior "
+                f"density at a point is not available. Estimate both evidences instead "
+                f"(bridge_evidence, or a nested engine)."
+            )
+        flat = np.asarray(value, dtype=float).reshape(-1)
+        density = float(np.sum(log_density(parameter.prior, flat)))
+        if not math.isfinite(density):
+            raise ResultsError(
+                f"the wider model's prior has no finite density at {name!r} = {value}, so the "
+                f"narrower model is not nested in it."
+            )
+        bijection = parameter.unconstraining_bijection()
+        with np.errstate(divide="ignore", invalid="ignore"):
+            y0 = np.asarray(bijection.unconstrain(flat), dtype=float).reshape(-1)
+        if not np.all(np.isfinite(y0)):
+            raise ResultsError(
+                f"{name!r} = {value} is on the edge of its prior's support, where a kernel "
+                f"estimate of the density cannot be trusted. Estimate both evidences instead "
+                f"(bridge_evidence, or a nested engine)."
+            )
+        # |dy/dphi| converts the density in y back to the parameter's own.
+        log_prior += density + float(np.sum(bijection.log_abs_det_jacobian(y0)))
+        y0_parts.append(y0)
+        where = parameters.free_slice(name)
+        columns.extend(range(where.start, where.stop))
+    point = np.concatenate(y0_parts)
+    size = point.size
+    if size > 3:
+        raise ResultsError(
+            f"{size} values are fixed at once, and a kernel density in more than three dimensions "
+            f"is not worth its error. Estimate both evidences instead (bridge_evidence, or a "
+            f"nested engine)."
+        )
+
+    theta, _ = _stored_thetas(run, problem, 1)
+    _require_nested(problem, narrow, theta.reshape(-1, theta.shape[-1]), fixed)
+    y = _unconstrained(problem, theta)[0][..., columns]
+    flat_y = y.reshape(-1, size)
+    if len(flat_y) <= size + 1 or np.any(np.std(flat_y, axis=0) == 0.0):
+        raise ResultsError("this run's draws do not vary, so they have no density.")
+    mean = flat_y.mean(axis=0)
+    root = np.linalg.cholesky(np.atleast_2d(np.cov(flat_y, rowvar=False)))
+    z = np.linalg.solve(root, (flat_y - mean).T).T.reshape(y.shape)
+    z0 = np.linalg.solve(root, point - mean)
+    draws = min(_effective_size(y[..., i], y) for i in range(size))
+    bandwidth = draws ** (-1.0 / (size + 4))
+
+    def log_terms(h: float) -> np.ndarray:
+        kernel = -0.5 * np.sum(((z - z0) / h) ** 2, axis=-1)
+        start = 0.5 * np.sum(z**2, axis=-1) - 0.5 * float(np.sum(z0**2))
+        constant = size * math.log(h * math.sqrt(2.0 * math.pi)) + np.log(np.diag(root)).sum()
+        return kernel + start - constant
+
+    terms = log_terms(bandwidth)
+    log_y_density = float(logsumexp(terms)) - math.log(terms.size)
+    weights = np.exp(terms - terms.max())
+    near = float(weights.sum() ** 2 / np.sum(weights**2)) * draws / terms.size
+    if near < MIN_DRAWS_NEAR_POINT:
+        raise ResultsError(
+            f"only {near:.1f} effective draw(s) of the wider model lie near {dict(fixed)}, too few "
+            f"for a density there. The data either disfavour these values strongly or the run is "
+            f"short. Estimate both evidences instead (bridge_evidence, or a nested engine)."
+        )
+    relative = float(np.var(weights) / np.mean(weights) ** 2)
+    sampling = math.sqrt(relative / _effective_size(weights, y))
+    wider = float(logsumexp(log_terms(math.sqrt(2.0) * bandwidth))) - math.log(terms.size)
+    smoothing = abs(wider - log_y_density)
+
+    declared = float(
+        sum(np.sum(log_density(parameters[n].prior, np.asarray(v))) for n, v in fixed.items())
+    )
+    log_ratio = log_y_density - log_prior
+    return SavageDickey(
+        log_bayes_factor=log_ratio,
+        log_bayes_factor_err=math.hypot(sampling, smoothing),
+        fixed=types.MappingProxyType(fixed),
+        log_posterior_density=log_ratio + declared,
+        log_prior_density=declared,
+        sampling_err=sampling,
+        smoothing_err=smoothing,
+        n_effective=near,
+        wide_problem_hash=identity["problem_hash"],
+        narrow_problem_hash=narrow_identity["problem_hash"],
+        data_hash=identity["data_hash"],
+        data_hashes=identity["data_hashes"],
+    )
+
+
+def _problem_identity(problem: FittingProblem) -> dict[str, Any]:
+    """:func:`_identity` of a problem that has not been run."""
+    hashes = {label: hash_container(problem.datasets[label].observed) for label in problem.datasets}
+    return {
+        "data_hash": hash_of(hashes),
+        "data_hashes": hashes,
+        "problem_hash": hash_of(problem_fingerprint(problem)),
+    }
+
+
+def _fixed_values(
+    wide: FittingProblem, narrow: FittingProblem, at: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """What the narrower problem holds fixed of the wider one's free parameters."""
+    given = dict(at or {})
+    extra = sorted(set(narrow.parameters.free_names) - set(wide.parameters.free_names))
+    if extra:
+        raise ResultsError(
+            f"the narrower problem has free parameter(s) {extra} that the wider one does not, so "
+            f"it is not nested in it."
+        )
+    names = [n for n in wide.parameters.free_names if n not in narrow.parameters.free_names]
+    if not names:
+        raise ResultsError(
+            "the narrower problem fixes none of the wider one's free parameters, so there is "
+            "nothing to test."
+        )
+    unused = sorted(set(given) - set(names))
+    if unused:
+        raise ResultsError(f"at= names {unused}; the parameters being fixed are {names}.")
+    fixed: dict[str, Any] = {}
+    for name in names:
+        if name in narrow.parameters:
+            if name in given:
+                raise ResultsError(f"{name!r} is already given a value by the narrower problem.")
+            if not narrow.parameters[name].is_fixed:
+                raise ResultsError(f"{name!r} is neither free nor fixed in the narrower problem.")
+            value = narrow.parameters[name].value
+        elif name in given:
+            value = given[name]
+        else:
+            raise ResultsError(
+                f"the narrower problem does not declare {name!r}; say which value of it the "
+                f"narrower model corresponds to, with at={{{name!r}: value}}."
+            )
+        fixed[name] = np.broadcast_to(
+            np.asarray(value, dtype=float), wide.parameters[name].shape
+        ).copy()
+        if fixed[name].ndim == 0:
+            fixed[name] = float(fixed[name])
+    return fixed
+
+
+def _require_nested(
+    wide: FittingProblem, narrow: FittingProblem, theta: np.ndarray, fixed: Mapping[str, Any]
+) -> None:
+    """Check that the narrower problem is the wider one at the fixed values."""
+    from ampere.core.parameter import log_density
+
+    offset = sum(
+        float(np.sum(log_density(wide.parameters[name].prior, np.asarray(value))))
+        for name, value in fixed.items()
+    )
+    checked = 0
+    for index in np.unique(np.linspace(0, len(theta) - 1, 8).astype(int)):
+        stored = wide.parameters.unpack(theta[index])
+        values = {name: stored[name] for name in wide.parameters.free_names} | dict(fixed)
+        ours = wide.evaluate(wide.parameters.pack(values))
+        theirs = narrow.evaluate(
+            narrow.parameters.pack({n: values[n] for n in narrow.parameters.free_names})
+        )
+        if not (math.isfinite(ours.log_prob) and math.isfinite(theirs.log_prob)):
+            continue
+        checked += 1
+        for what, a, b in (
+            ("likelihoods", ours.log_likelihood, theirs.log_likelihood),
+            ("priors", ours.log_prior - offset, theirs.log_prior),
+        ):
+            if abs(a - b) > NESTING_TOLERANCE:
+                raise ResultsError(
+                    f"these models are not nested: with {dict(fixed)} in the wider one, their "
+                    f"{what} differ by {abs(a - b):.3g} nats at the same point. A Savage-Dickey "
+                    f"ratio needs everything but the fixed parameters to be identical, the other "
+                    f"parameters' priors included."
+                )
+    if not checked:
+        raise ResultsError(
+            "neither the wider nor the narrower problem could be evaluated at the fixed values "
+            "and any of eight stored draws, so their nesting cannot be checked."
+        )
