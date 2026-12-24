@@ -75,6 +75,16 @@ _SA_MIN_STATES = 10
 _SA_ZERO_DENSITY = 1e30
 #: jaxns's ``termination_reason`` bit for "used the maximum number of samples".
 _JAXNS_MAX_SAMPLES_REACHED = 1
+#: The numpyro the nested method's read of a private attribute was written
+#: against, and the fields of jaxns's results it takes from it.
+_NESTED_RESULTS_NUMPYRO = "0.21.0"
+_NESTED_RESULTS_FIELDS = (
+    "total_num_samples",
+    "total_num_likelihood_evaluations",
+    "log_Z_mean",
+    "log_Z_uncert",
+    "termination_reason",
+)
 
 #: What ``method=`` accepts, with the one-line description a refusal quotes.
 METHODS: dict[str, str] = {
@@ -529,7 +539,19 @@ class NumpyroEngine(Engine):
         samples, log_weights = sampler.get_weighted_samples()
         # jaxns pads its arrays to the sample budget; only the first
         # total_num_samples entries are dead points.
-        results: Any = sampler._results
+        # A private attribute, accepted because numpyro 0.21 offers no public
+        # route to the evidence.
+        results: Any = getattr(sampler, "_results", None)
+        missing_fields = [name for name in _NESTED_RESULTS_FIELDS if not hasattr(results, name)]
+        if missing_fields:
+            raise EngineError(
+                f"{self.NAME}'s 'nested' method cannot read the run's results: it expects "
+                f"numpyro's private NestedSampler._results to carry "
+                f"{', '.join(_NESTED_RESULTS_FIELDS)}, and {', '.join(missing_fields)} "
+                f"{'is' if len(missing_fields) == 1 else 'are'} missing. numpyro "
+                f"{numpyro.__version__} is installed; this was written against "
+                f"{_NESTED_RESULTS_NUMPYRO}."
+            )
         count = int(results.total_num_samples)
         # A bit mask, one value per parallel sampler.
         reason = int(np.bitwise_or.reduce(np.ravel(np.asarray(results.termination_reason))))

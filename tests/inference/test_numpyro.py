@@ -28,7 +28,7 @@ import pytest
 import scipy.stats as st
 
 pytest.importorskip("jax")
-pytest.importorskip("numpyro")
+numpyro = pytest.importorskip("numpyro")
 
 import ampere.backends.jax as backend
 from ampere.core import (
@@ -341,6 +341,29 @@ def test_nested_warns_when_the_sample_budget_ran_out(
     assert len(loud) == (reason & 1)
     if loud:
         assert "max_samples" in str(loud[0].message)
+
+
+@pytest.mark.parametrize(
+    ("lacking", "named"), [(None, "total_num_samples"), ("log_Z_mean", "log_Z_mean is missing")]
+)
+def test_nested_names_the_numpyro_version_when_the_results_have_moved(
+    lacking: str | None, named: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Sampler(_PriorImportanceSampler):
+        def run(self, key: Any) -> None:
+            super().run(key)
+            if lacking is None:
+                del self._results
+            else:
+                delattr(self._results, lacking)
+
+    _stand_in(monkeypatch, Sampler)
+    with pytest.raises(EngineError, match=named) as error:
+        NumpyroEngine(small_problem(), method="nested").run()
+    message = str(error.value)
+    assert f"numpyro {numpyro.__version__} is installed" in message
+    assert "written against 0.21.0" in message
+    assert "_results" in message
 
 
 def test_nested_bookkeeping_with_a_stand_in_sampler(monkeypatch: pytest.MonkeyPatch) -> None:
