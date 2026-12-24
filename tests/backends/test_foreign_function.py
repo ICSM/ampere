@@ -214,3 +214,26 @@ def test_a_callable_that_reuses_its_output_buffer(native: Namespace) -> None:
     slope = native.vmap(native.grad(lambda n: call(grid, {"norm": n}).sum()))
     found = np.asarray(slope(native.asarray(np.array([1.0, 2.0]))))
     np.testing.assert_allclose(found, GRID.sum(), rtol=1e-6)
+
+
+def test_an_integer_grid_does_not_truncate_the_arguments(native: Namespace) -> None:
+    call = native.module.ForeignFunction(fussy, ["norm"])
+    found = np.asarray(call(native.asarray(np.array([1, 2, 4])), {"norm": 0.5}))
+    assert found.dtype == np.float64
+    np.testing.assert_allclose(found, [0.5, 1.0, 2.0])
+
+
+def shallow(grid: Any, norm: float) -> Any:
+    return norm * grid**0.37
+
+
+@pytest.mark.parametrize("step", [1e-3, 1e-5])
+def test_a_float32_problem_keeps_the_difference_in_float64(step: float) -> None:
+    """torch only: a jax problem is float64 throughout."""
+    torch = pytest.importorskip("torch")
+    module = importlib.import_module("ampere.backends.torch")
+    call = module.ForeignFunction(shallow, ["norm"], jacobian="finite-difference", step=step)
+    grid = torch.tensor(GRID, dtype=torch.float32)
+    norm = torch.tensor(60.1, dtype=torch.float32, requires_grad=True)
+    call(grid, {"norm": norm}).sum().backward()
+    assert float(norm.grad) == pytest.approx((GRID**0.37).sum(), rel=1e-6)

@@ -336,12 +336,17 @@ class ForeignFunction:
 
         *output* is the value already computed at this point, so that a
         finite difference costs one call per argument element and not one more.
+        ``None`` spends that one more: what a caller passes when its own copy of
+        the value has been rounded below float64.
         """
         lead, grids, shared, stacks = self._unstack(ndims, grid, values)
         chosen = [index for index, wanted in enumerate(active) if wanted]
         shape = self.output_shape(grids[0].shape)
         if self.jacobian == FINITE_DIFFERENCE:
-            base = np.broadcast_to(np.asarray(output, dtype=np.float64), lead + shape)
+            if output is None:
+                base = self._rows(grids, shared, stacks)
+            else:
+                base = np.broadcast_to(np.asarray(output, dtype=np.float64), lead + shape)
             found = self._differences(
                 chosen, base.reshape((len(grids), *shape)), grids, shared, stacks
             )
