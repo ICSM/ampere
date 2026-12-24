@@ -1059,11 +1059,18 @@ ruled by Peter 2026-09-10 on the inference-extensions memo §5, §7.1–7.2)*.
   `"nested_sampling"`, `"bridge"`, `"savage_dickey"` and `"harmonic"` (the last
   reserved for the learnt harmonic mean, not implemented), and
   `PLANNED_EVIDENCE_METHODS` the words named for later producers,
-  `"importance_sampling"` and `"enfr"`. A new producer adds its word there. The
-  triple need no longer come from the engine: `attach_evidence(run, evidence)`
-  writes an estimate made afterwards from the stored draws, refusing one for
-  another problem and refusing to replace an existing one unless told to. A
-  reader takes the three attributes together or not at all.
+  `"importance_sampling"` and `"enfr"`. A new producer adds its word there; the
+  nested engines import theirs from it. The triple need no longer come from the
+  engine: `attach_evidence(run, evidence)` writes an estimate made afterwards from
+  the stored draws, refusing one for another problem or with a method outside the
+  vocabulary, and refusing to replace an existing one unless told to. It then
+  writes `ampere_evidence_source` too, naming itself (absent, the triple is the
+  engine's own), and keeps the evidence it replaced in
+  `ampere_evidence_previous_log_evidence`,
+  `ampere_evidence_previous_log_evidence_err` and
+  `ampere_evidence_previous_method`, the last one replaced only. A reader takes
+  the three attributes together or not at all, and `evidence_table` warns about a
+  method it does not know in an archived run rather than refusing it.
 
 None of the four is an input to `problem_fingerprint` — each describes how a
 run was produced, not what problem it was over — but the schema constant is,

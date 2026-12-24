@@ -7,6 +7,7 @@ estimator's own reported error, never against stored draws.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import warnings
 from typing import Any
@@ -220,6 +221,24 @@ class TestAttaching:
             attach_evidence(run, evidence)
         with pytest.raises(ResultsError, match="different problem"):
             attach_evidence(narrow[1].copy(), evidence)
+        with pytest.raises(ResultsError, match=r"'guess'.*nested_sampling, bridge.*enfr"):
+            attach_evidence(wide[1].copy(), dataclasses.replace(evidence, method="guess"))
+
+    def test_a_replaced_evidence_is_kept(self, wide: Any, tmp_path: Any) -> None:
+        bare = attach_evidence(wide[1].copy(), Evidence.from_run(with_evidence(wide[1], -3.0, 0.2)))
+        assert not [name for name in bare.attrs if "evidence_previous" in name]
+        run = with_evidence(wide[1], -3.0, 0.2)
+        assert "ampere_evidence_source" not in run.attrs
+        better = dataclasses.replace(
+            Evidence.from_run(run), log_evidence=-3.1, log_evidence_err=0.01, method="bridge"
+        )
+        to_netcdf(attach_evidence(run, better, overwrite=True), tmp_path / "run.nc")
+        attrs = from_netcdf(tmp_path / "run.nc").attrs
+        assert Evidence.from_run(from_netcdf(tmp_path / "run.nc")) == better
+        assert attrs["ampere_evidence_previous_log_evidence"] == -3.0
+        assert attrs["ampere_evidence_previous_log_evidence_err"] == 0.2
+        assert attrs["ampere_evidence_previous_method"] == "nested_sampling"
+        assert attrs["ampere_evidence_source"] == "ampere.results.attach_evidence"
 
 
 class Bounded(Model):
@@ -342,7 +361,7 @@ class TestTheBridge:
         )
         _, centre, covariance = conjugate()
         draws = np.random.default_rng(4).multivariate_normal(centre, covariance, size=4000)
-        kept = draws[draws[:, 1] > 0.0][:1000].reshape(2, 500, 2)
+        kept = draws[draws[:, 1] < 0.7][:1000].reshape(2, 500, 2)
         with pytest.warns(ResultsWarning, match=r"no posterior density.*failure_summary"):
             result = bridge_evidence(emitted(target, kept), target)
         assert result.n_outside > 0.05 * result.n_proposal
@@ -365,11 +384,11 @@ class TestTheBridge:
 
 
 class Failing(Line):
-    """:class:`Line`, with no prediction for a negative offset."""
+    """:class:`Line`, with no prediction for an offset above the posterior's centre."""
 
     def evaluate(self, **values: Any) -> Spectrum:
-        if self.context(values)["offset"] < 0.0:
-            raise FloatingPointError("no prediction for a negative offset")
+        if self.context(values)["offset"] > 0.7:
+            raise FloatingPointError("no prediction for so large an offset")
         return super().evaluate(**values)
 
 

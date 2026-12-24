@@ -116,11 +116,14 @@ MAX_ONE_SIDED = 0.7
 #: when ``savage_dickey`` checks that one is nested in the other.
 NESTING_TOLERANCE = 1e-3
 
+#: The word the nested engines write into ``ampere_evidence_method``.
+NESTED_SAMPLING = "nested_sampling"
+
 #: The values of ``ampere_evidence_method`` and what each says about the number
 #: beside it. This is the one place in the code the vocabulary is defined.
 EVIDENCE_METHODS: Mapping[str, str] = types.MappingProxyType(
     {
-        "nested_sampling": "the nested engines' own estimate",
+        NESTED_SAMPLING: "the nested engines' own estimate",
         "bridge": "bridge sampling from stored posterior draws (bridge_evidence)",
         "savage_dickey": "a wider model's evidence times a Savage-Dickey density ratio",
         "harmonic": "the learnt harmonic mean (reserved: not implemented in this version)",
@@ -185,6 +188,13 @@ class Evidence:
 
 _TRIPLE = ("log_evidence", "log_evidence_err", "evidence_method")
 
+#: Where ``attach_evidence`` keeps the triple it replaces.
+_PREVIOUS = (
+    "evidence_previous_log_evidence",
+    "evidence_previous_log_evidence_err",
+    "evidence_previous_method",
+)
+
 #: What :class:`~ampere.inference.BlackjaxEngine` records about MCLMC's draws: false
 #: where no Metropolis step corrects the integrator's error.
 _ADJUSTED = f"{ATTR_PREFIX}blackjax_adjusted"
@@ -222,9 +232,25 @@ def attach_evidence(run: Any, evidence: Evidence, *, overwrite: bool = False) ->
 
     The run then carries ``ampere_log_evidence``, ``ampere_log_evidence_err`` and
     ``ampere_evidence_method`` as a nested engine's does, and keeps them through
-    :func:`~ampere.results.to_netcdf`. Refused if the estimate is for another
-    problem, or if the run already has an evidence and *overwrite* is false.
+    :func:`~ampere.results.to_netcdf`. ``ampere_evidence_source`` says that this
+    function wrote them; a run without it has its engine's own.
+
+    With *overwrite*, the evidence being replaced is kept as
+    ``ampere_evidence_previous_log_evidence``,
+    ``ampere_evidence_previous_log_evidence_err`` and
+    ``ampere_evidence_previous_method``. Only the last one is: replacing twice
+    loses the first.
+
+    Refused if the estimate is for another problem, if its method is not one of
+    :data:`EVIDENCE_METHODS` or :data:`PLANNED_EVIDENCE_METHODS`, or if the run
+    already has an evidence and *overwrite* is false.
     """
+    known = [*EVIDENCE_METHODS, *PLANNED_EVIDENCE_METHODS]
+    if evidence.method not in known:
+        raise ResultsError(
+            f"{evidence.method!r} is not an evidence method ampere knows, so it cannot be written "
+            f"into a run; the methods are {', '.join(known)}."
+        )
     if _identity(run)["problem_hash"] != evidence.problem_hash:
         raise ResultsError(
             "this evidence was estimated for a different problem from the run's "
@@ -236,8 +262,12 @@ def attach_evidence(run: Any, evidence: Evidence, *, overwrite: bool = False) ->
             f"({run.attrs.get(f'{ATTR_PREFIX}evidence_method')!r}); pass overwrite=True to "
             f"replace it."
         )
+    for key, kept in zip(_TRIPLE, _PREVIOUS, strict=True):
+        if f"{ATTR_PREFIX}{key}" in run.attrs:
+            run.attrs[f"{ATTR_PREFIX}{kept}"] = run.attrs[f"{ATTR_PREFIX}{key}"]
     values = (float(evidence.log_evidence), float(evidence.log_evidence_err), evidence.method)
     run.attrs.update({f"{ATTR_PREFIX}{k}": v for k, v in zip(_TRIPLE, values, strict=True)})
+    run.attrs[f"{ATTR_PREFIX}evidence_source"] = "ampere.results.attach_evidence"
     return run
 
 
