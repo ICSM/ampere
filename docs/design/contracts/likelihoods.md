@@ -699,10 +699,44 @@ V  = G + ν/(ν−2) T,        M = V⁻¹ T
 
 It is the exact form at `G = 0` and a normal as `G` dominates. In between it is
 good where the data are and not in the tail: for three samples, 24
-realisations and comparable errors it is within 0.03 of the exact log-density
-to a Mahalanobis distance of 3, and 0.9 above it at 6. Draws are made from the
-exact sum, not from the matched t. Blocks are separate estimates, each with its
-own `ν`.
+realisations and comparable errors it was measured within about 0.06 of the
+exact log-density to a Mahalanobis distance of 3 in every direction (0.03 in
+most), and up to about 2 either way at 6. Draws are made from the exact sum, not
+from the matched t.
+
+*The matched form's level is not its shape.* At small `ν` the level is off: for
+`p = 3`, `N = 8` (`ν = 5`) and `σ = 0.1` it gives a log-density of 0.017 where
+the exact convolution gives 0.203, an error of about 0.2 nats, and up to about
+0.35 of either sign was measured within a distance of 3. Its 68 and 95 per
+cent regions nevertheless hold 0.66 to 0.69 and 0.95 to 0.96 of the exact sum's
+draws for `ν` from 5 to 50. Parameter inference is therefore safe; the level of
+the log-likelihood should not be used for an evidence or a model comparison at
+small `ν`.
+
+*Blocks are separate estimates*, each with its own `ν_b = N − p_b`. One dense
+matrix that happens to be block-diagonal is a different likelihood under
+`student_t`, with the single `ν = N − Σ_b p_b`: it says the correlations between
+the blocks were estimated and came out zero. Where the blocks are uncorrelated,
+the list of blocks is the right declaration even when the same `N` realisations
+estimated all of them, because the diagonal blocks of a Wishart matrix with a
+block-diagonal scale are independent. (For a Gaussian the two are one
+likelihood.)
+
+**Units.** A matrix of plain numbers is in the container's unit squared *as the
+container stands when it is scored*, and no check is possible. Converting the
+container afterwards with `.to_unit`, which `check_alignment` itself recommends
+for a unit mismatch, leaves such a matrix wrong by the factor squared (a
+log-probability of −2.9e6 instead of −0.370 for Jy to mJy, in one three-sample
+case). A `Quantity` matrix is checked, and refused. Give the matrix as a
+`Quantity`.
+
+**Row order.** `from_unsorted` sorts a container's samples and cannot sort the
+matrix. It records the permutation in `meta["sort_order"]` when it moved anything
+(`results_schema.md` §5), and a container carrying one is refused until the matrix
+has had the same permutation applied and says so:
+`FixedCovarianceNoise(matrix[np.ix_(order, order)], order=order)`. `order` is
+compared with the container's record and never applied; one that differs from it,
+or that the container has no record of, is refused.
 
 **Refused by name**: a matrix that is not square, finite, real, symmetric or
 positive semi-definite, or whose size is not the container's; one in the wrong
@@ -710,7 +744,8 @@ unit; a **masked sample the matrix still names** (excising its row and column
 would be the marginal, and correct, but a covariance table made with a sample
 the fit does not use is more often a mistake than not, so the reader zeroes
 that row and column to say it is meant); a singular matrix with nothing added
-to it; a container reordered to the model's labels (a matrix has no names to
+to it; a container that sorted its samples, unless `order=` matches; a container
+reordered to the model's labels (a matrix has no names to
 follow); an estimated covariance with `N ≤ p`; an estimated covariance **with a
 GP** (below); a GP solver other than `DenseGP`; `IndependentNoise` as an
 addend, whose `σ` is already in the sum; two fixed covariances, which are one.

@@ -70,14 +70,19 @@ When the data come with a *covariance* rather than error bars,
 :class:`~ampere.core.FixedCovarianceNoise` takes its place:
 ``Likelihood(GaussianFamily(), FixedCovarianceNoise(matrix))``, with the matrix
 in the order of the container's rows and no uncertainties on the container
-unless there is a further independent error to add. An azimuthally averaged
+unless there is a further independent error to add. Give the matrix as a
+``Quantity``: its unit is then checked, whereas plain numbers are silently wrong
+if the container is later converted with ``to_unit``. A container built with
+``from_unsorted`` is refused until the matrix has been sorted with it, as the
+class's notes on row order show. An azimuthally averaged
 profile (its bins share a beam), a photometric table with a published covariance
 (a Gaia or other catalogue solution) and a spectrum rebinned by a resampler that
 returns its covariance are all this case. Adding it to a
 :class:`~ampere.core.GaussianProcessNoise` with ``+`` keeps the flexible
 likelihood as well, and a covariance *estimated* from a finite number of
 realisations says so with ``family="student_t", n_realisations=N``, which widens
-the likelihood accordingly.
+the likelihood accordingly (with few realisations *and* uncertainties on the
+container, trust it for parameters but not for model comparison).
 
 **One fitting problem.** :class:`~ampere.core.dataset.FittingProblem` binds
 the model and the :class:`~ampere.core.DatasetCollection`, and does
