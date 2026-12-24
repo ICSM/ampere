@@ -69,7 +69,7 @@ class ForeignModel(PortableModel):
     -----
     ``DIFFERENTIABLE`` is ``False`` unless a Jacobian was declared, and then
     ``True`` on the native backends only: the reference backend has no
-    differentiable path for it to serve. ``self.function.gradient`` says where
+    differentiable path for it to serve. ``self.foreign.gradient`` says where
     the derivative comes from.
 
     Examples
@@ -111,7 +111,7 @@ class ForeignModel(PortableModel):
                 )
             self.register_parameter(parameter)
         self.output = declared
-        self.function: ForeignFunction = self.FOREIGN(
+        self.foreign: ForeignFunction = self.FOREIGN(
             fn,
             [parameter.name for parameter in parameters],
             dtype=declared.dtype,
@@ -121,7 +121,7 @@ class ForeignModel(PortableModel):
             failures=failures,
             version=version,
         )
-        object.__setattr__(self, "DIFFERENTIABLE", self.function.DIFFERENTIABLE)
+        object.__setattr__(self, "DIFFERENTIABLE", self.foreign.DIFFERENTIABLE)
 
     @property
     def ops(self) -> ArrayOps:
@@ -133,7 +133,7 @@ class ForeignModel(PortableModel):
         return self if self.output.fixed_grid else super().compile_for(requirements)
 
     def _flux(self, grid: Any, context: Mapping[str, Any]) -> Any:
-        return self.function(grid, context)
+        return self.foreign(grid, context)
 
     def describe(self) -> Mapping[str, Any] | None:
         """Configuration beyond the callable, whose identity provenance reads for itself."""

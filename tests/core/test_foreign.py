@@ -236,7 +236,7 @@ class TestTheModel:
 
     def test_the_reference_backend_never_claims_a_gradient(self) -> None:
         model = foreign_model(jacobian="finite-difference", step=1e-6)
-        assert (model.DIFFERENTIABLE, model.function.gradient) == (False, "finite-difference")
+        assert (model.DIFFERENTIABLE, model.foreign.gradient) == (False, "finite-difference")
 
     @pytest.mark.parametrize("fixed", [False, True])
     def test_negotiation(self, fixed: bool) -> None:

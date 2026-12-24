@@ -359,7 +359,7 @@ def test_provenance_names_the_callable(backend: ConformanceBackend, pieces: Fore
     from ampere.results import provenance_attrs
 
     attrs = provenance_attrs(problem(backend, foreign(pieces)))
-    recorded = json.loads(attrs["ampere_foreign_callables"])["model"]["function"]
+    recorded = json.loads(attrs["ampere_foreign_callables"])["model"]["foreign"]
     assert recorded["callable"].endswith("test_foreign_model.blackbody")
     assert len(recorded["source_hash"]) == 64
     assert recorded["gradient"] == "none"
