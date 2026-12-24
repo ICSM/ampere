@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import tempfile
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -53,19 +54,37 @@ def _sha256(path: Path) -> str:
 
 
 def _obtain(vendored: Path, cache: Path) -> Path:
-    """The vendored file, or the pinned copy downloaded to *cache*; checksum-verified."""
+    """The vendored file, or the pinned copy downloaded to *cache*; checksum-verified.
+
+    A download is written to a temporary file in *cache* and moved into place
+    only once its checksum matches, so no partial or wrong file is left behind.
+    """
     if vendored.is_file():
         assert _sha256(vendored) == SHA256, f"{vendored} does not match tests/data/README.md"
         return vendored
     target = cache / NAME
-    if not target.is_file():
-        cache.mkdir(parents=True, exist_ok=True)
-        try:
-            with urllib.request.urlopen(URL, timeout=60) as response:
-                target.write_bytes(response.read())
-        except (urllib.error.URLError, OSError) as exc:
-            pytest.skip(f"{NAME} is not vendored and could not be downloaded from {URL}: {exc}")
-    assert _sha256(target) == SHA256, f"the downloaded {target} does not match the pinned SHA-256"
+    if target.is_file():
+        if _sha256(target) != SHA256:
+            target.unlink()
+            pytest.fail(f"the cached {target} did not match the pinned SHA-256 and was removed")
+        return target
+    cache.mkdir(parents=True, exist_ok=True)
+    try:
+        with urllib.request.urlopen(URL, timeout=60) as response:
+            content = response.read()
+    except (urllib.error.URLError, OSError) as exc:
+        pytest.skip(f"{NAME} is not vendored and could not be downloaded from {URL}: {exc}")
+    with tempfile.NamedTemporaryFile(dir=cache, suffix=".part", delete=False) as handle:
+        partial = Path(handle.name)
+    try:
+        partial.write_bytes(content)
+        if _sha256(partial) != SHA256:
+            pytest.fail(
+                f"the download from {URL} does not match the pinned SHA-256; it was removed"
+            )
+        partial.replace(target)
+    finally:
+        partial.unlink(missing_ok=True)
     return target
 
 
@@ -116,6 +135,21 @@ class TestTheDownloadRoute:
         monkeypatch.setattr(urllib.request, "urlopen", opener)
         got = _obtain(tmp_path / "absent.fits", tmp_path / "cache")
         assert asked == [URL] and got == tmp_path / "cache" / NAME
+        assert list((tmp_path / "cache").iterdir()) == [got]
+
+    def test_a_wrong_download_is_removed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(urllib.request, "urlopen", lambda url, **kwargs: io.BytesIO(b"<html>"))
+        with pytest.raises(pytest.fail.Exception, match="it was removed"):
+            _obtain(tmp_path / "absent.fits", tmp_path / "cache")
+        assert list((tmp_path / "cache").iterdir()) == []
+
+    def test_a_damaged_cached_file_is_removed(self, tmp_path: Path) -> None:
+        (tmp_path / NAME).write_bytes(b"partial")
+        with pytest.raises(pytest.fail.Exception, match="was removed"):
+            _obtain(tmp_path / "absent.fits", tmp_path)
+        assert not (tmp_path / NAME).exists()
 
 
 # ---------------------------------------------------------------------------
