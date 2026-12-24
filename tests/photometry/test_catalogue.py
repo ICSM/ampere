@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import warnings
 from pathlib import Path
 
 import astropy.units as u
@@ -173,6 +174,19 @@ class TestRefusals:
         with pytest.raises(PhotometryError, match="is in ABmag, which is not a flux"):
             read_photometry(listed, library=synthetic)
 
+    @pytest.mark.parametrize("name", ["ulim", "Upper Limit", "is_limit"])
+    def test_a_column_that_looks_like_a_limit_flag_is_warned_about(
+        self, synthetic: FilterLibrary, name: str
+    ) -> None:
+        listed = table(**{name: [0, 1]})
+        with pytest.warns(UserWarning, match=rf"\['{name}'\].*upper_limit='{name}'"):
+            _, censoring = read_photometry(listed, library=synthetic)
+        assert censoring is None
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            _, censoring = read_photometry(listed, upper_limit=name, library=synthetic)
+        assert censoring is not None and censoring.n_censored == 1
+
     def test_a_missing_file(self) -> None:
         with pytest.raises(FileNotFoundError, match=r"nowhere.csv"):
             read_photometry("nowhere.csv")
@@ -247,6 +261,14 @@ class TestVizieR:
             points, _ = read_photometry(rows(0.0), catalogues=["A", "B"], library=synthetic)
         assert len(caught) == 1 and points.meta["catalogues"] == ["A", "A"]
         assert points.mask is not None and list(points.mask) == [True, False]
+
+    def test_a_repeat_inside_one_catalogue_does_not_advise_what_was_done(
+        self, synthetic: FilterLibrary
+    ) -> None:
+        repeated = table(filter=["2MASS:J", "2MASS:J"], _tabname=["A", "A"])
+        with pytest.raises(PhotometryError, match="several rows") as caught:
+            read_photometry(repeated, catalogues=["A"], library=synthetic)
+        assert "catalogues=" not in str(caught.value)
 
     def test_a_catalogue_that_is_not_there(
         self, synthetic: FilterLibrary, vizier_reply: Reply

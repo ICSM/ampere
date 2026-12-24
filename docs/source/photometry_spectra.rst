@@ -440,7 +440,8 @@ holds you to:
   They come back as ``censoring``, the declaration of
   :ref:`the section above <photometry-spectra-limits>` (``None`` when no row is
   flagged). It is aligned with the points index by index, so build the step
-  from ``points.filters``, as here.
+  from ``points.filters``, as here. A column that only looks like one (``ulim``,
+  ``limit``) draws a warning: name it with ``upper_limit=``.
 * **A row with no usable uncertainty** is masked, with a warning that names it.
 
 **Photometry from VizieR.** :func:`~ampere.photometry.query_vizier_sed`

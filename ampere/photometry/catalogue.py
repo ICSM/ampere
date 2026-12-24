@@ -44,6 +44,27 @@ _COLUMNS: dict[str, tuple[str, ...]] = {
 }
 
 
+#: Column names, in lower case without punctuation, that look like a flag of upper
+#: limits. Such a column is not read, since it may hold anything; it is warned about.
+_LIMIT_LIKE = frozenset(
+    {
+        "upperlimit",
+        "upperlimits",
+        "isupperlimit",
+        "upperlim",
+        "uplim",
+        "ulim",
+        "ul",
+        "limit",
+        "limits",
+        "islimit",
+        "limitflag",
+        "censored",
+        "nondetection",
+    }
+)
+
+
 def _vizier_filters() -> dict[str, str]:
     table = {f"2MASS:{band}": f"2MASS/2MASS.{band}" for band in ("J", "H", "Ks")}
     table |= {f"WISE:W{n}": f"WISE/WISE.W{n}" for n in range(1, 5)}
@@ -163,6 +184,8 @@ def read_photometry(
     flux of a flagged row is the limit as recorded, and its uncertainty is
     still the noise the limit is judged against. The declaration is aligned
     with the points index by index, so build the step in ``points.filters`` order.
+    Without such a column, one whose name looks like it (``limit``, ``uplim``,
+    ``ulim``, ``ul``, ``censored`` and close variants) is not read but draws a warning.
 
     **Masks.** A row whose flux or uncertainty is missing, or whose uncertainty
     is not positive, is kept but masked, and a warning names it. This holds for
@@ -208,6 +231,21 @@ def read_photometry(
     name_column = _column(table, origin, "filters", filters)
     flux_column = _column(table, origin, "flux", flux)
     error_column = _column(table, origin, "uncertainty", uncertainty)
+    if limit_column is None and (
+        alike := [
+            name
+            for name in table.colnames
+            if "".join(filter(str.isalnum, name.lower())) in _LIMIT_LIKE
+        ]
+    ):
+        warnings.warn(
+            f"ampere.photometry.read_photometry: {origin} has column(s) {alike} that look like "
+            f"flags of upper limits, but only a column called 'upper_limit' is read as one, so "
+            f"every row is taken as a detection. Pass upper_limit={alike[0]!r} if it flags "
+            f"limits, or drop the column.",
+            UserWarning,
+            stacklevel=2,
+        )
     n_rows = len(table)
     chosen: list[str] | None = None
     raw = [_text(value) for value in table[name_column]]
@@ -236,7 +274,7 @@ def read_photometry(
     if repeated:
         hint = (
             " Pass catalogues=[...] to choose among the catalogues, in order of preference."
-            if "_tabname" in table.colnames
+            if catalogues is None and "_tabname" in table.colnames
             else ""
         )
         raise PhotometryError(
