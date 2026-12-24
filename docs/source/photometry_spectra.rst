@@ -458,6 +458,9 @@ order of preference:
     points, censoring = read_photometry(
         table, catalogues=["II/328/allwise", "II/297/irc"], library=library)
 
+A filter is taken from the first catalogue listed that has a usable flux and
+uncertainty for it; when that passes over an earlier one, a warning names both.
+
 VizieR's own filter names (``2MASS:J``) are translated to the SVO's where their
 meaning is certain (:data:`~ampere.photometry.VIZIER_FILTERS`). ``Johnson:J``,
 which some catalogues use for 2MASS fluxes, is not: say what it is with

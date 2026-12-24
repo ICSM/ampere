@@ -221,6 +221,33 @@ class TestVizieR:
         with pytest.raises(PhotometryError, match=r"several rows.*catalogues="):
             read_photometry(vizier_reply.path, library=synthetic)
 
+    def test_a_later_catalogue_stands_in_for_one_without_an_uncertainty(
+        self, synthetic: FilterLibrary
+    ) -> None:
+        def rows(second: float) -> Table:
+            return Table(
+                {
+                    "_tabname": ["A", "A", "B", "B", "C"],
+                    "sed_filter": ["2MASS:J", "2MASS:H", "2MASS:J", "2MASS:H", "2MASS:J"],
+                    "sed_flux": [4.0, 3.0, 4.1, 3.1, 4.2] * u.Jy,
+                    "sed_eflux": [np.nan, 0.1, second, 0.1, 0.3] * u.Jy,
+                }
+            )
+
+        with pytest.warns(UserWarning, match=r"'2MASS/2MASS\.J' from 'B' instead of 'A'") as caught:
+            points, _ = read_photometry(rows(0.2), catalogues=["A", "B", "C"], library=synthetic)
+        assert len(caught) == 1 and points.mask is None
+        assert dict(zip(points.filters, points.values, strict=True)) == {
+            "2MASS/2MASS.H": 3.0,
+            "2MASS/2MASS.J": 4.1,
+        }
+        assert points.meta["catalogues"] == ["A", "B"]
+        # None usable: the first listed that has it, masked, as before.
+        with pytest.warns(UserWarning, match="masked") as caught:
+            points, _ = read_photometry(rows(0.0), catalogues=["A", "B"], library=synthetic)
+        assert len(caught) == 1 and points.meta["catalogues"] == ["A", "A"]
+        assert points.mask is not None and list(points.mask) == [True, False]
+
     def test_a_catalogue_that_is_not_there(
         self, synthetic: FilterLibrary, vizier_reply: Reply
     ) -> None:

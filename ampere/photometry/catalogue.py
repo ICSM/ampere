@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import urllib.parse
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from io import BytesIO
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -154,7 +154,9 @@ def read_photometry(
     **VizieR's table** usually has many rows per filter, the same measurement
     repeated by one catalogue after another. *catalogues* chooses, by the
     ``_tabname`` column: only the catalogues listed are read, and a filter that
-    several have is taken from the first listed.
+    several have is taken from the first listed that has a usable flux and
+    uncertainty for it. When that is not the first listed that has the filter, a
+    warning names both.
 
     **Upper limits.** A column of flags (true, or 1, is a limit) named by
     *upper_limit*, or called ``upper_limit``, becomes the returned ``censoring``. The
@@ -212,7 +214,15 @@ def read_photometry(
     blank = [index for index, name in enumerate(raw) if not name]
     translated = [_translate(name, names, library) for name in raw]
     if catalogues is not None:
-        rows = _select(table, origin, catalogues, translated)
+        rows = _select(
+            table,
+            origin,
+            catalogues,
+            translated,
+            lambda part: _usable(
+                _fluxes(part, origin, flux_column, unit), _fluxes(part, origin, error_column, unit)
+            ),
+        )
         table = table[rows]
         raw = [raw[index] for index in rows]
         translated = [translated[index] for index in rows]
@@ -238,7 +248,7 @@ def read_photometry(
     errors = _fluxes(table, origin, error_column, unit)
     flags = None if limit_column is None else _flags(table, origin, limit_column)
     curves = _library.resolve_filters(translated, library, stacklevel=2)
-    mask = ~np.isfinite(values) | ~np.isfinite(errors) | (np.nan_to_num(errors, nan=0.0) <= 0.0)
+    mask = ~_usable(values, errors)
     if mask.any():
         listed = [name for name, hidden in zip(translated, mask, strict=True) if hidden]
         warnings.warn(
@@ -385,10 +395,22 @@ def _translate(name: str, names: Mapping[str, str] | None, library: Any) -> str:
     return VIZIER_FILTERS.get(name, name)
 
 
+def _usable(values: np.ndarray, errors: np.ndarray) -> np.ndarray:
+    """Which rows can be fitted: a finite flux and a finite, positive uncertainty."""
+    return np.isfinite(values) & np.isfinite(errors) & (np.nan_to_num(errors, nan=0.0) > 0.0)
+
+
 def _select(
-    table: Table, origin: str, catalogues: Sequence[str], translated: Sequence[str]
+    table: Table,
+    origin: str,
+    catalogues: Sequence[str],
+    translated: Sequence[str],
+    usable: Callable[[Table], np.ndarray],
 ) -> list[int]:
-    """The rows of the chosen catalogues; for each filter, the first catalogue that has it."""
+    """The rows of the chosen catalogues; for each filter, the first with a *usable* row.
+
+    Where no listed catalogue has a usable row, the first that has the filter.
+    """
     if isinstance(catalogues, str):
         catalogues = [catalogues]
     if "_tabname" not in table.colnames:
@@ -403,17 +425,36 @@ def _select(
             f"read_photometry: {origin} has no rows from {absent}; it has rows from "
             f"{sorted(set(tables))}."
         )
-    rows: list[int] = []
-    taken: set[str] = set()
-    for catalogue in catalogues:
-        here = [
-            index
-            for index, name in enumerate(tables)
-            if name == catalogue and translated[index] not in taken
-        ]
-        rows += here
-        taken |= {translated[index] for index in here}
-    return rows
+    order = list(dict.fromkeys(catalogues))
+    listed = [index for index, name in enumerate(tables) if name in order]
+    good = {
+        (tables[i], translated[i])
+        for i, ok in zip(listed, usable(table[listed]), strict=True)
+        if ok
+    }
+    held = {(tables[index], translated[index]) for index in listed}
+    source: dict[str, str] = {}
+    replaced: list[str] = []
+    for name in dict.fromkeys(translated[index] for index in listed):
+        having = [catalogue for catalogue in order if (catalogue, name) in held]
+        source[name] = next((c for c in having if (c, name) in good), having[0])
+        if source[name] != having[0]:
+            replaced.append(f"{name!r} from {source[name]!r} instead of {having[0]!r}")
+    if replaced:
+        warnings.warn(
+            f"ampere.photometry.read_photometry: {origin} has no usable flux or no positive "
+            f"uncertainty for some filters in the first catalogue listed that has them, so a later "
+            f"one is used: {'; '.join(replaced)}. Reorder catalogues=, or leave one out, to choose "
+            f"otherwise.",
+            UserWarning,
+            stacklevel=3,
+        )
+    return [
+        index
+        for catalogue in order
+        for index in listed
+        if tables[index] == catalogue and source[translated[index]] == catalogue
+    ]
 
 
 def _fluxes(table: Table, origin: str, column: str | None, unit: Any) -> np.ndarray:
