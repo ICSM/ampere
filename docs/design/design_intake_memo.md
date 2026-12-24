@@ -23,9 +23,11 @@ in part 2; §7 lists them.*
 **Worth taking now.** (1) The October result that an emulator whose error
 is a quarter of the per-pixel noise still moves the posterior by 1.5σ, and
 that carrying the error as a few correlated modes *on the model's own
-output* restores calibration, belongs in W8.3's question list before the
-memo is written — and it fits ampere more cheaply than the crosswalk
-supposes: modes with N(0, 1) coefficients are parameters of the emulated
+output* restores calibration — **by widening the posterior, not by
+removing the shift** (rerun here, §2.1a) — belongs in W8.3's question list
+before the memo is written. A diagonal error term, fitted here for the
+first time on the same stars, does not restore it. The modes fit ampere
+more cheaply than the crosswalk supposes: modes with N(0, 1) coefficients are parameters of the emulated
 model, they pass through every dataset's instrument chain, and so they are
 shared across datasets with no contract change. (2) `saturated_bounds` does
 misfire on a log-uniform box, it reproduces on `519ceaa`, and it is worse
@@ -67,8 +69,8 @@ different grid is a different file.
 
 | Piece | What it is | Evidence class |
 | --- | --- | --- |
-| `supporting/emulator-poc-1-spectral-emulators.md` (28 Oct) | Four emulators of a toy dusty-star spectrum, three instruments, parameter recovery | **Toy.** 4 parameters, 4,000 runs, 16 stars (6 for the neural field and for the hybrid with modes), MAP + Laplace, fits started at the exact optimum. Written for another project: its `AC-*` identifiers and "Document 5" mean nothing here. Code (`emulator_poc.zip`) not in the folder — **not rerun** |
-| `supporting/emulator-poc-2-grid-free.md` (28 Oct) | Four emulators on per-spectrum grids, multi-epoch fits | **Toy.** 5 parameters, 3,000 spectra, 12 stars (8, 1, 1 for the slower emulators). Code not in the folder — **not rerun** |
+| `supporting/emulator-poc-1-spectral-emulators.md` (28 Oct) | Four emulators of a toy dusty-star spectrum, three instruments, parameter recovery | **Toy.** 4 parameters, 4,000 runs, 16 stars (6 for the neural field and for the hybrid with modes), MAP + Laplace, fits started at the exact optimum. Written for another project: its `AC-*` identifiers and "Document 5" mean nothing here. Code, weights and results arrived in the folder's update of 24 December (`code/emulator_poc/`): the saved `e3.json` reproduces the note's E3 tables exactly, and **the emulator-error test was rerun here** (§2.1a) |
+| `supporting/emulator-poc-2-grid-free.md` (28 Oct) | Four emulators on per-spectrum grids, multi-epoch fits | **Toy.** 5 parameters, 3,000 spectra, 12 stars (8, 1, 1 for the slower emulators). Code and results now in `code/emulator_poc2/`: the saved `t3.json` reproduces the note's T3 table (read here); **not rerun**, and the one-star grid-field row was entered by hand from a log, as its README says |
 | `for-ampere/separable-emulators-and-sbi.md` (17 Dec) | The separable coordinate network proposed as W8.4's decoder | A proposal plus three **toy** runs (3 parameters, one seed, noiseless training, no tuning). The folder's `RESULTS.md` reports the scripts rerun to the recorded numbers; I read the scripts and did not rerun them |
 | `for-ampere/ti-sbi-and-saved-state.md` (24 Dec) | "Save the physical state between simulator stages" | An argument, untested. The paper (arXiv:2612.37245) postdates what I can check and I have not read it |
 | `supporting/retrieval-emulation-digest.md` | Digest of the June plans | Pre-v2; nothing tested |
@@ -87,13 +89,79 @@ claim is stale for that reason.
 | The December note proposes a coordinate-dependent amplitude and does not mention the October result | **Confirmed** — its "Emulator error as a noise component" names held-out residuals "entering as `FractionalModelNoise` or a GP amplitude" and a branch ensemble; the modes are nowhere in it |
 | `FractionalModelNoise` exists | **Confirmed**, and it is **diagonal**: `ampere/backends/reference/noise.py:109`, a subclass of `IndependentNoise` (`likelihoods.md` §5, line 605). A per-pixel variance proportional to the prediction |
 | "Can one set of coefficients be shared across datasets, or does each dataset's noise model get its own?" | **Both exist, and they are different objects.** A *noise component* belongs to a dataset's likelihood; correlation across datasets needs a joint group (`JointGaussianProcessNoise(kernel, solver, datasets=…, coupling=…)`, `likelihoods.md:1705`) with §15's limits (the subject of findings 4–5). But the October modes were added **to the native spectrum, before the instruments** — in ampere that is not a noise component at all. It is K parameters with `norm(0, 1)` priors and a fixed basis held as a buffer on the emulated model; every dataset's chain reads the perturbed channel, so the sharing the experiment tested is what a model parameter does by construction. No §4 change |
-| The diagonal route fails | **Not measured by the study.** PoC 1 compared *no error model* with *modes*; it recommends replacing "a diagonal emulator variance" but never ran one. Nor did it run a GP component per dataset, which is ampere's own answer. The inference that a diagonal term cannot fix a bias carried by thousands of correlated pixels is sound; it is still an inference |
+| The diagonal route fails | **Not measured by the study — measured here** (§2.1a): a per-pixel emulator variance added in quadrature leaves the fits miscalibrated. The study still never ran a GP component per dataset, which is ampere's own answer, and the toy's code has no GP likelihood to run it with |
+| (Crosswalk, as updated) "The modes do not remove the shift… calibration comes from the wider posterior" | **Confirmed** by the saved results and by the rerun here |
 
 What the study does establish, as a toy result: per-pixel error well under
 the noise is not an acceptance criterion; posterior widths give no warning
 (σ ratios 0.93–1.07); 16 modes restored calibration for the PCA emulator
 (rms z 0.7–1.0, posteriors 1.4–3× wider) and did not for the line-list
 hybrid (rms z up to 1.8 on 6 stars).
+
+### 2.1a The emulator-error test, rerun and extended (added 2026-12-24, after the folder's update)
+
+`code/emulator_error_rerun/run.py` was run here on a copy outside the
+repository (the jax pixi environment — jax 0.11.1, equinox 0.13.8 — about
+11 minutes); the recomputed error modes match the saved ones to 2 × 10⁻¹⁰.
+Then one script of mine (Appendix A.3) fitted the same 16 stars with the
+error models the study left out. All with the saved PCA+MLP "box"
+emulator; four values are Teff, log τ₁₀, Tdust, log Z; shifts and widths
+are in units of the exact-simulator fit's σ.
+
+| Fit (original 16 stars, this machine) | rms z against truth | Median shift from the exact fit | Median width / exact |
+| --- | --- | --- | --- |
+| Exact simulator | 1.00, 1.11, 0.92, 1.04 | — | 1 |
+| Emulator, no error model | 2.02, 1.33, 1.40, 3.00 | 1.64, 0.48, 0.56, 1.79 | 1.01, 0.99, 0.98, 1.00 |
+| **+ diagonal variance** (held-out residual rms per observed pixel, in quadrature) | 1.57, 1.25, 1.31, 2.44 | 1.35, 0.37, 0.54, 1.70 | 1.13, 1.04, 1.03, 1.15 |
+| + 4 modes | 1.29, 1.11, 1.05, 1.40 | 1.23, 0.36, 0.44, 1.46 | 1.36, 1.09, 1.10, 1.97 |
+| + 16 modes (the study's) | 0.74, 0.91, 0.77, 0.86 | 1.27, 0.44, 0.34, 0.98 | 2.25, 1.34, 1.37, 3.02 |
+| + 64 modes | 0.65, 0.91, 0.74, 0.81 | 1.01, 0.40, 0.33, 1.04 | 2.31, 1.37, 1.44, 3.10 |
+
+On the 16 new stars of the folder's script (this machine): exact 0.91,
+1.74, 1.51, 0.99; emulator 1.43, 1.56, 1.48, 1.87 with median shifts 1.02,
+0.36, 0.31, 1.90; with 16 modes 0.61, 1.31, 1.26, 0.49, shifts 0.85, 0.40,
+0.36, 1.26, widths 2.22, 1.20, 1.18, 2.88.
+
+What this adds to the note and the crosswalk:
+
+- **The diagonal term is now measured, and it fails.** It widens the
+  posterior by 3–15 % and leaves Teff and log Z at rms z of 1.6 and 2.4.
+  This is the `FractionalModelNoise`-shaped route of W8.3's text (a
+  per-pixel variance), on one toy.
+- **The modes buy honesty, not accuracy.** With 16 or 64 modes the best
+  fit still sits about 1σ (of the exact fit) from the exact answer in Teff
+  and log Z; calibration returns because the posterior is 2–3× wider. An
+  acceptance rule of "shift below 0.3σ" is therefore a rule about the
+  *emulator*, which the error model cannot meet for it — the two
+  quantities need separate lines (H1, reworded below).
+- **The modes over-cover the parameters they protect.** rms z of 0.5–0.7
+  in Teff and log Z on both star sets, against a standard error of about
+  0.18 at 16 stars: the widening is somewhat more than the error needs. K
+  unit-variance modes estimated from 500 spectra are a blunt prior; a
+  fitted amplitude on them, or D6's finite-sample correction, is the
+  obvious refinement and is untested.
+- **K saturates, and says where the error lives.** 4 modes hold 45 % of
+  the held-out residual variance, 16 hold 90 %, 64 hold all of it to three
+  figures — the emulator has 64 PCA coefficients, so its error is, almost
+  entirely, *error in its own coefficients*. For a basis-plus-head
+  emulator the error modes need no separate estimate: they are the basis,
+  and the "N(0, 1) coefficients" are the head's predictive covariance over
+  the weights. A GP head — the PHOENIX twin's — supplies that covariance
+  per θ for free. This joins two of W8.3's listed sources ("a GP
+  emulator's posterior variance", "a held-out residual model") into one
+  mechanism, and it is the form D2's probe should test first.
+- **The toy's own reproducibility is about 0.3σ.** Three runs of the same
+  16 stars (the saved October results, the folder's rerun, this one) give
+  median Teff shifts of 1.51, 1.47 and 1.64 and log Z shifts of 1.44, 1.52
+  and 1.79 for the same emulator; the exact fits' rms z move by up to 0.1.
+  The fits stop at a fixed iteration count or a loose gradient norm
+  (`inference.py`'s `fit`), and library versions differ. Every conclusion
+  above survives that; a 0.3σ acceptance threshold measured this way would
+  not. ampere's probe must use converged fits (or samples).
+- **The effect is smaller on new stars** (rms z 1.4–1.9 against 2.0–3.0),
+  and there the dust parameters are overdispersed even with the exact
+  simulator (1.5–1.7): the Laplace approximation, as the note itself
+  suspects, sets a noise floor on what 16 stars can show.
 
 ### 2.2 Finding 2 — the architecture depends on the library's sampling: **confirmed as a reading of the three notes; four corrections to the December note's picture of ampere**
 
@@ -281,11 +349,11 @@ Four positions, none tested against another on one problem:
 
 | Source | Error model | Carries correlation along the coordinate? | Across datasets? | Measured? |
 | --- | --- | --- | --- | --- |
-| W8.3's text | `FractionalModelNoise` term | No (diagonal) | No | No |
+| W8.3's text | `FractionalModelNoise` term | No (diagonal) | No | **Here, as a per-pixel variance on the toy: fails** (§2.1a) |
 | W8.3's text | A GP noise component with a fitted amplitude | Yes | Only through a joint group, within §15's limits | No (it is ampere's M2 mechanism, measured for physics error, not emulator error) |
 | W8.3's D6 hook (ruled) | The estimated residual covariance through W8.16, Student-t | Yes, exactly | No — `FixedCovarianceNoise` is a table over one dataset's samples | No |
 | December note | A coordinate-dependent amplitude from held-out residuals, or a branch ensemble's spread | No as stated (an amplitude) | No | No |
-| October PoC 1 | K residual principal components on the native output, N(0, 1) coefficients | Yes | **Yes, by construction** | **Yes** — toy, 16 stars; failed for the hybrid |
+| October PoC 1 | K residual principal components on the native output, N(0, 1) coefficients | Yes | **Yes, by construction** | **Yes** — toy, 16 + 16 stars, rerun here; calibrated by widening 2–3×, over-covers; failed for the hybrid |
 
 The conflict with a ruling is narrow and I do not reopen it: D6 makes the
 Student-t route "its concrete recipe" for an *estimated* residual
@@ -343,10 +411,14 @@ M2 methodology measures whether it did"):
 > `norm(0, 1)` parameters of the emulated model, so the error is carried
 > through every dataset's instrument chain and is correlated across
 > datasets by construction (a per-dataset noise component is not) — and
-> states which route is the default and when; the acceptance quantity for
-> an emulator is the **posterior shift it induces through the real
-> instrument chain** as well as the coverage, with the threshold the memo
-> sets.
+> states which route is the default and when, including the case where
+> the modes are the emulator's own basis and their covariance is the
+> head's predictive covariance over the weights; acceptance is two
+> separate quantities, each with a threshold the memo sets — the
+> **posterior shift the emulator induces through the real instrument
+> chain** (a property of the emulator, which no error model repairs) and
+> the **coverage and the widening** under the error model (what honesty
+> costs).
 
 **H2 — the architecture table** (one sentence after "…which the PHOENIX
 prototype's fixed grid cannot"):
@@ -379,9 +451,15 @@ column"):
 size moves from M towards M–L — D2): on the *repaired* PHOENIX twin, with
 the twin's two datasets, fit synthetic stars drawn from the true grid with
 the emulator under four error models — none, `FractionalModelNoise`, a GP
-component per dataset, K shared modes — and report per parameter the shift
-from the exact-model fit in σ and the rms z against truth. Sixteen stars
-is the October study's size and enough to see a 1.5σ median shift.
+component per dataset, the GP head's predictive covariance over the PCA
+weights carried as shared coefficients — and report per parameter the
+shift from the exact-model fit in σ, the rms z against truth and the
+width ratio, from converged fits. §2.1a has already run three of the four
+on the toy (none, diagonal, modes); what only ampere can run is the GP
+component, and what only the twin can show is whether a GP head's own
+variance is calibrated enough to be the error model. Sixteen stars shows a
+1.5σ median shift; thirty-two is the size at which an rms z of 0.7 is
+distinguishable from 1.
 
 ### 5.2 A new item — the saturation check in the minimiser's own coordinates
 
@@ -434,7 +512,10 @@ item of the phase that follows, if W8.4's text is not to grow):
   PHOENIX twin (§5.1) is example-level code under `examples/`, as the two
   ruled probes are, and takes the item towards M–L. The alternative is to
   leave the comparison to W8.4's M2 row, which means the L item is built
-  before the error model is chosen. **Recommended: the probe in W8.3.**
+  before the error model is chosen. §2.1a lowers the risk of either choice
+  — the diagonal route's failure and the modes' behaviour are now measured
+  on the toy — and narrows the probe to the two things the toy cannot
+  say. **Recommended: the probe in W8.3.**
 - **D3 — the architecture hook (H2).** Basis and head separated, the
   local-surrogate baseline, the separable network as one row with a PCA
   baseline beside it, and "any sampling" as a property both designs can
@@ -459,12 +540,14 @@ item of the phase that follows, if W8.4's text is not to grow):
 - **D7 — state channels (H4, §5.3).** The recipe into W8.4's docs and the
   question into W8.3. **Recommended: yes to both**; the NESS opacity test
   stays outside the plan as science.
-- **D8 — the missing prototype code.** `emulator_poc.zip` and
-  `emulator_poc2.zip` (the October studies' code and figures) are not in
-  the folder; the README places them possibly in a Project of 28 October.
-  If found before W8.3 is written, the D2 probe is a port; if not, it is a
-  rewrite from the notes' descriptions. **Recommended: Peter looks once;
-  W8.3 does not wait on it.**
+- **D8 — the October prototype code: found, so the question is now where
+  it lives.** `code/emulator_poc/` and `code/emulator_poc2/` arrived in the
+  folder on 24 December (code, trained weights, saved results, figures —
+  about 50 MB and 15 MB, binary weights among them, so not for git: ground
+  rule 7). W8.3's probe ports `error_modes` and the E3 loop (some sixty
+  lines) onto the PHOENIX twin; it does not need the toy itself. **Recommended:
+  the folder stays outside the repository as the record; W8.3 cites it by
+  name and date, as this memo does.**
 
 ## 7. Part 2, to follow on Peter's word
 
@@ -527,3 +610,65 @@ identity, reading `_start_kind` and `_start_fallback`: truth 0.008 gives
 0.05 gives `optimum` / `None` with a spread under 0.001 dex. (A private
 method called directly — a probe, not a pattern for the item's test, which
 should read `ampere_start_kind` from a run.)
+
+**A.3 The error models the October study did not run (§2.1a).** Run from
+the working copy that `code/emulator_error_rerun/run.py WORKDIR` leaves
+(it regenerates `data.npz` and writes `same_stars.json`); the modules are
+the folder's `emulator_poc`, untouched.
+
+```python
+import json, os, sys, time
+import numpy as np
+work = os.path.abspath(sys.argv[1]); poc = os.path.join(work, "emulator_poc"); sys.path.insert(0, poc)
+import jax, jax.numpy as jnp
+import experiments as X
+I, S, T, O = X.I, X.S, X.T, X.O
+data = T.load_data()
+model = T.load("pca_box", data)
+pred = X.native_predictor(model, chunk=8)
+th_ho, y_ho = data["theta_test_box"], data["y_test_box"]
+r_ho = pred(th_ho) - y_ho                      # held-out residuals, native grid, log10
+r0 = r_ho - r_ho.mean(0)
+evals, evecs = np.linalg.eigh(r0 @ r0.T); order = np.argsort(evals)[::-1]
+def modes(K): return (evecs[:, order[:K]].T @ r0) / np.sqrt(len(r0))
+frac = np.cumsum(evals[order]) / evals.sum()
+print("variance fraction in K modes:", {K: round(float(frac[K-1]), 3) for K in (4, 16, 64)}, flush=True)
+NHO = 100
+yp_ho, yt_ho = jnp.asarray(pred(th_ho[:NHO])), jnp.asarray(y_ho[:NHO].astype(np.float64))
+
+def diag_sigma(ds):
+    out = []
+    for op in ds.ops:
+        f = jax.jit(jax.vmap(lambda y: op(y)))
+        d = np.asarray(f(yp_ho)) - np.asarray(f(yt_ho))
+        out.append(jnp.asarray(np.sqrt((d ** 2).mean(0))))
+    return out
+
+def run(tag, stars, seed0, exact_fits, counter=None):
+    res = {k: [] for k in ("diag", "modes4", "modes64")}
+    for i, theta in enumerate(stars):
+        rng = np.random.default_rng(seed0 + i) if counter is None else np.random.default_rng(50000 + 3 * i + 1)
+        ds = I.make_dataset(theta, rng, sampling_kw=X.PERTURB)
+        u_true = S.to_unit(theta); ex = exact_fits[i]; p_ex = np.asarray(ex["p"]); sd_ex = np.asarray(ex["sd_u"])
+        em = X.subset_emulator(model, np.unique(np.concatenate([op.native_used for op in ds.ops])))
+        def rec(p, cov):
+            sd = np.sqrt(np.diag(cov))[:4]
+            return dict(z=((p[:4] - u_true) / sd).tolist(), shift=((p[:4] - p_ex[:4]) / sd_ex).tolist(), ratio=(sd / sd_ex).tolist())
+        s = diag_sigma(ds)
+        ds2 = I.Dataset(ds.ops, ds.samplings, ds.d, [jnp.sqrt(a ** 2 + b ** 2) for a, b in zip(ds.sigma, s)], ds.truth)
+        p, cov, _ = I.fit(ds2, em, jnp.asarray(p_ex), iters=200); res["diag"].append(rec(p, cov))
+        for K in (4, 64):
+            m = modes(K)
+            p, cov, _ = I.fit(ds, em, jnp.asarray(np.concatenate([p_ex, np.zeros(K)])), iters=200, err_modes=m)
+            res[f"modes{K}"].append(rec(p, cov))
+        print(tag, i, {k: np.round(v[-1]["z"], 2).tolist() for k, v in res.items()}, flush=True)
+    for k, v in res.items():
+        z = np.array([r["z"] for r in v]); sh = np.abs([r["shift"] for r in v]); ra = np.array([r["ratio"] for r in v])
+        print(f"{tag} {k:8s} rms z {np.round(np.sqrt((z**2).mean(0)),2)} med|shift| {np.round(np.median(sh,0),2)} width {np.round(np.median(ra,0),2)}", flush=True)
+    json.dump(res, open(os.path.join(work, f"probe_{tag}.json"), "w"))
+
+same = json.load(open(os.path.join(work, "same_stars.json")))
+# check the data are the ones the exact fit saw: refit-free check via the stars
+stars = X.pick_stars(16); assert np.allclose(stars, same["stars"])
+run("same", stars, 1000, same["fits"]["exact"])
+```
