@@ -1,0 +1,439 @@
+"""The uv-table and UVFITS reader against sources with closed-form visibilities (W8.12).
+
+Every file here is written by the test: a point source off the phase centre and a
+circular Gaussian have visibilities in one line each, so a units, sign,
+weight or ordering error shows up as a wrong number. No file from ``frank`` or
+``galario`` is vendored (``tests/data/README.md`` lists none for this reader);
+the text and ``.npz`` layouts below are the ones those tools document.
+"""
+
+from __future__ import annotations
+
+import gzip
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import astropy.units as u
+import numpy as np
+import pytest
+import scipy.stats as st
+from astropy.io import fits
+
+from ampere.core import Dataset, DatasetCollection, FittingProblem, Instrument, Likelihood
+from ampere.interferometry import (
+    Binary,
+    ComplexGaussianFamily,
+    FourierSample,
+    UVTableError,
+    VisibilitySet,
+    read_uvtable,
+)
+
+MAS = np.pi / (180.0 * 3600.0 * 1000.0)
+C = 299792458.0
+WAVE = 1.3e-3  # m
+FLUX = 0.25  # Jy
+OFFSET = (40.0, -25.0)  # mas, east and north
+SIGMA = 30.0  # mas, the Gaussian's
+
+N = 40
+
+
+def baselines_m() -> tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(8120)
+    return rng.uniform(-900.0, 900.0, N), rng.uniform(-900.0, 900.0, N)
+
+
+def point_source(ul: np.ndarray, vl: np.ndarray) -> np.ndarray:
+    """A point of ``FLUX`` at ``OFFSET``: ``F exp(-2 pi i (u x + v y))``."""
+    x, y = (o * MAS for o in OFFSET)
+    return FLUX * np.exp(-2j * np.pi * (ul * x + vl * y))
+
+
+def gaussian(ul: np.ndarray, vl: np.ndarray) -> np.ndarray:
+    return point_source(ul, vl) * np.exp(-2.0 * np.pi**2 * (SIGMA * MAS) ** 2 * (ul**2 + vl**2))
+
+
+def columns(source: Any = gaussian, *, metres: bool = False) -> dict[str, np.ndarray]:
+    um, vm = baselines_m()
+    vis = source(um / WAVE, vm / WAVE)
+    weight = np.linspace(100.0, 4000.0, N)
+    return {
+        "u": um if metres else um / WAVE,
+        "v": vm if metres else vm / WAVE,
+        "re": vis.real,
+        "im": vis.imag,
+        "weight": weight,
+    }
+
+
+def write_text(path: Path, table: Mapping[str, np.ndarray], header: str = "") -> Path:
+    rows = np.column_stack(list(table.values()))
+    body = "\n".join(" ".join(repr(float(x)) for x in row) for row in rows)
+    text = header + body + "\n"
+    if path.suffix == ".gz":
+        path.write_bytes(gzip.compress(text.encode()))
+    else:
+        path.write_text(text)
+    return path
+
+
+def check(container: VisibilitySet, source: Any = gaussian) -> None:
+    um, vm = baselines_m()
+    np.testing.assert_allclose(container.u.values, um / WAVE, rtol=1e-6)
+    np.testing.assert_allclose(container.v.values, vm / WAVE, rtol=1e-6)
+    np.testing.assert_allclose(container.visibility, source(um / WAVE, vm / WAVE), rtol=1e-6)
+    np.testing.assert_allclose(
+        container.uncertainty, 1.0 / np.sqrt(np.linspace(100.0, 4000.0, N)), rtol=1e-6
+    )
+    assert container.spectral_axis.unit == u.micron
+    np.testing.assert_allclose(container.spectral_axis.values, WAVE * 1e6, rtol=1e-6)
+    assert container.unit == u.Jy
+    assert container.n_samples == N
+    assert not np.any(container.mask)
+
+
+class TestText:
+    @pytest.mark.parametrize("source", [point_source, gaussian])
+    def test_wavelengths_with_arguments(self, tmp_path: Path, source: Any) -> None:
+        path = write_text(tmp_path / "uv.txt", columns(source))
+        got = read_uvtable(path, uv_unit="lambda", wavelength=WAVE * u.m)
+        check(got, source)
+        assert got.meta["format"] == "text"
+        assert got.meta["observable"] == "complex_visibility"
+
+    def test_galario_metres_with_a_header(self, tmp_path: Path) -> None:
+        header = f"# Columns: u[m] v[m] Re(V)[Jy] Im(V)[Jy] w\n# wavelength[m] = {WAVE}\n"
+        check(read_uvtable(write_text(tmp_path / "uv.txt", columns(metres=True), header)))
+
+    def test_a_frequency_header_commas_and_gzip(self, tmp_path: Path) -> None:
+        path = write_text(
+            tmp_path / "uv.dat.gz", columns(), f"# frequency = {C / WAVE / 1e9} GHz\n"
+        )
+        check(read_uvtable(path, uv_unit="lambda"))
+        text = gzip.decompress(path.read_bytes()).decode()
+        csv = tmp_path / "uv.csv"
+        csv.write_text(
+            "\n".join(
+                line if line.startswith("#") else line.replace(" ", ",")
+                for line in text.splitlines()
+            )
+        )
+        check(read_uvtable(csv, uv_unit="lambda"))
+
+    def test_klambda_and_millijansky(self, tmp_path: Path) -> None:
+        table = columns()
+        table["u"], table["v"] = table["u"] / 1e3, table["v"] / 1e3
+        table["re"], table["im"] = table["re"] * 1e3, table["im"] * 1e3
+        table["weight"] = table["weight"] / 1e6
+        header = "# u[klambda] v[klambda] Re[mJy] Im[mJy] weight[mJy^-2]\n"
+        check(read_uvtable(write_text(tmp_path / "uv.txt", table, header), wavelength=WAVE * u.m))
+
+    def test_a_named_frequency_column_and_columns_argument(self, tmp_path: Path) -> None:
+        table = columns()
+        table["freq"] = np.full(N, C / WAVE)
+        table["spwid"] = np.zeros(N)
+        header = "# u[lambda] v[lambda] Re Im weight freq[Hz] spwid\n"
+        check(read_uvtable(write_text(tmp_path / "a.txt", table, header)))
+        reordered = {key: table[key] for key in ("weight", "u", "v", "re", "im", "spwid", "freq")}
+        got = read_uvtable(
+            write_text(tmp_path / "b.txt", reordered),
+            uv_unit="lambda",
+            columns=["weight", "u", "v", "re", "im", "skip", "freq"],
+        )
+        check(got)
+
+    def test_several_channels(self, tmp_path: Path) -> None:
+        um, vm = baselines_m()
+        waves = np.where(np.arange(N) % 2 == 0, WAVE, 2 * WAVE)
+        table = columns(metres=True)
+        table["wavelength"] = waves
+        header = "# u[m] v[m] Re Im weight wavelength[m]\n"
+        got = read_uvtable(write_text(tmp_path / "uv.txt", table, header))
+        np.testing.assert_allclose(got.u.values, um / waves)
+        np.testing.assert_allclose(got.v.values, vm / waves)
+        np.testing.assert_allclose(got.spectral_axis.values, waves * 1e6)
+        np.testing.assert_array_equal(got.extra_coords["channel"], np.arange(N) % 2)
+
+    def test_conjugate(self, tmp_path: Path) -> None:
+        table = columns()
+        table["im"] = -table["im"]
+        got = read_uvtable(
+            write_text(tmp_path / "uv.txt", table),
+            uv_unit="lambda",
+            wavelength=WAVE * u.m,
+            conjugate=True,
+        )
+        check(got)
+        assert got.meta["conjugated"] is True
+
+    def test_bad_weights_and_values_are_masked_and_counted(self, tmp_path: Path) -> None:
+        table = columns()
+        table["weight"][0] = 0.0
+        table["weight"][1] = -1.0
+        table["re"][2] = np.nan
+        table["weight"][3] = np.nan
+        table["weight"][4] = np.inf
+        got = read_uvtable(
+            write_text(tmp_path / "uv.txt", table), uv_unit="lambda", wavelength=WAVE * u.m
+        )
+        np.testing.assert_array_equal(np.flatnonzero(got.mask), np.arange(5))
+        np.testing.assert_array_equal(got.visibility[:5], 0)
+        np.testing.assert_array_equal(got.uncertainty[:5], 1)
+        assert got.meta["n_flagged"] == 2
+        assert got.meta["n_nonfinite"] == 2
+        assert got.meta["n_nonpositive_error"] == 1
+
+
+class TestNpz:
+    def test_frank_form(self, tmp_path: Path) -> None:
+        t = columns()
+        path = tmp_path / "uv.npz"
+        np.savez(path, u=t["u"], v=t["v"], V=t["re"] + 1j * t["im"], weights=t["weight"])
+        got = read_uvtable(path, uv_unit="lambda", wavelength=C / WAVE * u.Hz)
+        check(got)
+        assert got.meta["format"] == "npz"
+
+    def test_split_parts_metres_and_a_frequency_key(self, tmp_path: Path) -> None:
+        t = columns(metres=True)
+        path = tmp_path / "uv.npz"
+        np.savez(path, u=t["u"], v=t["v"], Re=t["re"], Im=t["im"], w=t["weight"], freq=C / WAVE)
+        check(read_uvtable(path, uv_unit=u.m))
+
+
+def write_uvfits(
+    path: Path,
+    *,
+    stokes: tuple[int, ...] = (-5,),
+    n_if: int = 1,
+    n_freq: int = 1,
+    fq: bool = True,
+    weights: Any = None,
+    sources: np.ndarray | None = None,
+    bunit: str = "JY",
+) -> tuple[Path, np.ndarray]:
+    """A random-groups UVFITS of the Gaussian; returns the path and channel frequencies."""
+    um, vm = baselines_m()
+    f0, df, dif = C / WAVE, 2.0e9, 8.0e9
+    freqs = np.array([f0 + i * dif + j * df for i in range(n_if) for j in range(n_freq)])
+    cube = np.zeros((N, 1, 1, n_if, n_freq, len(stokes), 3), dtype=np.float64)
+    for c, freq in enumerate(freqs):
+        vis = gaussian(um * freq / C, vm * freq / C)
+        i, j = divmod(c, n_freq)
+        for s in range(len(stokes)):
+            cube[:, 0, 0, i, j, s, 0] = vis.real
+            cube[:, 0, 0, i, j, s, 1] = vis.imag
+            cube[:, 0, 0, i, j, s, 2] = 100.0 if weights is None else weights[s]
+    names = ["UU---SIN", "VV---SIN", "WW---SIN", "DATE", "DATE", "BASELINE"]
+    pardata = [
+        um / C,
+        vm / C,
+        np.zeros(N),
+        np.full(N, 2460000.5),
+        np.full(N, 0.25),
+        np.full(N, 256.0 * 1 + 2),
+    ]
+    if sources is not None:
+        names.append("SOURCE")
+        pardata.append(sources)
+    groups = fits.GroupData(cube.astype(np.float32), parnames=names, pardata=pardata, bitpix=-32)
+    hdu = fits.GroupsHDU(groups)
+    cards = [
+        ("COMPLEX", 1.0, 1.0),
+        ("STOKES", float(stokes[0]), -1.0),
+        ("FREQ", f0, df),
+        ("IF", 1.0, 1.0),
+        ("RA", 0.0, 1.0),
+        ("DEC", 0.0, 1.0),
+    ]
+    for number, (kind, crval, cdelt) in enumerate(cards, start=2):
+        hdu.header[f"CTYPE{number}"] = kind
+        hdu.header[f"CRVAL{number}"] = crval
+        hdu.header[f"CDELT{number}"] = cdelt
+        hdu.header[f"CRPIX{number}"] = 1.0
+    hdu.header["OBJECT"] = "synthetic"
+    hdu.header["BUNIT"] = bunit
+    hdus = fits.HDUList([hdu])
+    antennas = fits.BinTableHDU.from_columns(
+        [
+            fits.Column(name="ANNAME", format="8A", array=np.array(["DA41", "DA42"])),
+            fits.Column(name="NOSTA", format="1J", array=np.array([1, 2])),
+        ],
+        name="AIPS AN",
+    )
+    hdus.append(antennas)
+    if fq:
+        offsets = (np.arange(n_if) * dif)[np.newaxis, :]
+        hdus.append(
+            fits.BinTableHDU.from_columns(
+                [
+                    fits.Column(name="FRQSEL", format="1J", array=np.array([1])),
+                    fits.Column(name="IF FREQ", format=f"{n_if}D", array=offsets),
+                ],
+                name="AIPS FQ",
+            )
+        )
+    hdus.writeto(path)
+    return path, freqs
+
+
+class TestUVFITS:
+    def test_channels_ifs_and_labels(self, tmp_path: Path) -> None:
+        path, freqs = write_uvfits(tmp_path / "v.uvfits", n_if=2, n_freq=3)
+        got = read_uvtable(path)
+        um, vm = baselines_m()
+        n_channels = freqs.size
+        f = np.tile(freqs, N)
+        uu, vv = np.repeat(um, n_channels) * f / C, np.repeat(vm, n_channels) * f / C
+        np.testing.assert_allclose(got.u.values, uu, rtol=1e-6)
+        np.testing.assert_allclose(got.v.values, vv, rtol=1e-6)
+        np.testing.assert_allclose(got.spectral_axis.values, C / f * 1e6, rtol=1e-12)
+        np.testing.assert_allclose(got.visibility, gaussian(uu, vv), rtol=1e-6)
+        np.testing.assert_allclose(got.uncertainty, 0.1)
+        assert got.unit == u.Jy
+        np.testing.assert_array_equal(got.extra_coords["channel"][:7], [0, 1, 2, 3, 4, 5, 0])
+        np.testing.assert_allclose(got.extra_coords["mjd"], 60000.25)
+        assert got.extra_coords["baseline"][0] == "DA41-DA42"
+        assert got.meta["format"] == "uvfits"
+        assert got.meta["target"] == "synthetic"
+        assert got.meta["stokes"] == "XX"
+
+    def test_stokes(self, tmp_path: Path) -> None:
+        path, _ = write_uvfits(tmp_path / "v.uvfits", stokes=(-5, -6), weights=(100.0, 300.0))
+        with pytest.raises(UVTableError, match=r"XX.*YY.*stokes="):
+            read_uvtable(path)
+        one = read_uvtable(path, stokes="yy")
+        np.testing.assert_allclose(one.uncertainty, 1.0 / np.sqrt(300.0))
+        both = read_uvtable(path, stokes="I")
+        np.testing.assert_allclose(both.uncertainty, 1.0 / np.sqrt(400.0))
+        np.testing.assert_allclose(both.visibility, one.visibility, rtol=1e-6)
+        assert both.meta["stokes"] == "I (XX+YY)"
+        with pytest.raises(UVTableError, match="cannot be had"):
+            read_uvtable(path, stokes="Q")
+
+    def test_a_flagged_hand_contributes_nothing(self, tmp_path: Path) -> None:
+        path, _ = write_uvfits(tmp_path / "v.uvfits", stokes=(-1, -2), weights=(-100.0, 300.0))
+        got = read_uvtable(path, stokes="I")
+        assert not np.any(got.mask)
+        np.testing.assert_allclose(got.uncertainty, 1.0 / np.sqrt(300.0))
+        flagged = read_uvtable(path, stokes="RR")
+        assert np.all(flagged.mask)
+        assert flagged.meta["n_flagged"] == N
+
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            ({"n_if": 2, "fq": False}, "no AIPS FQ table"),
+            ({"sources": np.arange(N) % 2 + 1.0}, "2 sources"),
+            ({"bunit": "UNCALIB"}, "UNCALIB"),
+        ],
+    )
+    def test_refusals(self, tmp_path: Path, kwargs: dict[str, Any], match: str) -> None:
+        path, _ = write_uvfits(tmp_path / "v.uvfits", **kwargs)
+        with pytest.raises(UVTableError, match=match):
+            read_uvtable(path)
+
+    def test_table_arguments_are_refused(self, tmp_path: Path) -> None:
+        path, _ = write_uvfits(tmp_path / "v.uvfits")
+        with pytest.raises(UVTableError, match="uv_unit, wavelength"):
+            read_uvtable(path, uv_unit="m", wavelength=1 * u.mm)
+
+    def test_a_fits_image_is_not_uvfits(self, tmp_path: Path) -> None:
+        path = tmp_path / "image.fits"
+        fits.PrimaryHDU(np.zeros((4, 4))).writeto(path)
+        with pytest.raises(UVTableError, match="not a random-groups UVFITS"):
+            read_uvtable(path)
+
+
+class TestRefusals:
+    @pytest.mark.parametrize(
+        ("header", "kwargs", "match"),
+        [
+            ("", {"wavelength": WAVE * u.m}, "what units u and v are in"),
+            ("", {"uv_unit": "lambda"}, "no observing wavelength"),
+            ("", {"uv_unit": "Jy", "wavelength": WAVE * u.m}, "not a unit of u and v"),
+            ("", {"uv_unit": "lambda", "wavelength": 1.3}, "must be a Quantity"),
+            ("", {"stokes": "I"}, "no polarisation axis"),
+            ("# wavelength = 0.0013\n", {"uv_unit": "lambda"}, "with no unit"),
+            ("# u[m] v[m] Re Im weight\n", {"uv_unit": "lambda"}, "contradicts"),
+            ("# u[m] v[lambda] Re Im weight\n", {}, "different units"),
+            ("# wavelength[mm] = 1.3\n", {"uv_unit": "m", "wavelength": 3 * u.mm}, "header says"),
+            (
+                "# wavelength[mm] = 1.3\n# frequency = 100 GHz\n",
+                {"uv_unit": "m"},
+                "more than one wavelength",
+            ),
+            ("u v re im weight\n", {}, "not a numeric table"),
+        ],
+    )
+    def test_text(self, tmp_path: Path, header: str, kwargs: dict[str, Any], match: str) -> None:
+        path = write_text(tmp_path / "uv.txt", columns(), header)
+        with pytest.raises(UVTableError, match=match):
+            read_uvtable(path, **kwargs)
+
+    def test_unnamed_extra_columns(self, tmp_path: Path) -> None:
+        table = columns()
+        table["extra"] = np.zeros(N)
+        with pytest.raises(UVTableError, match="6 columns and no comment line"):
+            read_uvtable(write_text(tmp_path / "uv.txt", table), uv_unit="lambda")
+
+    def test_npz_missing_and_empty(self, tmp_path: Path) -> None:
+        np.savez(tmp_path / "uv.npz", u=np.zeros(2), v=np.zeros(2))
+        with pytest.raises(UVTableError, match="no array for weight, re, im"):
+            read_uvtable(tmp_path / "uv.npz", uv_unit="lambda")
+        (tmp_path / "empty.txt").write_text("# nothing\n")
+        with pytest.raises(UVTableError, match="no data rows"):
+            read_uvtable(tmp_path / "empty.txt")
+
+    def test_a_measurement_set_and_a_missing_path(self, tmp_path: Path) -> None:
+        (tmp_path / "source.ms").mkdir()  # a measurement set is a directory
+        with pytest.raises(UVTableError, match="exportuvfits"):
+            read_uvtable(tmp_path / "source.ms")
+        with pytest.raises(FileNotFoundError, match="read_uvtable: no uv table"):
+            read_uvtable(tmp_path / "absent.txt")
+
+
+def test_the_container_composes_and_the_sign_is_the_steps(tmp_path: Path) -> None:
+    """A binary read from a table scores higher at its position angle than mirrored."""
+    um, vm = baselines_m()
+    ul, vl = um / 2.0e-2, vm / 2.0e-2  # short baselines, so a coarse image grid serves
+    separation, position_angle, ratio, fwhm = 5.0, np.deg2rad(30.0), 0.3, 0.9
+    x, y = (separation * f(position_angle) * MAS for f in (np.sin, np.cos))
+    ul, vl = ul * 1000.0, vl * 1000.0
+    envelope = np.exp(-2.0 * np.pi**2 * (fwhm / 2.354820045 * MAS) ** 2 * (ul**2 + vl**2))
+    vis = envelope * (1.0 + ratio * np.exp(-2j * np.pi * (ul * x + vl * y))) / (1.0 + ratio)
+    table = {"u": ul, "v": vl, "re": vis.real, "im": vis.imag, "weight": np.full(N, 1.0e4)}
+    path = write_text(tmp_path / "uv.txt", table)
+    data = read_uvtable(path, uv_unit="lambda", wavelength=2.0 * u.um)
+
+    fov = 16.0 * u.mas
+    instrument = Instrument(
+        [FourierSample.from_observed(data, field_of_view=fov)], channel="sky", label="uv"
+    )
+    model = Binary.on_field(
+        fov,
+        4,
+        channels="sky",
+        component_fwhm=fwhm,
+        separation=st.uniform(2.0, 8.0),
+        position_angle=st.uniform(0.0, 2 * np.pi),
+        flux_ratio=ratio,
+        flux=1.0,
+    )
+    problem = FittingProblem(
+        model,
+        DatasetCollection(
+            {
+                "uv": Dataset(
+                    data, instrument, likelihood=Likelihood(ComplexGaussianFamily()), label="uv"
+                )
+            }
+        ),
+        seed=8120,
+    )
+    truth = {"model.separation": separation, "model.position_angle": float(position_angle)}
+    at_truth = problem.log_prob(truth)
+    assert np.isfinite(at_truth)
+    mirrored = {**truth, "model.position_angle": float(position_angle + np.pi)}
+    assert at_truth > problem.log_prob(mirrored) + 100.0
