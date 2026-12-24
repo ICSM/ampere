@@ -399,6 +399,7 @@ optimisers at W6.7. What remains, by value:
   population inference at scale (L); the IFU cube with the `s3d` reader
   (L); fillers: the light-curve and Gaia readers, `correct` (M),
   polarimetry (S–M).
+- **Inputs for Phase 9's drafting from the design-intake memo** (`design_intake_memo.md`, 2026-12-24; D15 ruled, D9–D11 open at the time of writing; D12's `predictions` group became Phase 8's W8.19): its §5.4 drafts the two joint-noise items (proportional channel noise on the rotated route; the semiseparable route for joint channels on any 1-D sampling), §5.5 the exact Kronecker solver with the probe that precedes it (how separable real variance maps are — the IFU cube's noise decides the solver); and the reading it lists for the drafting: semi-amortised inference (arXiv:2610.18945) and the composition audit for hierarchical SBI, stochastic Bayes factors (arXiv:2608.29154) for the noise-model selection study, the pairwise-R̂ convergence graph (arXiv:2609.37352) for the diagnostics strand.
 - **Phase 10 — inference completion and `1.0.0`**: pocoMC and jaxns (S
   each); the noise-model selection study (M); the declarative problem
   file (S–M); the cookbook and gallery (M); conda-forge; the final
