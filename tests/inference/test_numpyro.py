@@ -45,6 +45,7 @@ from ampere.inference import (
     DynestyEngine,
     EngineError,
     NumpyroEngine,
+    SampleBudgetWarning,
 )
 from ampere.results import ResultsWarning
 from examples.m2_misspecification import study
@@ -255,6 +256,9 @@ class _PriorImportanceSampler:
     """The part of numpyro's ``NestedSampler`` the engine uses, without jaxns."""
 
     SIZE = 4000
+    #: jaxns's bit mask: 2 is "evidence uncertainty below threshold", 1 is
+    #: "used the whole sample budget".
+    REASON = 2
 
     def __init__(self, model: Any, **kwargs: Any) -> None:
         self.model = model
@@ -281,17 +285,40 @@ class _PriorImportanceSampler:
             total_num_likelihood_evaluations=self.SIZE,
             log_Z_mean=log_z,
             log_Z_uncert=0.1,
+            termination_reason=np.asarray(self.REASON),
         )
 
     def get_weighted_samples(self) -> Any:
         return self._samples, self._log_weights
 
 
-def test_nested_bookkeeping_with_a_stand_in_sampler(monkeypatch: pytest.MonkeyPatch) -> None:
+def _stand_in(monkeypatch: pytest.MonkeyPatch, sampler: type) -> None:
     fake = types.ModuleType("numpyro.contrib.nested_sampling")
-    fake.NestedSampler = _PriorImportanceSampler  # type: ignore[attr-defined]
+    fake.NestedSampler = sampler  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "numpyro.contrib.nested_sampling", fake)
     monkeypatch.setitem(sys.modules, "jaxns", types.ModuleType("jaxns"))
+
+
+@pytest.mark.parametrize("reason", [1, 1 | 4, 2])
+def test_nested_warns_when_the_sample_budget_ran_out(
+    reason: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Sampler(_PriorImportanceSampler):
+        REASON = reason
+
+    _stand_in(monkeypatch, Sampler)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        run = NumpyroEngine(small_problem(), method="nested").run()
+    loud = [w for w in caught if issubclass(w.category, SampleBudgetWarning)]
+    assert run.attrs["ampere_numpyro_termination_reason"] == reason
+    assert len(loud) == (reason & 1)
+    if loud:
+        assert "max_samples" in str(loud[0].message)
+
+
+def test_nested_bookkeeping_with_a_stand_in_sampler(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stand_in(monkeypatch, _PriorImportanceSampler)
     # A two-parameter problem with a broad enough posterior for the prior to
     # be a usable proposal.
     values = np.asarray(DATA.values) * u.Jy

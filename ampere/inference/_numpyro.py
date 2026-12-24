@@ -58,7 +58,7 @@ from .engine import (
     _refuse_foreign_parts,
     default_live_points,
 )
-from .exceptions import EngineError
+from .exceptions import EngineError, SampleBudgetWarning
 
 __all__ = ["METHODS", "NumpyroEngine"]
 
@@ -70,6 +70,8 @@ NUMPYRO_BACKEND = "jax"
 _SA_MIN_STATES = 10
 #: The potential ``sa`` gives a zero-density point, in place of ``+inf``.
 _SA_ZERO_DENSITY = 1e30
+#: jaxns's ``termination_reason`` bit for "used the maximum number of samples".
+_JAXNS_MAX_SAMPLES_REACHED = 1
 
 #: What ``method=`` accepts, with the one-line description a refusal quotes.
 METHODS: dict[str, str] = {
@@ -262,7 +264,9 @@ class NumpyroEngine(Engine):
             ``nested``: the number of live points.
         dlogz, max_samples
             ``nested``: jaxns's termination criterion and its sample budget,
-            left at numpyro's defaults when omitted.
+            left at numpyro's defaults when omitted. A run that stops at the
+            budget warns (:class:`~ampere.inference.SampleBudgetWarning`) and
+            records jaxns's bit mask as ``ampere_numpyro_termination_reason``.
         progress
             numpyro's progress bar (``sa``, ``barker``). Off by default.
 
@@ -496,6 +500,17 @@ class NumpyroEngine(Engine):
         # total_num_samples entries are dead points.
         results: Any = sampler._results
         count = int(results.total_num_samples)
+        # A bit mask, one value per parallel sampler.
+        reason = int(np.bitwise_or.reduce(np.ravel(np.asarray(results.termination_reason))))
+        if reason & _JAXNS_MAX_SAMPLES_REACHED:
+            warnings.warn(
+                f"ampere {self.NAME}: the 'nested' run stopped because jaxns used its whole "
+                f"sample budget ({count} samples), not because it converged. The evidence, "
+                f"its quoted error and the posterior are not to be trusted. Raise the budget "
+                f"with run(max_samples=...), for example max_samples={10 * count}.",
+                SampleBudgetWarning,
+                stacklevel=3,
+            )
         points = np.stack(
             [
                 np.concatenate([np.ravel(np.asarray(samples[safe[s.name]])[i]) for s in sites])
@@ -513,6 +528,7 @@ class NumpyroEngine(Engine):
             "numpyro_method": self.method,
             "numpyro_live_points": chosen,
             "numpyro_dead_points": count,
+            "numpyro_termination_reason": reason,
             "numpyro_equal_weight_draws": int(equal.shape[0]),
             "numpyro_likelihood_calls": int(results.total_num_likelihood_evaluations),
             "numpyro_version": str(numpyro.__version__),

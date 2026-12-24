@@ -295,6 +295,7 @@ from .exceptions import (
     DefaultStartWarning,
     EngineError,
     EnsembleSizeWarning,
+    SampleBudgetWarning,
     SamplingFailureWarning,
 )
 
@@ -334,6 +335,7 @@ __all__ = [
     "NautilusEngine",
     "NumpyroEngine",
     "SBIEngine",
+    "SampleBudgetWarning",
     "SamplingFailureWarning",
     "UltranestEngine",
     "VIEngine",

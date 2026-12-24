@@ -174,7 +174,11 @@ over the same jax problem. NUTS stays
   (``pip install "jaxns<3" tfp-nightly``). The priors are mapped from the unit
   cube through their inverse CDFs, so a family numpyro has none for is refused
   by name. Call ``run()`` with no draw count; ``live_points``, ``dlogz`` and
-  ``max_samples`` set the budget.
+  ``max_samples`` set the budget. numpyro's default budget is modest, and a
+  narrow posterior can use all of it: the run then warns
+  (``SampleBudgetWarning``), records jaxns's reason as
+  ``ampere_numpyro_termination_reason``, and its evidence and draws are not to
+  be trusted until ``max_samples`` is raised.
 
 All three are exact samplers (``ampere_approximation = "none"``), and
 ``ampere_numpyro_method`` records which was used.
