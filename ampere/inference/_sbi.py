@@ -232,7 +232,7 @@ from ampere.results.calibration import (
     attach_calibration,
     calibration_dataset,
 )
-from ampere.results.predictive import predictive_check
+from ampere.results.predictive import predictive_check, validate_predictive_inputs
 from ampere.results.provenance import ATTR_PREFIX, canonical_json, hash_of
 from ampere.results.training import append_training_set, write_training_set
 
@@ -2211,9 +2211,9 @@ class SBIEngine(Engine):
             it (a check already in the run's group is then kept). It uses the
             run's draws, not *posterior* or *context*, and this engine's
             problem, ``executor``, ``chunk_size`` and ``predictive_check``
-            sub-stream. A run over a different problem is refused by the
-            check's own ``problem_hash`` test; the calibration is already in
-            the run's group by then. The cost is one simulation per draw,
+            sub-stream. A run it cannot use (over a different problem, or
+            without a posterior) is refused before anything is computed or
+            attached. The cost is one simulation per draw,
             plus one likelihood evaluation per draw for an unscored run
             (``run(score=False)``), pooled through the executor.
         predictive_draws
@@ -2238,7 +2238,9 @@ class SBIEngine(Engine):
             in the calibration batch failed; or if *predictive* is ``True``
             with no *attach_to*.
         ampere.core.exceptions.ResultsError
-            If the predictive check refuses the run given by *attach_to*.
+            If the predictive check refuses the run given by *attach_to*, which
+            is then unmodified; or if none of its draws could be scored, which
+            is only known once the calibration has been attached.
         """
         if predictive and attach_to is None:
             raise EngineError(
@@ -2251,6 +2253,8 @@ class SBIEngine(Engine):
             raise EngineError(
                 f"a predictive check needs at least one draw, got {predictive_draws}."
             )
+        if check_predictive:
+            validate_predictive_inputs(attach_to, self.problem)
         sbi_package, torch = _require_sbi()
         target = self.posterior if posterior is None else posterior
         # W3.4: a rejection-sampled TMNRE posterior is the wrong object to run

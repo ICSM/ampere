@@ -47,6 +47,7 @@ from ampere.results import (
     predictive_check,
     to_netcdf,
 )
+from ampere.results.predictive import validate_predictive_inputs
 
 SIGMA = 0.5
 PRIOR_SD = 10.0
@@ -349,6 +350,21 @@ class TestTheGroup:
             predictive_check(run, other)
         with pytest.raises(ResultsError, match="at least one"):
             predictive_check(run, problem, draws=0)
+
+
+    def test_a_dataset_labelled_total_is_refused_unmodified(self) -> None:
+        rng = np.random.default_rng(1)
+        problem = FittingProblem(
+            Linear(np.ones((20, 1))),
+            [Dataset(spectrum(SIGMA * rng.normal(size=20)), label="total")],
+            seed=1,
+        )
+        run = run_of(problem, 0.1 * rng.normal(size=(100, 1)))
+        with pytest.raises(ResultsError, match="labelled 'total'"):
+            validate_predictive_inputs(run, problem)
+        with pytest.raises(ResultsError, match="labelled 'total'"):
+            predictive_check(run, problem)
+        assert "calibration" not in run.children
 
 
 class TestAnUnderTrainedNetworkIsFlagged:

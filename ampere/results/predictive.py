@@ -53,6 +53,7 @@ __all__ = [
     "TOTAL_LABEL",
     "PredictiveCheck",
     "predictive_check",
+    "validate_predictive_inputs",
 ]
 
 #: A p-value below this is reported as ``overdispersed``.
@@ -137,6 +138,28 @@ class PredictiveCheck:
             f"<PredictiveCheck {parts}; {self.n_free} free parameter(s), {self.n_draws} draw(s), "
             f"{self.n_failed} failed>"
         )
+
+
+def validate_predictive_inputs(run: Any, problem: FittingProblem) -> list[str]:
+    """Refuse a run or problem a predictive check cannot use, before any work.
+
+    Shared by :func:`predictive_check` and
+    :meth:`ampere.inference.SBIEngine.calibrate`, which calls it before it
+    modifies the run. Returns the problem's contribution labels, and raises
+    :class:`~ampere.core.exceptions.ResultsError` if the problem is not the
+    run's, a label is the reserved :data:`TOTAL_LABEL`, or the run has no
+    posterior.
+    """
+    _require_same_problem(run, problem)
+    labels = list(problem.datasets.contribution_labels())
+    if TOTAL_LABEL in labels:
+        raise ResultsError(
+            f"a dataset or noise group is labelled {TOTAL_LABEL!r}, which names the "
+            f"all-datasets entry of a predictive check; relabel it."
+        )
+    if POSTERIOR_GROUP not in getattr(run, "children", {}):
+        raise ResultsError("this run has no 'posterior' group, so there are no draws to check.")
+    return labels
 
 
 def predictive_check(
@@ -290,15 +313,7 @@ def predictive_check(
     """
     if int(draws) < 1:
         raise ResultsError(f"a predictive check needs at least one draw, got {draws}.")
-    _require_same_problem(run, problem)
-    labels = list(problem.datasets.contribution_labels())
-    if TOTAL_LABEL in labels:
-        raise ResultsError(
-            f"a dataset or noise group is labelled {TOTAL_LABEL!r}, which names the "
-            f"all-datasets entry of a predictive check; relabel it."
-        )
-    if POSTERIOR_GROUP not in getattr(run, "children", {}):
-        raise ResultsError("this run has no 'posterior' group, so there are no draws to check.")
+    labels = validate_predictive_inputs(run, problem)
     generator = problem.rng(PREDICTIVE_STREAM) if rng is None else rng
 
     group = run[POSTERIOR_GROUP].dataset

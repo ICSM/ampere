@@ -1866,6 +1866,15 @@ class TestCalibrateRunsThePredictiveCheck:
         other.attrs["ampere_problem_hash"] = "another problem's"
         with pytest.raises(ResultsError, match="different problem"):
             self._calibrate(engine, attach_to=other, predictive_draws=100)
+        assert "calibration" not in other.children
+
+    def test_a_run_without_a_posterior_is_refused_unmodified(self, fitted: Any) -> None:
+        engine, run = fitted
+        other = run.copy()
+        del other["posterior"]
+        with pytest.raises(ResultsError, match="no 'posterior' group"):
+            self._calibrate(engine, attach_to=other, predictive_draws=100)
+        assert "calibration" not in other.children
 
     def test_asking_for_the_check_without_a_run_is_refused(self, fitted: Any) -> None:
         with pytest.raises(EngineError, match="needs a run"):
