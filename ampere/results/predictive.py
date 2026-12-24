@@ -2,10 +2,10 @@
 
 Simulation-based calibration and TARP (:mod:`ampere.results.calibration`) test a
 posterior's coverage *across the prior*. Neither asks whether the posterior
-returned for *this* observation reproduces it, and a posterior can contain the
-truth inside its credible intervals while being many times wider than the data
-allow -- an estimator that ignored most of the data, say. This module asks that
-question, for a run of any engine.
+returned for *this* observation reproduces it. This module asks that question,
+for a run of any engine. Its answer to a posterior that contains the truth but
+is far wider than the data allow is weaker than one might expect: see "What it
+cannot see" in :func:`predictive_check`.
 
 For each of a number of posterior draws ``theta`` two discrepancies are formed,
 
@@ -146,12 +146,30 @@ def predictive_check(
     ------------------
     The p-value is conservative, being computed at draws conditioned on the
     same data; it is close to uniform only when the parameters are few beside
-    the data points. For the same reason the check has limited power against a
-    posterior that is somewhat too wide: inflating a ``k``-parameter posterior's
-    covariance by a factor ``c`` raises ``D_obs - D_rep`` by about
-    ``(c - 1) k`` against a scatter of about ``sqrt(2 n)`` for ``n`` data
-    points, so a mild excess over few parameters and much data passes. ``ok``
-    is not a certificate.
+    the data points.
+
+    **A posterior far too wide in one parameter usually passes.** If one
+    direction is too wide by a factor ``r``, ``D_obs`` exceeds its minimum by
+    about ``r**2 z**2`` with ``z`` standard normal, and the draws near
+    ``z = 0`` fit well however large ``r`` is. So p falls only as
+    ``1 / r``, about ``0.33 (2 n)**0.25 / r`` for ``n`` data points, not as a
+    Gaussian tail. For a one-parameter linear Gaussian model, over 1000 data
+    sets:
+
+    ======  =====  ========  ==============
+    n       r      median p  verdict ``ok``
+    ======  =====  ========  ==============
+    100     6      0.21      98 %
+    100     23     0.058     90 %
+    100     125    0.011     54 %
+    1000    23     0.10      94 %
+    1000    125    0.018     68 %
+    ======  =====  ========  ==============
+
+    The case that motivated the check, a posterior that covers the truth and is
+    many times too wide, is therefore not met by the verdict alone. Power is
+    better when several parameters are too wide at once, since few draws are
+    then near the optimum in all of them. ``ok`` is not a certificate.
 
     Cost
     ----

@@ -399,9 +399,7 @@ Does the posterior reproduce this observation?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Calibration averages over the prior. It does not ask whether the posterior you
-got for *your* data reproduces them, and a posterior can hold the truth inside
-its 68 % interval while being twenty times wider than the data allow, as an
-under-trained network that used little of a spectrum does.
+got for *your* data reproduces them.
 :func:`~ampere.results.predictive_check` asks that question of any engine's
 run::
 
@@ -423,10 +421,17 @@ pass ``predictive=False`` to leave it out, or ``predictive_draws=`` to change
 the number of draws. Without ``attach_to`` there is no run to check, so
 nothing runs.
 
-It only sees excess that is large against the noise in ``D``: inflating a
-``k``-parameter posterior's covariance by ``c`` adds about ``(c - 1) k`` to
-``D_obs``, against a scatter of about ``sqrt(2 n)`` over ``n`` data points. An
-``ok`` is not a certificate.
+An ``ok`` is not a certificate, and in particular **a posterior far too wide in
+one parameter usually passes**. Some of its draws always land near the best fit
+and reproduce the data well, so with one direction too wide by a factor
+:math:`r` the p-value falls only as :math:`1/r`, about
+:math:`0.33\,(2n)^{1/4}/r` over :math:`n` data points. For a one-parameter
+linear Gaussian model and a posterior 23 times too wide, the median p is 0.058
+at 100 points and 0.10 at 1000, and the verdict is ``ok`` for 90 % and 94 % of
+data sets; at 125 times too wide and 100 points it is still ``ok`` for 54 %. A
+network that is badly under-trained in one parameter is therefore not reliably
+caught by the verdict. Several parameters too wide at once are easier to see,
+because few draws are then near the best fit in all of them.
 
 The exact posterior of a 16-parameter linear model over 32 points (first), and
 the same posterior with nine times the covariance (second); the dashed line is

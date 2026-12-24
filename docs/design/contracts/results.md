@@ -664,7 +664,8 @@ Attributes: `ampere_predictive_draws`, `_failures`, `_threshold` and
 `_d_obs_source`. The variable list was already open, so
 `ampere_calibration_schema_version` stays 1. `attach_calibration` carries an
 existing predictive check over when it replaces the group. The randomness is
-the sub-stream `"predictive_check"`.)*
+the sub-stream `"predictive_check"`. The verdict does not certify the width: a
+posterior far too wide in one parameter usually passes (`diagnostics.md` §11).)*
 
 *(**Added W3.4**, 2026-09-09: a fifth reserved group, `marginals`, and it is
 the one that does **not** follow the rule above — a TMNRE run stores it by
