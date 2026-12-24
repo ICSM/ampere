@@ -231,21 +231,27 @@ prior on the slope.
 Does the evidence find the right model?
 ---------------------------------------
 
-**This table has not been measured yet.** It will count, over 20 noise
-realisations at each strength, how often the evidence prefers the flexible
-likelihood to the standard one when the data contain a fringe the model does not
-know about. With no fringe the standard likelihood generated the data and should
-win; with a strong one the flexible likelihood should.
+How often does the evidence prefer the flexible likelihood to the standard one
+when the data contain a fringe the model does not know about? Counted over 20
+noise realisations at each strength (measured on 2026-12-24, before this version's
+release, with the command below at its defaults); a positive ln BF favours the
+flexible likelihood:
 
 ==========  =============  ==================  ============  ============
 fringe      fringe/noise   flexible preferred  median ln BF  median error
 ==========  =============  ==================  ============  ============
-0           0              pending             pending       pending
-0.005       0.5            pending             pending       pending
-0.01        1              pending             pending       pending
-0.025       2.5            pending             pending       pending
-0.07        7              pending             pending       pending
+0           0              0 of 20             -4.96         0.03
+0.005       0.5            2 of 20             -3.39         0.03
+0.01        1              20 of 20            +16.09        0.02
+0.025       2.5            20 of 20            +234.47       0.02
+0.07        7              20 of 20            +2223.13      0.02
 ==========  =============  ==================  ============  ============
+
+When the standard likelihood generated the data it wins every time, by about 5
+nats, which is the price of the flexible likelihood's extra parameters. A fringe
+at half the noise is not detected: the evidence still prefers the standard
+likelihood in 18 of 20. From a fringe as strong as the noise upwards the flexible
+likelihood wins every time.
 
 The command that prints it, in this form (about 25 s a realisation, so some 40
 minutes in all)::
