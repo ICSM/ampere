@@ -430,6 +430,10 @@ a posterior reaching where the model cannot go is itself a finding. With fewer
 than 100 usable draws the verdict is withheld (``inapplicable``), with a
 warning, and only p is reported.
 
+Posterior predictive p-values are conservative in general, the draws having seen
+the same data: with a correct model they gather round 0.5 rather than being
+uniform, the more so the more parameters there are beside the data points.
+
 An ``ok`` is not a certificate, and in particular **a posterior far too wide in
 one parameter usually passes**. Some of its draws always land near the best fit
 and reproduce the data well, so with one direction too wide by a factor

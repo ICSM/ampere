@@ -15,7 +15,7 @@ little against one too broad in a single parameter, which the excess shows.
 from __future__ import annotations
 
 import warnings
-from typing import Any
+from typing import Any, ClassVar
 
 import astropy.units as u
 import matplotlib
@@ -115,9 +115,10 @@ def exact_run(
     *inflate* multiplies the covariance and *shift* moves the mean by that many
     exact standard deviations in every parameter.
     """
+    # The draws' own stream: ``linear`` uses ``default_rng(seed)`` for the data.
     problem, mean, covariance = linear(n, k, seed, misfit=misfit)
     mean = mean + shift * np.sqrt(np.diag(covariance))
-    thetas = np.random.default_rng(seed + 1).multivariate_normal(
+    thetas = np.random.default_rng([seed, 1]).multivariate_normal(
         mean, inflate * covariance, size=size
     )
     return problem, run_of(problem, thetas)
@@ -174,7 +175,7 @@ class TestTheExcess:
 
     #: Bands for an exact posterior and 200 draws. mean(chi^2_k) - min(chi^2_k)
     #: averages 1.0 (sd 0.1) for k = 1 and 4.6 (sd 0.25) for k = 5.
-    BANDS = {1: (0.5, 1.6), 5: (3.3, 5.9)}
+    BANDS: ClassVar = {1: (0.5, 1.6), 5: (3.3, 5.9)}
 
     def test_one_parameter_23_times_too_wide_is_far_above_k(self) -> None:
         for seed in range(5):
@@ -242,6 +243,16 @@ class TestTheDiscrepancies:
         assert run["calibration"].attrs["ampere_predictive_d_obs_source"] == "evaluated"
         np.testing.assert_allclose(evaluated.d_obs["total"], stored.d_obs["total"])
         np.testing.assert_allclose(evaluated.d_rep["total"], stored.d_rep["total"])
+
+    def test_the_default_generator_advances_and_a_seeded_one_repeats(self) -> None:
+        problem, run = exact_run(32, 1, 3)
+        first, second = (predictive_check(run, problem, draws=100) for _ in range(2))
+        assert not np.array_equal(first.d_rep["total"], second.d_rep["total"])
+        first, second = (
+            predictive_check(run, problem, draws=100, rng=np.random.default_rng(1))
+            for _ in range(2)
+        )
+        np.testing.assert_array_equal(first.d_rep["total"], second.d_rep["total"])
 
     def test_the_total_is_the_sum_over_datasets(self) -> None:
         rng = np.random.default_rng(1)
@@ -343,14 +354,17 @@ class TestTheGroup:
         figure = plot_predictive_check(run)
         metadata = figure_metadata(figure)
         assert metadata["total.predictive_verdict"] == check.verdict["total"]
-        with pytest.raises(ResultsError, match="calibration"):
+        with pytest.raises(ResultsError, match="no ranks to draw"):
             plot_sbc_ranks(run)
+        for name in ("predictive_d_obs", "predictive_d_rep"):
+            run["calibration"][name] = np.inf * run["calibration"][name]
+        with pytest.raises(ResultsError, match="'default' has no finite discrepancy"):
+            plot_predictive_check(run)
         other, _, _ = linear(32, 2, 99)
         with pytest.raises(ResultsError, match="different problem"):
             predictive_check(run, other)
         with pytest.raises(ResultsError, match="at least one"):
             predictive_check(run, problem, draws=0)
-
 
     def test_a_check_is_never_carried_to_another_run(self) -> None:
         ranks = calibration_dataset(

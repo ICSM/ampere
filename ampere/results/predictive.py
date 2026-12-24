@@ -216,9 +216,11 @@ def predictive_check(
 
     What it cannot see
     ------------------
-    The p-value is conservative, being computed at draws conditioned on the
-    same data; it is close to uniform only when the parameters are few beside
-    the data points.
+    The p-value is conservative, as posterior predictive p-values are in
+    general, being computed at draws conditioned on the same data: under a
+    correct model it gathers round 0.5 instead of being uniform. It is close to
+    uniform only when the parameters are few beside the data points (1 against
+    60 is; 6 against 60 already is not).
 
     **A posterior far too wide in one parameter usually passes.** If one
     direction is too wide by a factor ``r``, ``D_obs`` exceeds its minimum by
@@ -300,7 +302,9 @@ def predictive_check(
         verdict.
     rng
         Generator for the choice of draws and the replicates. By default the
-        problem's own ``"predictive_check"`` sub-stream.
+        problem's own ``"predictive_check"`` sub-stream, which advances with
+        use: two consecutive calls draw differently. Pass a seeded generator to
+        repeat a check.
     executor, chunk_size
         Passed to ``simulate_many`` (and ``evaluate_many``).
 

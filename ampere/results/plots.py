@@ -1501,6 +1501,12 @@ def plot_predictive_check(
         excess = float(entry["predictive_excess"].values)
         finite = np.concatenate([observed, replicated])
         finite = finite[np.isfinite(finite)]
+        if finite.size == 0:
+            raise ResultsError(
+                f"the predictive check's entry {label!r} has no finite discrepancy to draw: "
+                f"every draw gives the observation and its replicate zero likelihood. Choose "
+                f"other entries with datasets= (this check has {available})."
+            )
         limits = [float(finite.min()), float(finite.max())]
         panel.plot(limits, limits, color="0.5", linestyle="--", linewidth=0.9)
         panel.scatter(observed, replicated, **marker)
@@ -1531,9 +1537,14 @@ def _calibration_of(result: Any) -> Any:
         return result
     children = getattr(result, "children", None)
     if children is not None and CALIBRATION_GROUP in children:
-        # A group holding only a predictive check has no ranks to draw.
         if "ranks" in result[CALIBRATION_GROUP].dataset.data_vars:
             return result[CALIBRATION_GROUP].dataset
+        raise ResultsError(
+            f"this run's {CALIBRATION_GROUP!r} group has no ranks to draw: it holds a "
+            f"predictive check only (plot_predictive_check draws that). Calibrate with "
+            f"ampere.results.sbc(problem, engine_factory, ...) or, for an SBIEngine's own "
+            f"trained posterior, engine.calibrate(count=..., attach_to=run)."
+        )
     raise ResultsError(
         f"this plot draws a {CALIBRATION_GROUP!r} group and was given a "
         f"{type(result).__name__} that is neither one nor a run carrying one. Compute it with "

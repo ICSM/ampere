@@ -414,9 +414,7 @@ def _without_predictive(calibration: Any) -> Any:
     marker = f"{ATTR_PREFIX}{PREDICTIVE_PREFIX}"
     dims = [dim for dim in calibration.dims if str(dim).startswith(PREDICTIVE_PREFIX)]
     stripped = calibration.drop_dims(dims)
-    stripped.attrs = {
-        k: v for k, v in calibration.attrs.items() if not str(k).startswith(marker)
-    }
+    stripped.attrs = {k: v for k, v in calibration.attrs.items() if not str(k).startswith(marker)}
     return stripped
 
 

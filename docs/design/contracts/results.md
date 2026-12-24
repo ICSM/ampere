@@ -665,8 +665,9 @@ Attributes: `ampere_predictive_draws`, `_failures`, `_free_parameters`,
 `_threshold` and `_d_obs_source`. The variable list was already open, so
 `ampere_calibration_schema_version` stays 1. `attach_calibration` carries an
 existing predictive check over when it replaces the group, and never takes one
-from the dataset it is given: a run's check is its own. The randomness is
-the sub-stream `"predictive_check"`. The verdict does not certify the width: a
+from the dataset it is given: a run's check is its own. The randomness is the
+sub-stream `"predictive_check"`. The p-value is conservative, as posterior
+predictive p-values are in general. The verdict does not certify the width: a
 posterior far too wide in one parameter usually passes (`diagnostics.md` §11).
 `predictive_excess`, `mean(D_obs) - min(D_obs)` over the draws, is reported for
 that case without a verdict, to be compared with
