@@ -411,6 +411,23 @@ class TestFromAList:
         assert held["MINE"].pivot == pytest.approx(1310.0, rel=1e-3)
         assert held["BAND"] == held["ALMA/ALMA.B7"].renamed("BAND")
 
+    def test_only_recognised_titles_are_skipped(
+        self, tmp_path: Path, synthetic_cache: Path
+    ) -> None:
+        path = tmp_path / "l.csv"
+        for titles in ("name,source", "Filter,SVO_ID", "Filter Name, svo-identifier"):
+            path.write_text(f"{titles}\nJ,2MASS/2MASS.J\n")
+            held = FilterLibrary.from_csv(path, cache=synthetic_cache, offline=True)
+            assert set(held) - set(FilterLibrary()) == {"J"}
+        # A mistyped first row is a filter that cannot be found, not a title.
+        for first, reason in (
+            ("MY_FILTER,my_filtr", r"1 of 2 filters not found\. MY_FILTER: 'my_filtr'"),
+            ("H,2MASS.H", r"H: '2MASS\.H'.*did you mean.*'2MASS/2MASS\.H'"),
+        ):
+            path.write_text(f"{first}\nJ,2MASS/2MASS.J\n")
+            with pytest.raises(UnknownFilterError, match=reason):
+                FilterLibrary.from_csv(path, cache=synthetic_cache, offline=True)
+
     def test_a_malformed_list_is_refused(self, tmp_path: Path, synthetic_cache: Path) -> None:
         path = tmp_path / "l.csv"
         path.write_text("A,2MASS/2MASS.J\nA,2MASS/2MASS.H\n")

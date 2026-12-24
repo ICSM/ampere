@@ -88,6 +88,27 @@ OTHER_BANDS: dict[str, tuple[float, float]] = {
     "APEX/LABOCA.870": (315.0, 375.0),
 }
 
+#: The words a title row of :meth:`FilterLibrary.from_csv` may be made of, ignoring
+#: case, with ``_`` and ``-`` read as spaces.
+_TITLES = frozenset(
+    {
+        "name",
+        "your name",
+        "filter",
+        "filter name",
+        "filter id",
+        "filterid",
+        "band",
+        "id",
+        "identifier",
+        "source",
+        "svo",
+        "svo name",
+        "svo id",
+        "svo identifier",
+    }
+)
+
 _FORMAT = "ampere-filter-library"
 _FORMAT_VERSION = 1
 
@@ -975,8 +996,12 @@ class FilterLibrary:
         ``IRAC45, Spitzer/IRAC.I2``. The second column is, in this order, a curve
         file beside the list (``<name>.csv`` in the two-header-line layout of
         :meth:`add`, or a file name), a built-in band (``ALMA/ALMA.B6``), or an
-        SVO identifier. A first line of column titles is skipped, and so are
-        blank lines and lines starting with ``#``.
+        SVO identifier. Blank lines and lines starting with ``#`` are skipped. So
+        is a first line of column titles, but only when both entries are among
+        ``name``, ``your name``, ``filter``, ``filter name``, ``filter id``, ``filterID``,
+        ``band``, ``id``, ``identifier``, ``source``, ``svo``, ``svo name``, ``svo id`` and
+        ``svo identifier`` (ignoring case; ``_`` and ``-`` count as spaces). Any other
+        first line is a filter like the rest; start your own titles with ``#``.
 
         Parameters
         ----------
@@ -1007,8 +1032,11 @@ class FilterLibrary:
                     return candidate
             return None
 
-        if rows and _svo_parts(rows[0][1]) is None and curve_file(rows[0][1]) is None:
-            rows = rows[1:]  # the column titles
+        def title(cell: str) -> bool:
+            return " ".join(cell.casefold().replace("_", " ").replace("-", " ").split()) in _TITLES
+
+        if rows and all(map(title, rows[0])) and curve_file(rows[0][1]) is None:
+            rows = rows[1:]
         names = [row[0] for row in rows]
         repeated = sorted({name for name in names if names.count(name) > 1})
         if repeated:
