@@ -1102,7 +1102,8 @@ it lowers as a site; it is §7's buffer case with one refinement.
   samples. One noise object on two datasets gives two solvers.
 - **An estimated covariance is scored natively and drawn on the numpy path**: a
   chi-square per draw is not in the whitened-normal vector the native samplers
-  take. `sample_backend` in the batch's provenance says so.
+  take. `sample_backend` in the batch's provenance says so, and
+  `simulate_many` warns once per call (`LoweringFallbackWarning`).
 
 ## 9. RNG lowering and seed derivation
 

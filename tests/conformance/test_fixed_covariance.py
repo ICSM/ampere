@@ -8,6 +8,7 @@ from the covariance under test.
 from __future__ import annotations
 
 import math
+import warnings
 from typing import Any
 
 import numpy as np
@@ -23,12 +24,14 @@ from ampere.core import (
     Instrument,
     Likelihood,
     LikelihoodError,
+    LoweringFallbackWarning,
     Spectrum,
     VisibilitySet,
     realise,
     registered_realisations,
 )
 
+from .backends.reference import ReferenceBackend
 from .composition import COORDINATE_UNIT, FLUX_UNIT
 from .oracles import covariance_matrix
 from .protocol import (
@@ -211,6 +214,19 @@ def case(backend: ConformanceBackend, name: str) -> FittingProblem:
     return native_problem(backend, noise, SIGMA if "sigma" in name else None)
 
 
+def drawn(problem: FittingProblem, count: int, **options: Any) -> np.ndarray:
+    """*count* simulated observations at one point, less the prediction."""
+    theta = np.zeros(problem.free_size)
+    batch = problem.simulate_many(count, values=[theta] * count, observe=True, **options)
+    draws = np.stack([np.asarray(item.observations["sed"].values) for item in batch])
+    return draws - np.asarray(problem.simulate(theta).predicted["sed"].values)
+
+
+def mahalanobis(draws: np.ndarray, scale: np.ndarray) -> np.ndarray:
+    """``r^T scale^-1 r`` of every row."""
+    return np.sum(draws * np.linalg.solve(scale, draws.T).T, axis=1)
+
+
 class TestOnAProblem:
     """The composed problem: the native realisation, and the draws SBI trains on."""
 
@@ -230,31 +246,61 @@ class TestOnAProblem:
                 problem.log_prob_unconstrained(y), abs=tolerances.cross_backend
             )
 
+    @pytest.mark.filterwarnings("ignore::ampere.core.LoweringFallbackWarning")
     @pytest.mark.parametrize("name", CASES)
     def test_simulated_observations_have_the_declared_covariance(
         self, backend: ConformanceBackend, name: str, tolerances: Tolerances
     ) -> None:
         """Through ``simulate_many``, on whichever path the backend draws by."""
-        problem = case(backend, name)
-        count = 2000
-        theta = np.zeros(problem.free_size)
-        batch = problem.simulate_many(count, values=[theta] * count, observe=True)
-        draws = np.stack([np.asarray(item.observations["sed"].values) for item in batch])
-        draws = draws - np.asarray(problem.simulate(theta).predicted["sed"].values)
+        nu = REALISATIONS - SIZE
+        # The Student-t's row must tell nu / (nu - 2) and (N - 1) / N from 1.
+        draws = drawn(case(backend, name), 20_000 if name == "student_t" else 4_000)
         expected = COVARIANCE.copy()
-        kurtosis = 1.0
+        excess = 0.0
         if "student" in name:
-            nu = REALISATIONS - SIZE
             expected = expected * (REALISATIONS - 1) / (nu - 2)
-            kurtosis = (nu - 2) / (nu - 4)
+            excess = 2.0 / (nu - 4)
+        fourth = excess * (np.outer(np.diag(expected), np.diag(expected)) + 2.0 * expected**2)
         if "gp" in name:
             expected = expected + covariance_matrix(KERNEL, GRID)
         if "sigma" in name:
             expected = expected + np.diag(SIGMA**2)
-        empirical = draws.T @ draws / count
+        empirical = draws.T @ draws / len(draws)
         variance = np.diag(expected)
-        error = np.sqrt(3.0 * kurtosis * np.outer(variance, variance) / count)
+        # Isserlis for the sum, plus the fourth cumulant of its Student-t part.
+        error = np.sqrt((np.outer(variance, variance) + expected**2 + fourth) / len(draws))
         assert np.max(np.abs(empirical - expected) / error) < tolerances.monte_carlo_sigmas
+
+        # The whole distribution of the Mahalanobis form, where it is known.
+        if name == "student_t":
+            scale = COVARIANCE * (REALISATIONS - 1) / nu
+            reference, form = st.f(SIZE, nu), mahalanobis(draws, scale) / SIZE
+        elif "student" not in name:
+            reference, form = st.chi2(SIZE), mahalanobis(draws, expected)
+        else:
+            return
+        assert st.kstest(form, reference.cdf).pvalue > 1e-3
+
+    @pytest.mark.parametrize("name", ["student_t", "student_t+sigma"])
+    def test_an_estimated_covariance_drawn_by_numpy_says_so(
+        self, backend: ConformanceBackend, name: str
+    ) -> None:
+        """Torch and jax hand the draw to the numpy path: once, loudly, and unchanged."""
+        problem = case(backend, name)
+        if problem.backend not in registered_realisations():
+            pytest.skip(f"the {problem.backend!r} backend registers no realisation")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            draws = drawn(problem, 20, chunk_size=5)
+        fired = [str(w.message) for w in caught if w.category is LoweringFallbackWarning]
+        assert len(fired) == 1
+        assert "ampere.FixedCovarianceNoise" in fired[0]
+        assert f"not {problem.backend!r}" in fired[0]
+        reference = drawn(case(ReferenceBackend(), name), 20)
+        assert draws == pytest.approx(reference, abs=1e-12)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", LoweringFallbackWarning)
+            drawn(case(backend, "matrix"), 2)
 
     def test_the_circular_pair_shares_the_covariance(
         self, backend: ConformanceBackend, tolerances: Tolerances
