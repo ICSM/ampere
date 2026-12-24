@@ -65,7 +65,14 @@ _COLUMN_NAMES = {
     "weight": "weight",
     "weights": "weight",
     "wt": "weight",
+    "wgt": "weight",
     "w": "w",
+    "sigma": "sigma",
+    "uncertainty": "sigma",
+    "vre": "re",
+    "v_re": "re",
+    "vim": "im",
+    "v_im": "im",
     "freq": "frequency",
     "freqs": "frequency",
     "frequency": "frequency",
@@ -143,15 +150,20 @@ def read_uvtable(
     ``# frequency = 230 GHz`` (a unit is required), from *wavelength*, or from a
     ``wavelength`` or ``freq`` column (``.npz``: a ``wavelength`` key in metres or a
     ``frequency`` key in hertz, scalar or per row). One source is required, and
-    two that disagree are refused. A continuum table is therefore one channel;
+    two that disagree are refused. A header statement with no unit, or one that
+    cannot be parsed, is refused unless *wavelength* is given, when it is ignored
+    with a warning. A continuum table is therefore one channel;
     a per-row column or a UVFITS file with several channels or IFs gives several.
 
     **Text tables.** Lines starting with ``#`` or ``!`` are comments; values are
     separated by spaces, tabs or commas. A comment line naming every column,
     such as ``# u[m] v[m] Re(V)[Jy] Im(V)[Jy] weight freq[Hz] spwid``, sets the
     order; with exactly five columns and no such line the order is ``u v Re Im
-    weight``. *columns* overrides both and may use ``"skip"``. ``Re``, ``Im`` are in
-    jansky unless the column line gives another flux unit.
+    weight``. A comment line that starts with ``u`` and ``v`` must be understood
+    in full, names and units, or the file is refused. A ``sigma`` column (the
+    uncertainty of each part) may replace the weights; amplitude and phase are
+    not read. *columns* overrides the names and may use ``"skip"``. ``Re``, ``Im``
+    are in jansky unless the column line gives another flux unit.
 
     **``.npz``** archives hold ``u``, ``v``, either a complex ``V`` or ``Re`` and ``Im``
     (jansky), and ``weights`` (or ``weight``, ``w``). Other keys are not loaded
@@ -301,6 +313,8 @@ class _Table:
         self.flux_unit: u.UnitBase = FLUX_UNIT
         #: Wavelengths in metres stated once for the whole file.
         self.header_wavelength: float | None = None
+        #: Why header statements of the wavelength could not be read.
+        self.unread: list[str] = []
 
 
 #: The keys of an ``.npz`` archive that are read; the others are never loaded, so
@@ -375,27 +389,85 @@ _HEADER_SPECTRAL = re.compile(
     r"([-+]?[0-9.]+(?:[eE][-+]?[0-9]+)?)\s*([A-Za-zµμ]+)?",
     re.IGNORECASE,
 )
-_HEADER_TOKEN = re.compile(r"([A-Za-z_]+(?:\([Vv]\))?)\s*(?:\[\s*([^\]]*?)\s*\])?")
+_HEADER_TOKEN = re.compile(
+    r"([A-Za-z_]+(?:\s*\(\s*[Vv]\s*\))?)\s*(?:\[\s*([^\]]*?)\s*\]|\(\s*([^)]*?)\s*\))?"
+)
+#: The start of a line that is meant to name columns: ``u`` and ``v``, in either order.
+_UNIT_SUFFIX = r"\s*(?:\[[^\]]*\]|\([^)]*\))?[\s,;]+"
+_HEADER_UV = re.compile(
+    rf"(?:u(?![A-Za-z_]){_UNIT_SUFFIX}v|v(?![A-Za-z_]){_UNIT_SUFFIX}u)(?![A-Za-z_])",
+    re.IGNORECASE,
+)
 
 
-def _column_line(line: str) -> list[tuple[str, str | None]] | None:
-    """A comment line as ``[(column, unit), ...]`` if it names columns and nothing else."""
-    body = re.sub(r"^\s*columns?\b\s*:?", "", line, flags=re.IGNORECASE)
-    matches = list(_HEADER_TOKEN.finditer(body))
-    if _HEADER_TOKEN.sub("", body).strip(" \t,"):
-        return None
-    named = [(_COLUMN_NAMES.get(m.group(1).lower()), m.group(2)) for m in matches]
-    if any(name is None for name, _ in named):
-        return None
-    entries = _resolve_w([(str(name), unit) for name, unit in named])
+class _ColumnLine:
+    """A comment line that names the columns."""
+
+    def __init__(self, entries: list[tuple[str | None, str | None]], unknown: list[str]) -> None:
+        #: ``(column, unit)`` per name in the line; the column is None when not understood.
+        self.entries = entries
+        #: What in the line was not understood.
+        self.unknown = unknown
+
+
+def _column_line(line: str) -> _ColumnLine | None:
+    """A comment line as the columns it names, or None if it is prose.
+
+    A line starting with ``u`` and ``v`` is taken to name columns whatever else
+    it holds, so that what is not understood is reported rather than dropped.
+    """
+    body = re.sub(r"^\s*columns?\b\s*:?", "", line, flags=re.IGNORECASE).strip()
+    named: list[tuple[str | None, str | None]] = []
+    unknown: list[str] = []
+    for match in _HEADER_TOKEN.finditer(body):
+        token, bracketed, parenthesised = match.groups()
+        name = _COLUMN_NAMES.get("".join(token.split()).lower())
+        named.append((name, bracketed if bracketed is not None else parenthesised))
+        if name is None:
+            unknown.append(token)
+    unknown += _HEADER_TOKEN.sub(" ", body).replace(",", " ").replace(";", " ").split()
+    entries = _resolve_w(named)
     names = [name for name, _ in entries]
-    return entries if "u" in names and "v" in names else None
+    if _HEADER_UV.match(body):
+        return _ColumnLine(entries, unknown)
+    if unknown or "u" not in names or "v" not in names:
+        return None
+    return _ColumnLine(entries, unknown)
 
 
-def _resolve_w(entries: list[tuple[str, str | None]]) -> list[tuple[str, str | None]]:
-    """``w`` is the weight, unless a ``weight`` column makes it the third baseline coordinate."""
-    meaning = "skip" if any(name == "weight" for name, _ in entries) else "weight"
+def _resolve_w(
+    entries: list[tuple[str | None, str | None]],
+) -> list[tuple[str | None, str | None]]:
+    """``w`` is the weight, unless another column already gives the uncertainties."""
+    given = any(name in ("weight", "sigma") for name, _ in entries)
+    meaning = "skip" if given else "weight"
     return [(meaning if name == "w" else name, unit) for name, unit in entries]
+
+
+def _header_units(
+    file: Path, line: _ColumnLine, columns: Sequence[str] | None, names: Sequence[str]
+) -> dict[str, str | None]:
+    """The unit the column line states for each column, by canonical name.
+
+    With *columns* given, the unit of a name the line spells in a way this reader
+    does not understand belongs to the column in the same position.
+    """
+    if line.unknown and columns is None:
+        raise UVTableError(
+            f"read_uvtable: {file.name}'s column line has {', '.join(map(repr, line.unknown))}, "
+            f"which this reader does not understand (amplitude and phase are not read). Name "
+            f"the columns with columns=, using {sorted(_COLUMN_NAMES)}."
+        )
+    units = {name: unit for name, unit in line.entries if name is not None}
+    for position, (name, unit) in enumerate(line.entries):
+        if name is None and unit:
+            if len(line.entries) != len(names):
+                raise UVTableError(
+                    f"read_uvtable: {file.name}'s column line states the unit {unit!r} for a "
+                    f"column this reader cannot identify; correct the header line."
+                )
+            units[names[position]] = unit
+    return units
 
 
 def _header_quantity(file: Path, kind: str, unit: str | None, number: str) -> float:
@@ -427,7 +499,7 @@ def _read_text(file: Path, columns: Sequence[str] | None) -> _Table:
         ) from exc
 
     table = _Table()
-    named: list[tuple[str, str | None]] | None = None
+    named: _ColumnLine | None = None
     stated: list[float] = []
     rows: list[str] = []
     for line in text.splitlines():
@@ -440,10 +512,13 @@ def _read_text(file: Path, columns: Sequence[str] | None) -> _Table:
         comment = stripped.lstrip("#! \t")
         for match in _HEADER_SPECTRAL.finditer(comment):
             kind, bracketed, number, trailing = match.groups()
-            stated.append(_header_quantity(file, kind, bracketed or trailing, number))
-        entries = _column_line(comment)
-        if entries is not None:
-            named = entries
+            try:
+                stated.append(_header_quantity(file, kind, bracketed or trailing, number))
+            except UVTableError as exc:
+                table.unread.append(str(exc))
+        found = _column_line(comment)
+        if found is not None:
+            named = found
     if not rows:
         raise UVTableError(f"read_uvtable: {file.name} holds no data rows.")
     if stated:
@@ -469,20 +544,26 @@ def _read_text(file: Path, columns: Sequence[str] | None) -> _Table:
                 f"read_uvtable: columns= names {unknown}; the names are {sorted(_COLUMN_NAMES)}."
             )
         names = [
-            name for name, _ in _resolve_w([(_COLUMN_NAMES[c.lower()], None) for c in columns])
+            str(name)
+            for name, _ in _resolve_w([(_COLUMN_NAMES[c.lower()], None) for c in columns])
         ]
         if len(names) != n_columns:
             raise UVTableError(
                 f"read_uvtable: columns= names {len(names)} columns but {file.name} has "
                 f"{n_columns}."
             )
-    elif named is not None and len(named) == n_columns:
-        names = [name for name, _ in named]
+    elif named is not None and named.unknown:
+        _header_units(file, named, columns, [])  # refuses, naming what it could not read
+        raise AssertionError("unreachable")
+    elif named is not None and len(named.entries) == n_columns:
+        names = [str(name) for name, _ in named.entries]
     elif named is None and n_columns == len(DEFAULT_COLUMNS):
         names = list(DEFAULT_COLUMNS)
     else:
         described = (
-            f"its header names {len(named)} columns" if named else "no comment line names them"
+            f"its header names {len(named.entries)} columns"
+            if named
+            else "no comment line names them"
         )
         raise UVTableError(
             f"read_uvtable: {file.name} has {n_columns} columns and {described}. Pass columns=, "
@@ -491,15 +572,17 @@ def _read_text(file: Path, columns: Sequence[str] | None) -> _Table:
 
     real = [name for name in names if name != "skip"]
     repeated = sorted({name for name in real if real.count(name) > 1})
-    missing = [name for name in DEFAULT_COLUMNS if name not in real]
-    if repeated or missing or ("wavelength" in real and "frequency" in real):
+    missing = [name for name in ("u", "v", "re", "im") if name not in real]
+    both = "weight" in real and "sigma" in real
+    neither = "weight" not in real and "sigma" not in real
+    if repeated or missing or both or neither or ("wavelength" in real and "frequency" in real):
         raise UVTableError(
-            f"read_uvtable: {file.name}'s columns {names} need each of u, v, re, im and weight "
-            f"once, and at most one of wavelength or frequency."
+            f"read_uvtable: {file.name}'s columns {names} need each of u, v, re and im once, "
+            f"one of weight or sigma, and at most one of wavelength or frequency."
         )
     table.columns = {name: values[:, i] for i, name in enumerate(names) if name != "skip"}
     if named is not None:
-        _column_units(file, table, dict(named))
+        _column_units(file, table, _header_units(file, named, columns, names))
     return table
 
 
@@ -532,6 +615,7 @@ def _column_units(file: Path, table: _Table, units: Mapping[str, str | None]) ->
                 f"read_uvtable: {file.name}'s visibilities are in {label!r}, not a flux density."
             )
     for name, column_unit, expected in (
+        ("sigma", units.get("sigma"), table.flux_unit),
         ("weight", units.get("weight"), table.flux_unit**-2),
         ("frequency", units.get("frequency"), u.Hz),
         ("wavelength", units.get("wavelength"), u.m),
@@ -578,6 +662,15 @@ def _wavelengths(file: Path, table: _Table, wavelength: u.Quantity | None) -> np
             per_row = _C / table.columns["frequency"]
 
     single = table.header_wavelength
+    if table.unread:
+        if wavelength is None:
+            raise UVTableError(table.unread[0])
+        warnings.warn(
+            f"ampere.interferometry.read_uvtable: ignoring a header statement in favour of "
+            f"wavelength={wavelength}. {table.unread[0]}",
+            UserWarning,
+            stacklevel=4,
+        )
     if wavelength is not None:
         try:
             value = np.asarray(wavelength.to_value(u.m, equivalencies=u.spectral()), dtype=float)
@@ -640,7 +733,13 @@ def _from_table(
             ucoord, vcoord = ucoord / waves, vcoord / waves
     to_jansky = table.flux_unit.to(FLUX_UNIT)
     vis = (table.columns["re"] + 1j * table.columns["im"]) * to_jansky
-    weight = table.columns["weight"] / to_jansky**2
+    if "sigma" in table.columns:
+        sigma = table.columns["sigma"] * to_jansky
+        with np.errstate(divide="ignore", over="ignore"):
+            # A sigma of zero or less flags, as a weight of zero or less does.
+            weight = np.where(sigma <= 0, -1.0, 1.0 / np.square(sigma))
+    else:
+        weight = table.columns["weight"] / to_jansky**2
     _, channel = np.unique(waves, return_inverse=True)
     return _container(
         file,

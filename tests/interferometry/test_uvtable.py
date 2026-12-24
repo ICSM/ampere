@@ -391,6 +391,12 @@ class TestRefusals:
             ("", {"uv_unit": "lambda", "wavelength": 1.3}, "must be a Quantity"),
             ("", {"stokes": "I"}, "no polarisation axis"),
             ("# wavelength = 0.0013\n", {"uv_unit": "lambda"}, "with no unit"),
+            ("# u v amp phase weight\n", {"uv_unit": "lambda"}, "'amp', 'phase'"),
+            ("# u[m] v[m] Re Im noise\n", {}, "'noise'"),
+            ("# u v |V| Im weight\n", {"uv_unit": "lambda"}, r"'\|'"),
+            ("# u[m] v[m] Re Im sigma\n", {"uv_unit": "lambda"}, "contradicts"),
+            ("# u (m) v (m) Re Im weight\n", {"uv_unit": "lambda"}, "contradicts"),
+            ("# u v Re[K] Im[K] weight\n", {"uv_unit": "lambda"}, "not a flux density"),
             ("# u[m] v[m] Re Im weight\n", {"uv_unit": "lambda"}, "contradicts"),
             ("# u[m] v[lambda] Re Im weight\n", {}, "different units"),
             ("# wavelength[mm] = 1.3\n", {"uv_unit": "m", "wavelength": 3 * u.mm}, "header says"),
@@ -406,6 +412,55 @@ class TestRefusals:
         path = write_text(tmp_path / "uv.txt", columns(), header)
         with pytest.raises(UVTableError, match=match):
             read_uvtable(path, **kwargs)
+
+    def test_columns_overrides_a_line_that_is_not_understood(self, tmp_path: Path) -> None:
+        table = columns()
+        table["u"], table["v"] = table["u"] / 1e3, table["v"] / 1e3
+        table["re"], table["im"] = table["re"] * 1e3, table["im"] * 1e3
+        table["weight"] = table["weight"] / 1e6
+        header = "# u[klambda] v[klambda] visr[mJy] visi[mJy] weight[mJy^-2]\n"
+        path = write_text(tmp_path / "uv.txt", table, header)
+        check(
+            read_uvtable(path, columns=["u", "v", "re", "im", "weight"], wavelength=WAVE * u.m)
+        )
+
+    @pytest.mark.parametrize(
+        "header",
+        [
+            "u[klambda] v[klambda] Real[mJy] Imag[mJy] wgt",
+            "u (klambda) v (klambda) Re (mJy) Im (mJy) weight",
+            "u[klambda]\tv[klambda]\tV_re[mJy]\tV_im[mJy]\tweights[mJy^-2]",
+        ],
+    )
+    def test_units_in_other_spellings(self, tmp_path: Path, header: str) -> None:
+        table = columns()
+        table["u"], table["v"] = table["u"] / 1e3, table["v"] / 1e3
+        table["re"], table["im"] = table["re"] * 1e3, table["im"] * 1e3
+        table["weight"] = table["weight"] / 1e6
+        path = write_text(tmp_path / "uv.txt", table, f"# {header}\n")
+        check(read_uvtable(path, wavelength=WAVE * u.m))
+
+    def test_a_sigma_column(self, tmp_path: Path) -> None:
+        table = columns()
+        table["weight"] = 1e3 / np.sqrt(table["weight"])  # sigma in mJy
+        header = "# u[lambda] v[lambda] Re Im sigma[mJy]\n"
+        path = write_text(tmp_path / "uv.txt", table, header)
+        check(read_uvtable(path, wavelength=WAVE * u.m))
+        table["weight"][0], table["weight"][1] = 0.0, np.nan
+        got = read_uvtable(write_text(path, table, header), wavelength=WAVE * u.m)
+        np.testing.assert_array_equal(np.flatnonzero(got.mask), [0, 1])
+        assert (got.meta["n_flagged"], got.meta["n_nonfinite"]) == (1, 1)
+
+    @pytest.mark.parametrize("header", ["wavelength = 0.0013", "freq = 230 (GHz)"])
+    def test_an_unread_header_value_gives_way_to_the_argument(
+        self, tmp_path: Path, header: str
+    ) -> None:
+        path = write_text(tmp_path / "uv.txt", columns(), f"# {header}\n")
+        with pytest.raises(UVTableError, match="pass wavelength="):
+            read_uvtable(path, uv_unit="lambda")
+        with pytest.warns(UserWarning, match="read_uvtable: ignoring a header statement"):
+            got = read_uvtable(path, uv_unit="lambda", wavelength=WAVE * u.m, conjugate=False)
+        check(got)
 
     def test_unnamed_extra_columns(self, tmp_path: Path) -> None:
         table = columns()
