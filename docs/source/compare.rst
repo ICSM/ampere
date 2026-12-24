@@ -64,6 +64,33 @@ model was asked about the same numbers, so the runs must share a data hash. A
 changed mask, uncertainty or dataset label is a difference; the message names
 the dataset.
 
+**An approximate Gaussian-process solver is marked.** A run fitted with
+:class:`~ampere.core.HilbertSpaceGP`, :class:`~ampere.core.VecchiaResponseGP` or
+:class:`~ampere.core.EquispacedFourierGP` has the evidence of its approximation.
+The printed table puts an asterisk on that model's method and explains it below:
+
+.. code-block:: text
+
+   ========  ======  =====  ================  ======  =====  ==============
+   model     ln Z    error  method            ln BF   error  probability
+   ========  ======  =====  ================  ======  =====  ==============
+   flexible  -3.000  0.100  nested_sampling*  +0.000  0.000  0.731 +/- 0.03
+   rigid     -4.000  0.100  nested_sampling   -1.000  0.141  0.269 +/- 0.03
+   ========  ======  =====  ================  ======  =====  ==============
+
+   * likelihood evaluated with an approximate GP solver (HilbertSpaceGP): ln Z is the approximation's.
+
+``table.notes`` gives the same by model name, and is empty when there is nothing
+to say. Building the table also warns, unless every model used the same
+approximation with the same settings. Refit with an exact solver, or compare only
+models that share the approximation.
+
+The mark covers evidences that a run's own engine recorded. **A bridge or
+Savage–Dickey evidence is not marked**, whether passed to the table directly or
+stored with :func:`~ampere.results.attach_evidence`, and nor is a run whose
+approximate solver belongs to a :class:`~ampere.core.JointGaussianProcessNoise`,
+which the run does not record. For those, check the solver yourself.
+
 **The prior is part of the model.** Doubling the width of a uniform prior
 that the data already constrain costs :math:`\ln 2` in :math:`\ln Z` and changes
 nothing about the posterior. If a prior range was chosen for convenience, the
@@ -232,7 +259,8 @@ A few more things to know:
   them against a standard one compares the approximation, not the kernel you
   declared. Use an exact solver (:class:`~ampere.core.DenseGP`,
   :class:`~ampere.core.QuasisepGP`) for a comparison, or check that the evidence
-  no longer moves as the approximation is refined. A surrogate likelihood learned
+  no longer moves as the approximation is refined. The table marks such runs where
+  it can tell (see above). A surrogate likelihood learned
   by simulation-based inference has an approximate level too.
 * **The draws must be the posterior's.** Draws from an approximation are refused.
   MCLMC's are accepted with a warning: it is a Markov chain without the

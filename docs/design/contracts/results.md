@@ -731,6 +731,18 @@ called. The rules a reader can rely on:
 - `evidence_table(runs)` accepts any run carrying §9's evidence triple, and
   compares runs only if their `ampere_data_hash` agree; a disagreement is
   refused naming the runs and the datasets.
+- A run whose likelihood was evaluated with an approximate GP solver has the
+  approximation's evidence, and the table says so: an asterisk on the method in
+  the printed table, one line below it naming the solvers, and
+  `EvidenceTable.notes` by model name. It is read from `ampere_likelihoods` (§9),
+  where each dataset's `solver` entry records the class's own declaration,
+  `exact`, beside its name and settings; `ampere_solver_config` holds the settings
+  alone. A `ResultsWarning` accompanies the mark unless every model used the same
+  approximate solver with the same settings on the same datasets. Only the engine's
+  own evidence is marked: not an `Evidence` passed in place of a run, nor a triple
+  written by `attach_evidence` (`ampere_evidence_source` present). The solver of a
+  `JointGaussianProcessNoise` is in no attribute of a run, so it is not marked
+  either.
 - `bridge_evidence(run, problem)` needs `posterior`, `sample_stats.log_prior` and
   `sample_stats.log_likelihood`, the problem (by `ampere_problem_hash`) and
   `ampere_approximation == "none"`. `savage_dickey(run, problem, narrow)` needs

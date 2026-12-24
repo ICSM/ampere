@@ -21,7 +21,20 @@ from scipy.special import expit, logit, ndtr
 
 matplotlib.use("Agg")
 
-from ampere.core import Dataset, FittingProblem, Model, Parameter, Spectrum
+from ampere.core import (
+    Dataset,
+    DenseGP,
+    FittingProblem,
+    GaussianFamily,
+    GaussianProcessNoise,
+    HilbertSpaceGP,
+    Likelihood,
+    Matern32,
+    Model,
+    Parameter,
+    QuasisepGP,
+    Spectrum,
+)
 from ampere.core.exceptions import ResultsError
 from ampere.results import (
     EVIDENCE_METHODS,
@@ -205,6 +218,87 @@ class TestTheTable:
             evidence_table(
                 {"a": with_evidence(wide[1], 0.0, 0.1), "b": with_evidence(wide[1], 1.0, 0.1)}
             )
+
+
+def with_solver(solver: Any, *, value: float = -3.0, **model: Any) -> Any:
+    """A short run under *solver*, with an evidence as a nested engine records it."""
+    noise = GaussianProcessNoise(Matern32(0.3, 1.0), solver=solver)
+    dataset = Dataset(observed(), label="spec", likelihood=Likelihood(GaussianFamily(), noise))
+    target = FittingProblem(Line(**model), [dataset], seed=SEED)
+    return with_evidence(exact_run(target, draws=20, **model), value, 0.1)
+
+
+#: What the table printed before the mark existed, which a table without one still must.
+EXACT_TABLE = """\
+========  ======  =====  ===============  ======  =====  ===================
+model     ln Z    error  method           ln BF   error  probability
+========  ======  =====  ===============  ======  =====  ===================
+wide      -1.250  0.300  nested_sampling  +0.000  0.000  0.684 +/- 0.07
+narrow    -8.000  0.400  bridge           -6.750  0.500  0.000801 +/- 0.0004
+dense     -3.000  0.100  nested_sampling  -1.750  0.316  0.119 +/- 0.03
+quasisep  -2.500  0.100  nested_sampling  -1.250  0.316  0.196 +/- 0.04
+========  ======  =====  ===============  ======  =====  ==================="""
+
+
+class TestAnApproximateSolverIsMarked:
+    """The mark comes from what each run records of its solver."""
+
+    FOOTNOTE = "* likelihood evaluated with an approximate GP solver ({}): ln Z is the "
+
+    def test_exact_solvers_leave_the_table_as_it_was(self, wide: Any, narrow: Any) -> None:
+        runs = {
+            "wide": with_evidence(wide[1], -1.25, 0.3),
+            "narrow": with_evidence(narrow[1], -8.0, 0.4, "bridge"),
+            "dense": with_solver(DenseGP()),
+            "quasisep": with_solver(QuasisepGP(), value=-2.5),
+        }
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", ResultsWarning)
+            table = evidence_table(runs)
+        assert dict(table.notes) == {}
+        assert str(table) == EXACT_TABLE
+
+    def test_a_mixed_table_warns_and_is_marked(self, wide: Any) -> None:
+        runs = {
+            "rigid": with_evidence(wide[1], -4.0, 0.1),
+            "flexible": with_solver(HilbertSpaceGP(basis_size=16)),
+        }
+        with pytest.warns(ResultsWarning, match=r"'flexible' \(HilbertSpaceGP\).*Refit") as caught:
+            table = evidence_table(runs)
+        assert len(caught) == 1
+        assert "'rigid'" not in str(caught[0].message)
+        lines = str(table).splitlines()
+        assert [line.split()[3] for line in lines[3:5]] == ["nested_sampling", "nested_sampling*"]
+        assert lines[-1] == self.FOOTNOTE.format("HilbertSpaceGP") + "approximation's."
+        assert lines[-2] == "" and lines[-3] == lines[0]
+        assert list(table.notes) == ["flexible"]
+        assert "HilbertSpaceGP" in table.notes["flexible"]
+
+    def test_a_marked_table_can_be_pasted_into_a_page(self) -> None:
+        core = pytest.importorskip("docutils.core")
+        table = evidence_table({"flexible": with_solver(HilbertSpaceGP(basis_size=16))})
+        page = core.publish_doctree(str(table), settings_overrides={"halt_level": 2})
+        assert "table" in [node.tagname for node in page.children]
+
+    def test_one_shared_approximation_is_marked_without_a_warning(self) -> None:
+        free = with_solver(HilbertSpaceGP(basis_size=16))
+        fixed = with_solver(HilbertSpaceGP(basis_size=16), offset=0.0)
+        finer = with_solver(HilbertSpaceGP(basis_size=32), offset=0.0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", ResultsWarning)
+            same = evidence_table({"free": free, "fixed": fixed})
+        assert set(same.notes) == {"free", "fixed"}
+        assert str(same).count("nested_sampling*") == 2
+        assert str(same).count("approximate GP solver") == 1
+        with pytest.warns(ResultsWarning, match=r"'free'.*'fixed'.*same approximation"):
+            evidence_table({"free": free, "fixed": finer})
+
+    def test_an_evidence_without_solver_provenance_is_not_marked(self) -> None:
+        run = with_solver(HilbertSpaceGP(basis_size=16))
+        evidence = Evidence.from_run(run)
+        attached = attach_evidence(run.copy(), evidence, overwrite=True)
+        for entry in (evidence, attached):
+            assert not evidence_table({"a": entry}).notes
 
 
 class TestAttaching:

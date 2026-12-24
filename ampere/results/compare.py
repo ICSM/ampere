@@ -31,7 +31,7 @@ import json
 import math
 import types
 import warnings
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -288,7 +288,8 @@ class EvidenceTable:
     """Evidences of several models of the same data; see :func:`evidence_table`.
 
     ``print(table)`` gives a reStructuredText table, which can be pasted into a
-    page as it stands.
+    page as it stands. An asterisk on a method marks an evidence computed with an
+    approximate GP solver, and a line below the table names the solver.
 
     Attributes
     ----------
@@ -306,6 +307,9 @@ class EvidenceTable:
         Savage-Dickey row built from the same draws have in common.
     data_hash
         The data hash every run shares.
+    approximate_solvers
+        The approximate GP solvers that evaluated a model's likelihood, by model
+        name. A model whose run records none is absent.
     """
 
     evidences: Mapping[str, Evidence]
@@ -314,6 +318,20 @@ class EvidenceTable:
     probabilities: Mapping[str, float]
     probability_errors: Mapping[str, float]
     data_hash: str
+    approximate_solvers: Mapping[str, tuple[str, ...]] = dataclasses.field(
+        default_factory=lambda: types.MappingProxyType({})
+    )
+
+    @property
+    def notes(self) -> Mapping[str, str]:
+        """What to know about a model's evidence, by model name; empty if nothing.
+
+        ``print(table)`` marks the method of each of these models with an
+        asterisk, and explains it in one line below the table.
+        """
+        return types.MappingProxyType(
+            {name: _approximate_note(names) for name, names in self.approximate_solvers.items()}
+        )
 
     def bayes_factor(self, numerator: str, denominator: str | None = None) -> BayesFactor:
         """The log Bayes factor of one model over another (by default the reference).
@@ -348,7 +366,7 @@ class EvidenceTable:
                     name,
                     f"{evidence.log_evidence:.3f}",
                     f"{evidence.log_evidence_err:.3f}",
-                    evidence.method,
+                    evidence.method + ("*" if name in self.approximate_solvers else ""),
                     f"{factor.log_bayes_factor:+.3f}",
                     f"{factor.log_bayes_factor_err:.3f}",
                     f"{self.probabilities[name]:.3g} +/- {self.probability_errors[name]:.1g}",
@@ -357,7 +375,39 @@ class EvidenceTable:
         widths = [max(len(row[i]) for row in rows) for i in range(len(header))]
         rule = "  ".join("=" * width for width in widths)
         lines = ["  ".join(c.ljust(w) for c, w in zip(r, widths, strict=True)) for r in rows]
-        return "\n".join(line.rstrip() for line in (rule, lines[0], rule, *lines[1:], rule))
+        text = [rule, lines[0], rule, *lines[1:], rule]
+        if self.approximate_solvers:
+            used = sorted({s for names in self.approximate_solvers.values() for s in names})
+            # The blank line is what keeps the whole a valid reStructuredText table.
+            text += ["", f"* {_approximate_note(used)}"]
+        return "\n".join(line.rstrip() for line in text)
+
+
+def _approximate_note(solvers: Sequence[str]) -> str:
+    return (
+        f"likelihood evaluated with an approximate GP solver ({', '.join(solvers)}): ln Z is the "
+        f"approximation's."
+    )
+
+
+def _approximate_solvers(entry: Any) -> dict[str, dict[str, Any]]:
+    """The approximate solvers a run's own evidence was computed with, by dataset.
+
+    Each solver class declares whether it is exact (``GPSolver.EXACT``), and
+    ``ampere_likelihoods`` records that with the solver's name and settings.
+    ``ampere_solver_config`` holds the settings alone. An :class:`Evidence`, or a
+    run whose evidence :func:`attach_evidence` wrote, is not looked into.
+    """
+    attrs = getattr(entry, "attrs", {})
+    if isinstance(entry, Evidence) or f"{ATTR_PREFIX}evidence_source" in attrs:
+        return {}
+    likelihoods = json.loads(attrs.get(f"{ATTR_PREFIX}likelihoods", "{}"))
+    solvers = {label: described.get("solver") for label, described in likelihoods.items()}
+    return {
+        label: solver
+        for label, solver in solvers.items()
+        if solver is not None and not solver.get("exact", True)
+    }
 
 
 def evidence_table(
@@ -393,7 +443,13 @@ def evidence_table(
     ampere.results.ResultsWarning
         If a method is not in :data:`EVIDENCE_METHODS`, or if two entries are
         the same problem, whose shared model then counts twice in the
-        probabilities (the Bayes factors are unaffected).
+        probabilities (the Bayes factors are unaffected); or if a run's
+        likelihood was evaluated with an approximate GP solver, whose evidence is
+        the approximation's, unless every model used the same one with the same
+        settings. Such a model is marked in the printed table and in
+        :attr:`EvidenceTable.notes` either way. Only an evidence its run's own
+        engine recorded is marked: an :class:`Evidence`, or one written by
+        :func:`attach_evidence`, does not say which solver it rests on.
     """
     if not runs:
         raise ResultsError("an evidence table needs at least one run.")
@@ -431,6 +487,22 @@ def evidence_table(
                 stacklevel=2,
             )
         problems.setdefault(evidence.problem_hash, name)
+    solvers = {str(name): _approximate_solvers(entry) for name, entry in runs.items()}
+    approximate = {
+        name: tuple(sorted({solver["name"] for solver in used.values()}))
+        for name, used in solvers.items()
+        if used
+    }
+    if approximate and any(used != solvers[names[0]] for used in solvers.values()):
+        listed = ", ".join(f"{name!r} ({', '.join(used)})" for name, used in approximate.items())
+        warnings.warn(
+            f"ampere's evidence table: the likelihood of {listed} was evaluated with an "
+            f"approximate GP solver, so ln Z is the approximation's and its Bayes factors mix the "
+            f"models' difference with the solver's. Refit with an exact solver (DenseGP, "
+            f"QuasisepGP), or compare only models that use the same approximation.",
+            ResultsWarning,
+            stacklevel=2,
+        )
     if reference is None:
         reference = max(names, key=lambda name: evidences[name].log_evidence)
     elif reference not in evidences:
@@ -452,6 +524,7 @@ def evidence_table(
         probabilities=_by_name(names, weight),
         probability_errors=_by_name(names, spread),
         data_hash=first.data_hash,
+        approximate_solvers=types.MappingProxyType(approximate),
     )
 
 
