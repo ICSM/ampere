@@ -170,8 +170,10 @@ class TestTheFit:
     def test_the_irs_arm_against_the_star_alone(self) -> None:
         # The default problem's IRS datasets hold the real spectrum. At HD 105's
         # published star with no dust the SL module agrees to 8 per cent in
-        # scale and LL carries a 22 per cent excess, the debris belt. These are
-        # the numbers at a fixed point, so no sampler enters them.
+        # scale and LL sits 22 per cent above the star. Much of that is a level
+        # offset (the data-to-star ratio is already 1.18 at 14-20 micron, and
+        # 2.03 at 32-38 micron); only the rise with wavelength looks like dust.
+        # These are the numbers at a fixed point, so no sampler enters them.
         problem = build_problem(gp=False)
         values = {**QUALIFIED_TRUTH, **UNITY, "model.log_area": -3.0}
         predicted = problem.simulate(values).predicted

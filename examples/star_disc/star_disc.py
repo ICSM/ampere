@@ -79,6 +79,15 @@ The data
   reads bar those repeats. ``--irs PATH`` reads another file of the same kind;
   ``--no-irs`` leaves the spectrum out. Under ``--synthetic`` the fluxes are
   replaced by the model at the truth with noise at the file's uncertainties.
+
+  A free scale per module can absorb part of a smooth additive excess, so the
+  IRS spectrum alone constrains the dust weakly: it is the mid- and
+  far-infrared photometry that holds the dust temperature.
+
+  **The default real-data fit with the IRS arm has not been validated.** No
+  converged real-data fit is recorded, and a quick optimiser run put the star
+  on its prior bounds, driven by the optical photometry (``STROMGREN_U`` lies
+  134 sigma from the model at the published star, which predates the IRS arm).
 * **The two upper limits.** ``HD105_SED.csv`` flags two points, SPIRE 500
   micron and LABOCA 880 micron, as upper limits. The votable the legacy reads
   does not carry them, so the legacy never used them. The twin adds them, by
@@ -123,6 +132,17 @@ What changed in the translation
   Rayleigh-Jeans tail beyond 5.5 micron adds about 0.1 % for these stars.
 * **Vacuum wavelengths**, and ``Resample`` in place of ``spectres``, as in
   :mod:`examples.phoenix_star`.
+* **The IRS noise model and calibration prior.** The legacy gives each IRS
+  chunk (SL and LL) three nuisance parameters: a scale with a
+  ``norm(0, 0.01)`` prior on its base-10 logarithm (about 2.3 per cent), the
+  weight of a correlated-noise (RBF) component with a ``halfnorm(0.2)`` prior,
+  and that component's length scale with a ``halfnorm(0.1)`` prior in micron.
+  The twin gives each only a scale, with a ``lognorm(0.10)`` prior, 4.3 times
+  wider, and independent noise. The gap to the legacy fit is therefore
+  narrowed, not closed. The quoted errors are far larger than the scatter (at
+  best fits with the star fixed, chi-squared is about 52 for the 183 SL samples
+  and 22 for the 177 LL samples), so they are not independent from sample to
+  sample, and a correlated component is what the legacy had for that.
 
 ::
 
