@@ -114,7 +114,7 @@ def predictive_check(
     executor: Executor | None = None,
     chunk_size: int | None = None,
 ) -> PredictiveCheck:
-    """Does this posterior reproduce the observation it was fitted to?
+    """Check whether this posterior reproduces the observation it was fitted to.
 
     For each posterior draw the realised discrepancy
     ``D_obs = -2 log L(y_obs | theta)`` is compared with that of a replicated
