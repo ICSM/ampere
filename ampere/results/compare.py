@@ -750,12 +750,12 @@ def bridge_evidence(
 def harmonic_evidence(run: Any, problem: FittingProblem) -> Evidence:
     """The learnt harmonic-mean estimator: named here, and not implemented.
 
-    It is planned behind a ``compare`` extra wrapping the ``harmonic`` package,
-    which this version does not provide. Always raises
+    It is later work: a ``compare`` extra wrapping the ``harmonic`` package, which
+    this version does not provide. Always raises
     :class:`~ampere.core.exceptions.ResultsError`; use :func:`bridge_evidence`.
     """
     raise ResultsError(
-        "the learnt harmonic mean is planned behind a 'compare' extra that this version of "
+        "the learnt harmonic mean is later work, for a 'compare' extra that this version of "
         "ampere does not provide. ampere.results.bridge_evidence(run, problem) estimates the "
         "evidence from the same stored draws."
     )
@@ -1018,7 +1018,8 @@ def savage_dickey(
         if the two problems are over different data or are not nested; if a
         fixed parameter has a hierarchical prior, whose density at a point is
         not available; if the value lies outside the prior's support or on its
-        edge; if more than three values are fixed at once; or if fewer than
+        edge (an estimate at an edge is later work); if more than three values are
+        fixed at once; or if fewer than
         :data:`MIN_DRAWS_NEAR_POINT` effective draws lie near the value. The floor
         is that high because a run passes a low one partly by luck: the runs
         that pass are those with a chance excess of draws near the value, and

@@ -154,7 +154,8 @@ parameter at the fixed value, the two problems must give the same likelihood and
 the same prior for everything else. The function also refuses a value at the edge of the prior
 (an amplitude of zero under a prior that starts at zero, for instance), a
 parameter with a hierarchical prior, and a value that hardly any draws reach. In
-each case the way out is to estimate both evidences instead.
+each case the way out is to estimate both evidences instead. A version for a value
+at the prior's edge is later work.
 
 Averaging predictions over models
 ---------------------------------
@@ -283,8 +284,8 @@ Methods to come
 (``ampere.results.EVIDENCE_METHODS``), and three of its words are reserved for
 estimators that this version does not provide:
 
-* ``harmonic``: the learnt harmonic mean, from posterior draws alone, planned
-  behind an optional extra. :func:`~ampere.results.harmonic_evidence` says so and
+* ``harmonic``: the learnt harmonic mean, from posterior draws alone. Later work,
+  behind an optional extra: :func:`~ampere.results.harmonic_evidence` says so and
   points to the bridge.
 * ``importance_sampling``: an amortised posterior used as the proposal against the
   exact likelihood.
