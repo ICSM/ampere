@@ -299,8 +299,8 @@ def _warn_sign(file: Path, *, uvfits: bool) -> None:
     message = (
         f"ampere.interferometry.read_uvtable: {file.name}: the phase sign was not stated, and "
         f"the visibilities are read as they stand. ampere's forward model uses "
-        f"exp(-2 pi i (u x + v y)) with x east; tables in frank's and galario's convention (and "
-        f"the measurement-set data they are made from) use the opposite sign and need "
+        f"exp(-2 pi i (u x + v y)) with x east; frank and galario model the tables they fit "
+        f"with the opposite sign, so a table made for them needs "
         f"conjugate=True, or an asymmetric or off-centre source is fitted at its mirror "
         f"position. To check: the peak of the dirty image, sum w Re[V exp(2 pi i (u x + v y))], "
         f"of a source of known offset (x east, y north) must be at (x, y), not at (-x, -y). "
