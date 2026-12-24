@@ -32,7 +32,9 @@ Unreleased
   :func:`~ampere.results.predictive_check` compares the observation's
   discrepancy with that of replicates at each posterior draw, for any engine's
   run, and returns a p-value and an ``ok`` or ``overdispersed`` verdict per
-  dataset and in total; it writes them into the ``calibration`` group, and
+  dataset and in total, with the excess of the observed discrepancy's mean over
+  its minimum as a number to compare with the count of free parameters (a
+  posterior far too wide in one parameter usually passes the p-value); it writes them into the ``calibration`` group, and
   :func:`~ampere.results.plot_predictive_check` draws them. Calibrating a run
   no longer drops a predictive check already stored in that group.
   :meth:`~ampere.inference.SBIEngine.calibrate` runs the check on the run given

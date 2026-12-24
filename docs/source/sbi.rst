@@ -433,6 +433,18 @@ network that is badly under-trained in one parameter is therefore not reliably
 caught by the verdict. Several parameters too wide at once are easier to see,
 because few draws are then near the best fit in all of them.
 
+``check.excess["total"]`` is a second number to look at for that case. It is the
+mean of :math:`D` over the draws less its minimum, and for a roughly Gaussian
+posterior as narrow as the data allow it is about the number of free parameters
+(``check.n_free``), whatever the number of data points. Far above that, the
+posterior is broader than the likelihood: 23 times too wide in one parameter
+gives about 530 instead of 1. It does not respond to misspecification, and no
+verdict is drawn from it. It is unreliable for strongly non-Gaussian posteriors
+and for latent Gaussian processes and populations, whose effective number of
+parameters is not the count of free ones. The minimum is only over the draws, so
+the excess reads low with many parameters or few draws (for an exact posterior
+and 500 draws, 12 for 16 parameters and 25 for 50) and is noisy with few draws.
+
 The exact posterior of a 16-parameter linear model over 32 points (first), and
 the same posterior with nine times the covariance (second); the dashed line is
 ``D_obs = D_rep``.

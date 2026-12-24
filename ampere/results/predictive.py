@@ -61,6 +61,13 @@ PREDICTIVE_STREAM = "predictive_check"
 #: The label of the all-datasets entry beside the per-dataset ones.
 TOTAL_LABEL = "total"
 
+#: The ``description`` attribute of the stored ``predictive_excess`` variable.
+EXCESS_DESCRIPTION = (
+    "mean(D_obs) - min(D_obs) over the draws; about the number of free parameters "
+    "(ampere_predictive_free_parameters) for a roughly Gaussian posterior as narrow as the "
+    "data allow, far above it for a broader one; not a verdict"
+)
+
 #: Dimensions of the variables written into the ``calibration`` group.
 PREDICTIVE_DRAW_DIM = f"{PREDICTIVE_PREFIX}draw"
 PREDICTIVE_DATASET_DIM = f"{PREDICTIVE_PREFIX}dataset"
@@ -82,8 +89,14 @@ class PredictiveCheck:
         The median of ``D_obs - D_rep``.
     verdict
         ``"ok"`` or ``"overdispersed"`` (p below :data:`PREDICTIVE_P_THRESHOLD`).
+    excess
+        The mean of ``D_obs`` less its minimum over the draws: a number to
+        compare with `n_free`, without a verdict (see "The excess" in
+        :func:`predictive_check`).
     d_obs, d_rep
         The two discrepancies, one value per draw used.
+    n_free
+        The problem's number of free parameters.
     n_draws
         How many draws entered the check.
     n_failed
@@ -93,16 +106,21 @@ class PredictiveCheck:
     p_value: Mapping[str, float]
     median_difference: Mapping[str, float]
     verdict: Mapping[str, str]
+    excess: Mapping[str, float]
     d_obs: Mapping[str, np.ndarray]
     d_rep: Mapping[str, np.ndarray]
+    n_free: int
     n_draws: int
     n_failed: int
 
     def __repr__(self) -> str:
         parts = ", ".join(
-            f"{label}: p={p:.3g} ({self.verdict[label]})" for label, p in self.p_value.items()
+            f"{label}: p={p:.3g} ({self.verdict[label]}), excess={self.excess[label]:.3g}"
+            for label, p in self.p_value.items()
         )
-        return f"<PredictiveCheck {parts}; {self.n_draws} draw(s)>"
+        return (
+            f"<PredictiveCheck {parts}; {self.n_free} free parameter(s), {self.n_draws} draw(s)>"
+        )
 
 
 def predictive_check(
@@ -170,6 +188,34 @@ def predictive_check(
     many times too wide, is therefore not met by the verdict alone. Power is
     better when several parameters are too wide at once, since few draws are
     then near the optimum in all of them. ``ok`` is not a certificate.
+
+    The excess
+    ----------
+    ``excess`` is ``mean(D_obs) - min(D_obs)`` over the draws. For a roughly
+    Gaussian posterior as narrow as the data allow it is about the number of
+    free parameters, ``n_free``, whatever the number of data points. Far above
+    that, the posterior is broader than the likelihood, which is the case p
+    misses: one parameter 23 times too wide gives about 530 instead of 1. It
+    does not respond to misspecification: a misspecified model with its exact
+    posterior has p near 0 and an excess still near ``n_free``. It is reported
+    as a number and enters no verdict. Read it with care:
+
+    * it means little for a strongly non-Gaussian posterior, and for a problem
+      with a latent Gaussian process or a population, where the effective number
+      of parameters is not the count of free ones; a parameter the prior
+      determines rather than the data adds less than one;
+    * the minimum over the draws stands in for the minimum over the parameters
+      and lies above it, so the excess reads low, the more so with few draws and
+      many parameters. For an exact Gaussian posterior and 500 draws it averages
+      4.8 for 5 parameters, 12 for 16 and 25 for 50. With 20 draws and 5
+      parameters it averages 4.0 and scatters between 2.9 and 5.2 (5 to 95 %);
+    * a posterior displaced from the best fit raises it too, its draws lying on
+      a slope of the likelihood rather than round its peak;
+    * ``n_free`` is the yardstick for the total. One dataset's entry is
+      smaller when the others constrain some of the parameters, and may be
+      larger when the datasets disagree;
+    * it is infinite if some draw gives the observation zero likelihood, and NaN
+      if all do.
 
     Cost
     ----
@@ -263,14 +309,17 @@ def predictive_check(
     with np.errstate(invalid="ignore"):
         p_values = np.mean(d_rep >= d_obs, axis=0)
         medians = np.median(d_obs - d_rep, axis=0)
+        excesses = np.mean(d_obs, axis=0) - np.min(d_obs, axis=0)
     verdicts = ["overdispersed" if p < PREDICTIVE_P_THRESHOLD else "ok" for p in p_values]
 
     check = PredictiveCheck(
         p_value=_frozen({c: float(p) for c, p in zip(columns, p_values, strict=True)}),
         median_difference=_frozen({c: float(m) for c, m in zip(columns, medians, strict=True)}),
         verdict=_frozen(dict(zip(columns, verdicts, strict=True))),
+        excess=_frozen({c: float(e) for c, e in zip(columns, excesses, strict=True)}),
         d_obs=_frozen({c: d_obs[:, i].copy() for i, c in enumerate(columns)}),
         d_rep=_frozen({c: d_rep[:, i].copy() for i, c in enumerate(columns)}),
+        n_free=int(problem.free_size),
         n_draws=int(usable.sum()),
         n_failed=int(len(chosen) - usable.sum()),
     )
@@ -393,6 +442,11 @@ def _attach_check(
             one,
             np.asarray([check.median_difference[c] for c in columns]),
         ),
+        f"{PREDICTIVE_PREFIX}excess": (
+            one,
+            np.asarray([check.excess[c] for c in columns]),
+            {"description": EXCESS_DESCRIPTION},
+        ),
         f"{PREDICTIVE_PREFIX}verdict": (one, np.asarray([check.verdict[c] for c in columns])),
         f"{PREDICTIVE_PREFIX}chain_index": ((PREDICTIVE_DRAW_DIM,), chain_index.astype(np.int64)),
         f"{PREDICTIVE_PREFIX}draw_index": ((PREDICTIVE_DRAW_DIM,), draw_index.astype(np.int64)),
@@ -417,6 +471,7 @@ def _attach_check(
         {
             f"{ATTR_PREFIX}{PREDICTIVE_PREFIX}draws": int(check.n_draws),
             f"{ATTR_PREFIX}{PREDICTIVE_PREFIX}failures": int(check.n_failed),
+            f"{ATTR_PREFIX}{PREDICTIVE_PREFIX}free_parameters": int(check.n_free),
             f"{ATTR_PREFIX}{PREDICTIVE_PREFIX}threshold": float(PREDICTIVE_P_THRESHOLD),
             f"{ATTR_PREFIX}{PREDICTIVE_PREFIX}d_obs_source": source,
         }

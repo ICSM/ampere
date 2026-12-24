@@ -1458,7 +1458,9 @@ def plot_predictive_check(
     ``D_obs = D_rep``. The p-value ``P(D_rep >= D_obs)`` is the fraction of
     points on or above the line with ``D_obs`` on the horizontal axis, so a
     cloud to the right of it is a posterior that fits the observation worse
-    than its own replicates.
+    than its own replicates. Each title also gives the excess, the mean of
+    ``D_obs`` less its minimum, beside the number of free parameters it is to be
+    compared with.
 
     Parameters
     ----------
@@ -1473,7 +1475,7 @@ def plot_predictive_check(
     -------
     matplotlib.figure.Figure
         With :func:`~ampere.results.figure_metadata` carrying each entry's
-        p-value and verdict.
+        p-value, verdict and excess.
     """
     children = getattr(result, "children", None)
     group = result
@@ -1488,6 +1490,7 @@ def plot_predictive_check(
     labels = _p.select_datasets(available, datasets, what="predictive check")
     figure, axes = _p.grid_axes(1, len(labels), size=(4.0, 3.8))
     marker = {"s": 8, "alpha": 0.6, **kwargs}
+    n_free = int(group.attrs[f"{ATTR_PREFIX}predictive_free_parameters"])
     for index, label in enumerate(labels):
         panel = axes[0, index]
         entry = group.sel(predictive_dataset=label)
@@ -1495,6 +1498,7 @@ def plot_predictive_check(
         replicated = np.asarray(entry["predictive_d_rep"].values, dtype=float)
         p_value = float(entry["predictive_p_value"].values)
         verdict = str(entry["predictive_verdict"].values)
+        excess = float(entry["predictive_excess"].values)
         finite = np.concatenate([observed, replicated])
         finite = finite[np.isfinite(finite)]
         limits = [float(finite.min()), float(finite.max())]
@@ -1502,9 +1506,14 @@ def plot_predictive_check(
         panel.scatter(observed, replicated, **marker)
         panel.set_xlabel("D_obs")
         panel.set_ylabel("D_rep")
-        panel.set_title(f"{label}: p = {p_value:.3g} ({verdict})", fontsize="small")
+        panel.set_title(
+            f"{label}: p = {p_value:.3g} ({verdict})\n"
+            f"mean - min of D_obs = {excess:.3g}, {n_free} free parameter(s)",
+            fontsize="small",
+        )
         _p.attach_metadata(figure, f"{label}.predictive_p_value", f"{p_value:.6g}")
         _p.attach_metadata(figure, f"{label}.predictive_verdict", verdict)
+        _p.attach_metadata(figure, f"{label}.predictive_excess", f"{excess:.6g}")
     figure.tight_layout()
     return figure
 

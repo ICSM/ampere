@@ -812,7 +812,10 @@ the verdict `underfit` is reserved for them. `SBIEngine.calibrate(attach_to=)`
 calls it by default on the attached run. The verdict is weak against a
 posterior too wide in a single direction: p falls only as the inverse of the
 width ratio, about `0.33 (2n)^(1/4) / r`, so one 23 times too wide over 100 to
-1000 points is `ok` for about nine data sets in ten.)*
+1000 points is `ok` for about nine data sets in ten. The check also reports, without
+a verdict, the excess `mean(D_obs) - min(D_obs)` over the draws, which is about
+the number of free parameters for a roughly Gaussian posterior as narrow as the
+data allow, far above it for a broader one, and unmoved by misspecification.)*
 
 **On evolution generally** (Peter's second point): diagnostics are
 expected to grow as the field produces new ones. This document's structure

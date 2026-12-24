@@ -7,8 +7,9 @@ everything, so the rows come in pairs: the exact posterior is not rejected and
 one nine times too broad in covariance is. Every draw is seeded.
 
 The p-value is close to uniform only when the parameters are few beside the
-data (the uniformity row has 1 against 60), and has power against a broad
-posterior only when they are not (the inflation row has 16 against 32).
+data (the uniformity row has 1 against 60). It has power against a posterior too
+broad in many parameters at once (the inflation row has 16 against 32) and
+little against one too broad in a single parameter, which the excess shows.
 """
 
 from __future__ import annotations
@@ -73,11 +74,17 @@ def spectrum(values: np.ndarray) -> Spectrum:
     )
 
 
-def linear(n: int, k: int, seed: int) -> tuple[FittingProblem, np.ndarray, np.ndarray]:
-    """A seeded problem with its exact posterior mean and covariance."""
+def linear(
+    n: int, k: int, seed: int, *, misfit: float = 0.0
+) -> tuple[FittingProblem, np.ndarray, np.ndarray]:
+    """A seeded problem with its exact posterior mean and covariance.
+
+    *misfit* is the amplitude of a sine in the data that the model lacks.
+    """
     rng = np.random.default_rng(seed)
     design = rng.normal(size=(n, k))
     data = design @ rng.normal(size=k) + SIGMA * rng.normal(size=n)
+    data = data + misfit * np.sin(np.arange(n))
     covariance = np.linalg.inv(design.T @ design / SIGMA**2 + np.eye(k) / PRIOR_SD**2)
     mean = covariance @ design.T @ data / SIGMA**2
     problem = FittingProblem(Linear(design), [Dataset(spectrum(data))], seed=seed)
@@ -91,8 +98,10 @@ def run_of(problem: FittingProblem, thetas: np.ndarray) -> Any:
         return emit(problem, thetas[None], [problem.evaluate(t) for t in thetas])
 
 
-def exact_run(n: int, k: int, seed: int, *, inflate: float = 1.0, size: int = 200) -> Any:
-    problem, mean, covariance = linear(n, k, seed)
+def exact_run(
+    n: int, k: int, seed: int, *, inflate: float = 1.0, size: int = 200, misfit: float = 0.0
+) -> Any:
+    problem, mean, covariance = linear(n, k, seed, misfit=misfit)
     thetas = np.random.default_rng(seed + 1).multivariate_normal(
         mean, inflate * covariance, size=size
     )
@@ -132,6 +141,57 @@ class TestCalibrationOfTheCheck:
         assert check.verdict["total"] == "ok"
         assert check.n_draws == 200
         assert check.n_failed == 0
+
+
+class TestTheExcess:
+    """``mean(D_obs) - min(D_obs)``: about k when as narrow as the data allow."""
+
+    #: Bands for an exact posterior and 200 draws. mean(chi^2_k) - min(chi^2_k)
+    #: averages 1.0 (sd 0.1) for k = 1 and 4.6 (sd 0.25) for k = 5.
+    BANDS = {1: (0.5, 1.6), 5: (3.3, 5.9)}
+
+    def test_one_parameter_23_times_too_wide_is_far_above_k(self) -> None:
+        for seed in range(5):
+            problem, run = exact_run(100, 1, seed, inflate=23.0**2)
+            check = predictive_check(run, problem, draws=200)
+            # Expected 23^2 = 529 with sd 53 over 200 draws, against 1 for the
+            # exact posterior: 200 is six sd below the one and 200 times the other.
+            assert check.excess["total"] > 200.0
+            assert check.n_free == 1
+            # The verdict is not asserted: it is usually "ok" here (for about nine
+            # data sets in ten; the median p is about 0.06).
+
+    @pytest.mark.parametrize("k", [1, 5])
+    def test_the_exact_posterior_is_near_k(self, k: int) -> None:
+        low, high = self.BANDS[k]
+        for seed in range(5):
+            problem, run = exact_run(100, k, seed)
+            check = predictive_check(run, problem, draws=200)
+            assert check.n_free == k
+            assert low < check.excess["total"] < high
+
+    def test_misspecification_moves_p_and_not_the_excess(self) -> None:
+        low, high = self.BANDS[5]
+        for seed in range(5):
+            problem, run = exact_run(100, 5, seed, misfit=3.0)
+            check = predictive_check(run, problem, draws=200)
+            assert check.p_value["total"] < 0.005
+            assert low < check.excess["total"] < high
+
+    def test_it_is_stored_shown_and_drawn(self, tmp_path: Any) -> None:
+        problem, run = exact_run(32, 2, 4)
+        check = predictive_check(run, problem, draws=200)
+        assert f"excess={check.excess['total']:.3g}" in repr(check)
+        assert "2 free parameter(s)" in repr(check)
+        path = tmp_path / "run.nc"
+        to_netcdf(run, path)
+        stored = from_netcdf(path)["calibration"].dataset
+        assert float(stored["predictive_excess"].values[-1]) == check.excess["total"]
+        assert "free parameters" in stored["predictive_excess"].attrs["description"]
+        assert int(stored.attrs["ampere_predictive_free_parameters"]) == 2
+        figure = plot_predictive_check(run, datasets=["total"])
+        assert "2 free parameter(s)" in figure.axes[0].get_title()
+        assert figure_metadata(figure)["total.predictive_excess"] == f"{check.excess['total']:.6g}"
 
 
 class TestTheDiscrepancies:
