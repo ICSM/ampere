@@ -96,8 +96,14 @@ class FilterError(ValueError):
     """A filter, or a filter library, that cannot be used, named with the reason."""
 
 
-class UnknownFilterError(FilterError):
-    """A filter name no available source knows, with the names it is close to."""
+class UnknownFilterError(FilterError, KeyError):
+    """A filter name no available source knows, with the names it is close to.
+
+    Also a ``KeyError``, which is what an unknown name raised before 1.0.0b3.
+    """
+
+    # KeyError's own __str__ shows the repr of the message.
+    __str__ = Exception.__str__
 
 
 # ---------------------------------------------------------------------------

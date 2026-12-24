@@ -30,7 +30,7 @@ Unreleased
 * **``ampere_allfilters.hd5`` will leave the package** at 1.0.0 or its first
   release candidate. Filter names found only there (``2MASS_J``) still work and
   now warn, naming the way to keep them. An unknown filter name is refused with
-  its near matches (``ampere.photometry.UnknownFilterError``, where it was a
+  its near matches (``ampere.photometry.UnknownFilterError``, still a
   ``KeyError``).
 * ``examples/star_disc`` places its ALMA, ATCA and LABOCA points at the energy
   detector's pivot wavelength, up to 0.6 per cent from before; their predicted

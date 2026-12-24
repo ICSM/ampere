@@ -472,6 +472,15 @@ class TestThePyphotLibraries:
             with pytest.raises(UnknownFilterError, match=r"did you mean 'STROMGREN_B'"):
                 ask()
 
+    def test_an_unknown_name_is_still_a_key_error_with_a_plain_message(
+        self, synthetic: FilterLibrary
+    ) -> None:
+        with pytest.raises(KeyError) as caught:
+            synthetic["NOPE"]
+        assert isinstance(caught.value, FilterError) and isinstance(caught.value, ValueError)
+        assert str(caught.value).startswith("unknown filter(s): 'NOPE' (not in the library)")
+        assert str(caught.value) == caught.value.args[0]
+
     def test_every_unknown_name_is_reported_at_once(self, synthetic: FilterLibrary) -> None:
         with pytest.raises(UnknownFilterError, match=r"'2mass/2mass\.j'.*'2MASS/2MASS\.J'.*'NOPE'"):
             synthetic.resolve(["2mass/2mass.j", "NOPE"])
