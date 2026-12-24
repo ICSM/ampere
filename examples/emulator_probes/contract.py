@@ -438,19 +438,27 @@ class EmulatedPhoenixStar(PhoenixStar):
     an :class:`EmulatorArtefact`, not the example's own ``log_shape``) and that
     the trained arrays are **buffers**, so a retrained file changes the model
     hash. With ``error="coefficients"`` the star gains one ``norm(0, 1)``
-    parameter per basis component, shared by both channels by construction.
+    parameter per basis component, shared by both channels by construction;
+    ``error="coefficients-scaled"`` adds one more, ``error_scale`` with a
+    ``lognorm(0.75)`` prior about one, multiplying every predictive standard
+    deviation -- the fitted amplitude for a head whose variance is not trusted.
     """
 
     def __init__(self, *args: Any, error: str | None = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        if error not in (None, "coefficients"):
-            raise ValueError(f"error must be None or 'coefficients', not {error!r}")
+        if error not in (None, "coefficients", "coefficients-scaled"):
+            raise ValueError(
+                f"error must be None, 'coefficients' or 'coefficients-scaled', not {error!r}"
+            )
         self.artefact = EmulatorArtefact.from_phoenix(self.data)
         self.error_names: tuple[str, ...] = ()
-        if error == "coefficients":
+        self.error_scaled = error == "coefficients-scaled"
+        if error is not None:
             self.error_names = coefficient_names(self.artefact.components)
             for name in self.error_names:
                 self.register_parameter(Parameter(name, st.norm(0.0, 1.0)))
+        if self.error_scaled:
+            self.register_parameter(Parameter("error_scale", st.lognorm(0.75, scale=1.0)))
         for name, array in self.artefact.arrays().items():
             self.register_buffer(f"emulator_{name}", array)
         self.stage = EmulatorStage(self.artefact, self.OPS, variance=bool(self.error_names))
@@ -461,6 +469,8 @@ class EmulatedPhoenixStar(PhoenixStar):
             coefficients = self.OPS.stack(
                 [self.OPS.asarray(ctx[name]) for name in self.error_names], axis=0
             )
+            if self.error_scaled:
+                coefficients = coefficients * self.OPS.asarray(ctx["error_scale"])
         shape = self.stage.transformed([ctx["teff"], ctx["logg"], ctx["feh"]], coefficients)
         return star_log_flux(
             self.OPS,

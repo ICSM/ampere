@@ -1,0 +1,55 @@
+# Probes for the emulator memo (W8.3)
+
+Example-level code behind `docs/design/emulator_memo.md`. Nothing here is
+package code, and nothing here writes inside the repository: the error-model
+probe's retrained emulators, per-fit JSON records and reduced spectra go to
+`~/.cache/ampere-emulator-probes` (or `--output`).
+
+| File | What it is |
+| --- | --- |
+| `contract.py` | The memo's proposed surface, written down far enough to run: `EmulatorArtefact`, `EmulatorStage`, `EmulatedModel`, `EmulatedPhoenixStar`, `train_emulator`. |
+| `probe_contract.py` | Contract probe 1: the PHOENIX twin's problem rebuilt over the sketch has the same `log_prob`; negotiation; staleness. |
+| `probe_training_set.py` | Contract probe 2: a `results.md` §11 training set, written, appended and read back, through `train_emulator` to a model. |
+| `error_probe.py` | The error-model probe (two hold-outs, 32 objects each, four error models, 256 fits): `train`, `fit`, `run`, `summarise`. |
+
+## The two contract probes
+
+```
+pixi run --frozen -e dev python -m examples.emulator_probes.probe_contract
+pixi run --frozen -e jax python -m examples.emulator_probes.probe_contract --backend jax
+pixi run --frozen -e dev python -m examples.emulator_probes.probe_training_set
+```
+
+Each prints its numbers and asserts them; each takes under a minute.
+`--backend torch` in the `torch` environment is the same probe on the other
+native backend.
+
+## The error-model probe
+
+```
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+pixi run --frozen -e dev python -m examples.emulator_probes.error_probe train
+pixi run --frozen -e dev python -m examples.emulator_probes.error_probe run --lock /tmp/ampere-gate.lock
+pixi run --frozen -e dev python -m examples.emulator_probes.error_probe summarise
+```
+
+`train` reads the 157 PHOENIX files from the astropy cache (about 950 MB) and
+stops if any is missing; it never downloads. It takes under a minute and
+prints, for each hold-out, the held-out error, the share of the held-out
+residual that lies in the span of the basis, and how well the GP head's own
+predictive standard deviation describes the held-out weight errors.
+
+`run` does every fit that has no record yet, one at a time, in object order,
+so it can be stopped and restarted; `--lock` takes an exclusive `flock` on the
+named file around each fit, so a test gate on the same machine can run between
+fits. `--objects 0-7`, `--holdouts`, `--models` and `--limit` narrow a run;
+`--retry-failed` re-runs a fit whose record says it raised. A fit that does
+not converge is recorded with the engine's verdict and stays in the table.
+
+`summarise` prints the memo's table in Markdown from whatever records exist.
+
+A single fit:
+
+```
+pixi run --frozen -e dev python -m examples.emulator_probes.error_probe fit --holdout logg45 --object 0 --model coefficients
+```
