@@ -244,7 +244,9 @@ class NumpyroEngine(Engine):
                 # The core message would end "pip install <package>", which
                 # here installs a jaxns that numpyro's wrapper cannot use.
                 head = str(failure).rsplit("\n", 1)[0]
-                failure.args = (f"{head}\nInstall it with: {command}",)
+                # ImportError prints `msg`; `args` is kept in step with it.
+                failure.msg = f"{head}\nInstall it with: {command}"
+                failure.args = (failure.msg,)
             raise failure from error
 
     # -- the run --------------------------------------------------------------
