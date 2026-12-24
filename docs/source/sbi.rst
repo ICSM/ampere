@@ -413,7 +413,10 @@ simulated at the same draw, noise and stochastic scatter included. The
 p-value is the fraction of draws whose replicate is at least as discrepant;
 below 0.01 the verdict is ``overdispersed``, per dataset and in total, and the
 result is kept in the run's ``calibration`` group. From a converged exact
-sampler the same small p-value means misspecification instead. The check costs
+sampler the same small p-value means misspecification instead. A third cause is
+a displaced posterior (biased, possibly over-confident), which misses the best
+fit however narrow it is; and ``ok`` does not exclude a too-narrow posterior
+that happens to be centred. The check costs
 one simulation per draw (pass ``executor=`` to pool them), and an unscored run
 (``run(score=False)``) pays one likelihood evaluation per draw besides.
 ``calibrate(attach_to=run)`` runs it for you, with the engine's executor:

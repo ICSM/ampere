@@ -99,9 +99,22 @@ def run_of(problem: FittingProblem, thetas: np.ndarray) -> Any:
 
 
 def exact_run(
-    n: int, k: int, seed: int, *, inflate: float = 1.0, size: int = 200, misfit: float = 0.0
+    n: int,
+    k: int,
+    seed: int,
+    *,
+    inflate: float = 1.0,
+    shift: float = 0.0,
+    size: int = 200,
+    misfit: float = 0.0,
 ) -> Any:
+    """The exact posterior's draws, or a distortion of them.
+
+    *inflate* multiplies the covariance and *shift* moves the mean by that many
+    exact standard deviations in every parameter.
+    """
     problem, mean, covariance = linear(n, k, seed, misfit=misfit)
+    mean = mean + shift * np.sqrt(np.diag(covariance))
     thetas = np.random.default_rng(seed + 1).multivariate_normal(
         mean, inflate * covariance, size=size
     )
@@ -131,6 +144,17 @@ class TestCalibrationOfTheCheck:
             check = predictive_check(run, problem, draws=200)
             assert check.verdict["total"] == "ok"
             assert check.p_value["total"] > 0.05
+
+    def test_a_narrow_displaced_posterior_is_overdispersed_too(self) -> None:
+        """A tenth of the exact width: caught ten sd away, not when centred."""
+        for seed in range(5):
+            problem, displaced = exact_run(100, 1, seed, inflate=0.01, shift=10.0)
+            check = predictive_check(displaced, problem, draws=200)
+            assert check.verdict["total"] == "overdispersed"
+            # n = 100, seeds 0-4: a centred narrow posterior has nothing to show.
+            problem, centred = exact_run(100, 1, seed, inflate=0.01)
+            check = predictive_check(centred, problem, draws=200)
+            assert check.verdict["total"] == "ok"
 
     def test_an_emcee_run_goes_through_the_same_function(self) -> None:
         problem, _, _ = linear(40, 2, 3)

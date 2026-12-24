@@ -808,7 +808,9 @@ draws (`results.md` §7). It lives with this family because it judges the
 inference, and it declines `AnomalyScore` for the same reason as the rank
 table. A p below 0.01 is reported `overdispersed`. From a converged exact
 engine the same number is misspecification, which families B and C localise;
-the verdict `underfit` is reserved for them. `SBIEngine.calibrate(attach_to=)`
+the verdict `underfit` is reserved for them. A displaced posterior (biased,
+possibly over-confident) is reported `overdispersed` too, and `ok` does not
+exclude a too-narrow posterior that happens to be centred. `SBIEngine.calibrate(attach_to=)`
 calls it by default on the attached run. The verdict is weak against a
 posterior too wide in a single direction: p falls only as the inverse of the
 width ratio, about `0.33 (2n)^(1/4) / r`, so one 23 times too wide over 100 to

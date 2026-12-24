@@ -145,7 +145,8 @@ def predictive_check(
     How to read the verdict
     -----------------------
     ``overdispersed`` means the draws fit the observation worse than their own
-    replicates (p below 0.01). Which of two things that is depends on the engine:
+    replicates (p below 0.01). There are three causes, and the engine says which
+    is likely:
 
     * from an **amortised, variational or otherwise approximate** posterior, it
       most often means a posterior wider than the data allow -- an
@@ -155,7 +156,15 @@ def predictive_check(
       budget does not describe these data. The residual and GP-localisation
       families (``diagnostics.md`` families B and C) say where. The verdict
       ``underfit`` is reserved for those families to claim; this function
-      never returns it.
+      never returns it;
+    * from an approximate posterior again, one that is **displaced (biased,
+      possibly over-confident)**: a posterior a tenth of the right width, ten
+      standard deviations from where it should be, has p = 0 as well, for all
+      that nothing about it is too wide.
+
+    Nor does ``ok`` exclude a posterior that is too narrow: one centred on the
+    right place fits the observation well, whatever its width. Coverage is what
+    :func:`~ampere.results.sbc` tests.
 
     A p near 1 (the data fit better than replicates of them, usually overstated
     uncertainties) is reported in ``p_value`` but is not given its own verdict.
