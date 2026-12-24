@@ -15,9 +15,12 @@ three of them, on :class:`~ampere.inference.BlackjaxEngine`'s pattern.
   gradient-based Metropolis kernel that is more robust to a badly tuned step
   size than HMC. Needs a differentiable problem.
 * ``"nested"`` — numpyro's ``contrib`` wrapper of jaxns: nested sampling on
-  the jax problem, with an evidence. Needs ``jaxns`` 2.x and a
-  tensorflow-probability that matches the installed jax, neither of which any
-  ampere extra declares (``pip install "jaxns<3" tfp-nightly``). Gradient-free.
+  the jax problem, with an evidence. Gradient-free. It is supported, but you
+  install its dependencies yourself (``pip install "jaxns<3" tfp-nightly``):
+  no ampere extra provides them, because numpyro's wrapper needs jaxns 2.x and
+  a tensorflow-probability build matching your jax, which at present is a
+  nightly one. For the same reason the repository tests this path only through
+  a stand-in sampler and the refusal.
 
 NUTS is not one of the methods: it is ``NUTSEngine``'s, and one
 implementation is enough.
@@ -103,7 +106,11 @@ class NumpyroEngine(Engine):
         ``"sa"``, ``"barker"`` or ``"nested"``; required. See :data:`METHODS`.
         There is no default: ``sa`` is gradient-free and slow, needing a long
         warm-up and thinning, so it should be chosen knowingly. A call without
-        one raises :class:`~ampere.inference.EngineError`.
+        one raises :class:`~ampere.inference.EngineError`. ``"nested"`` is
+        supported, but no ampere extra provides its dependencies (the required
+        tensorflow-probability is at present a nightly build): install them
+        yourself with ``pip install "jaxns<3" tfp-nightly``. The repository
+        tests it only through a stand-in sampler and the refusal.
     cache_size
         See :class:`~ampere.inference.engine.Engine`.
 
@@ -189,18 +196,21 @@ class NumpyroEngine(Engine):
         #: engine is asked for rather than when it is run.
         self._library = self._require("numpyro", "jax")
         if self.method == "nested":
+            why = (
+                " (no ampere extra provides this; numpyro's wrapper takes jaxns 2.x, and "
+                "tensorflow-probability matching your jax)"
+            )
+            command = 'pip install "jaxns<3" tfp-nightly'
             # numpyro's wrapper first: it is the import that fails on a jaxns
             # it was not written for, as well as on an absent one.
             self._require(
                 "numpyro.contrib.nested_sampling",
                 None,
                 package="jaxns",
-                note=(
-                    " (numpyro's wrapper takes jaxns 2.x, and tensorflow-probability "
-                    'matching your jax: pip install "jaxns<3" tfp-nightly)'
-                ),
+                note=why,
+                command=command,
             )
-            self._require("jaxns", None)
+            self._require("jaxns", None, note=why, command=command)
         try:
             self.realisation: Realisation = realise(problem)
         except LoweringError as error:
@@ -211,7 +221,13 @@ class NumpyroEngine(Engine):
 
     @classmethod
     def _require(
-        cls, module: str, extra: str | None, *, package: str | None = None, note: str = ""
+        cls,
+        module: str,
+        extra: str | None,
+        *,
+        package: str | None = None,
+        note: str = "",
+        command: str | None = None,
     ) -> Any:
         """Import *module* on use, never on import (``architecture.md`` §4)."""
         import importlib
@@ -219,11 +235,17 @@ class NumpyroEngine(Engine):
         try:
             return importlib.import_module(module)
         except ImportError as error:
-            raise OptionalDependencyError(
+            failure = OptionalDependencyError(
                 package or module,
                 extra=extra,
                 context=f"running the numpyro engine (ampere.inference.NumpyroEngine){note}",
-            ) from error
+            )
+            if command is not None:
+                # The core message would end "pip install <package>", which
+                # here installs a jaxns that numpyro's wrapper cannot use.
+                head = str(failure).rsplit("\n", 1)[0]
+                failure.args = (f"{head}\nInstall it with: {command}",)
+            raise failure from error
 
     # -- the run --------------------------------------------------------------
 

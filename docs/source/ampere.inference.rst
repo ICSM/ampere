@@ -170,10 +170,12 @@ should be chosen knowingly.
   kernel more forgiving of a badly tuned step size than HMC.
 * ``method="nested"`` — numpyro's wrapper of
   `jaxns <https://github.com/Joshuaalbert/jaxns>`_: nested sampling on the jax
-  problem, writing the engine-neutral evidence triple. No ampere extra
-  provides its dependencies; numpyro's wrapper takes jaxns 2.x and a
-  tensorflow-probability that matches your jax
-  (``pip install "jaxns<3" tfp-nightly``). The priors are mapped from the unit
+  problem, writing the engine-neutral evidence triple. It is supported, but you
+  install its dependencies yourself (``pip install "jaxns<3" tfp-nightly``):
+  no ampere extra provides them, because numpyro's wrapper needs jaxns 2.x and
+  a tensorflow-probability build matching your jax, which at present is a
+  nightly one. For the same reason the repository tests this path only through
+  a stand-in sampler and the refusal. The priors are mapped from the unit
   cube through their inverse CDFs, so a family numpyro has none for is refused
   by name. Call ``run()`` with no draw count; ``live_points``, ``dlogz`` and
   ``max_samples`` set the budget. numpyro's default budget is modest, and a

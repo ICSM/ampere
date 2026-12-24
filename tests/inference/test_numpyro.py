@@ -260,6 +260,17 @@ class TestRefusals:
         with pytest.raises(OptionalDependencyError, match=r'pip install "jaxns<3"') as error:
             NumpyroEngine(small_problem(), method="nested")
         assert error.value.package == "jaxns"
+        assert "no ampere extra" in str(error.value)
+        # Not the core's generic "pip install jaxns", which would bring jaxns 3.
+        assert str(error.value).endswith('pip install "jaxns<3" tfp-nightly')
+
+    def test_nested_with_the_wrapper_but_no_jaxns_says_the_same(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _stand_in(monkeypatch, _PriorImportanceSampler)
+        monkeypatch.setitem(sys.modules, "jaxns", None)
+        with pytest.raises(OptionalDependencyError, match=r'pip install "jaxns<3"'):
+            NumpyroEngine(small_problem(), method="nested")
 
 
 # ---------------------------------------------------------------------------

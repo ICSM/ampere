@@ -1249,6 +1249,9 @@ Markov chains; `sa` uses no gradient, so it does not require
 likelihood apart, which §10a's mandatory surface does not offer: it takes the
 jax lowering's `parameters.numpyro_model()` and `log_likelihood`, refuses a
 realisation without them, and refuses a prior family with no inverse CDF. It
+No ampere extra provides jaxns or the (at present nightly)
+tensorflow-probability it needs: the user installs them, and the repository
+tests this path only through a stand-in and the refusal. It
 writes the evidence triple with `ampere_evidence_method =
 "nested_sampling"`. All three write `ampere_approximation = "none"` and record
 the method in `ampere_numpyro_method`. §10a itself is unchanged.
