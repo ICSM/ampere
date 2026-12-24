@@ -157,6 +157,14 @@ this one method rather than on a second one because W5.4's convergence rows
 ask for the same solver at four basis sizes, and a row that had to know which
 method to call for which kind would be naming solvers rather than kinds.
 
+### `fixed_covariance_noise(matrix, **declaration) -> FixedCovarianceNoise`
+
+**Added at W8.16.** Your `FixedCovarianceNoise` over a covariance of the observed
+samples; *declaration* is `family=` and `n_realisations=`, passed through. There
+is no capability flag: every backend that has a dense solver can supply it. The
+rows in `test_fixed_covariance.py` also add it to your `gp_noise`, so both must
+declare the same backend.
+
 ### `parameter_space(declaration: ParameterSet) -> ParameterSpace`
 
 Your engine-facing view of a parameter declaration. `ampere.core.ParameterSet`

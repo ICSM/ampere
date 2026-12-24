@@ -1061,6 +1061,27 @@ Where nothing foreign is being differentiated (the callable's arguments are all
 held fixed) no Jacobian is needed, and the native pieces around it carry their
 own gradient.
 
+### 8.2 A given covariance lowers as constants (*Added W8.16*)
+
+`FixedCovarianceNoise` (`likelihoods.md` §5) has no parameters, so nothing in
+it lowers as a site; it is §7's buffer case with one refinement.
+
+- **Alone, the matrix does not cross at all.** Its factorisation is done once,
+  in numpy, on the retained samples, and what crosses per block is the whitener
+  `L⁻¹`, the log-normaliser and the degrees of freedom. The native density is a
+  matrix-vector product and a sum: no Cholesky is traced, and none is
+  differentiated. The container's uncertainties are in those constants, which
+  is allowed because they are not parameters either.
+- **Added to a GP, the retained matrix crosses** and is summed with `K(θ)`
+  before the backend's own Cholesky. Only a solver that forms the full matrix
+  can do that, so `with_fixed_covariance` is refused by every other one.
+- **The solver is read per dataset**, through `noise.solver_for(observed,
+  retain)` and not `noise.solver`, because the constants belong to the retained
+  samples. One noise object on two datasets gives two solvers.
+- **An estimated covariance is scored natively and drawn on the numpy path**: a
+  chi-square per draw is not in the whitened-normal vector the native samplers
+  take. `sample_backend` in the batch's provenance says so.
+
 ## 9. RNG lowering and seed derivation
 
 Three incompatible RNG models, and a policy that has to survive all three.

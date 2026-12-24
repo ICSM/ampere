@@ -15,23 +15,32 @@ import pytest
 import scipy.integrate
 import scipy.stats as st
 
+from ampere.backends.reference import PowerLaw
 from ampere.core import (
     Censoring,
+    ComplexGaussianFamily,
+    Dataset,
     DenseGP,
+    FittingProblem,
     FixedCovarianceNoise,
     GaussianFamily,
     GaussianProcessNoise,
     IndependentNoise,
+    Instrument,
+    JointGaussianProcessNoise,
     Likelihood,
     LikelihoodError,
     Matern32,
     PhotometricPoints,
     PoissonFamily,
     QuasisepGP,
+    RotationCoupling,
     Spectrum,
     StudentTFamily,
+    VisibilitySet,
 )
 from ampere.core.fixed_covariance import _log_gamma_ratio
+from ampere.inference import EngineError, warm_start_gp
 from ampere.results.provenance import describe_likelihood
 
 COVARIANCE = np.array([[0.04, 0.03, 0.01], [0.03, 0.05, 0.02], [0.01, 0.02, 0.03]])
@@ -114,6 +123,11 @@ class TestRefusedCompositions:
             fixed + (fixed + gp)
         with pytest.raises(LikelihoodError, match="already in the sum"):
             fixed + IndependentNoise(jitter=0.1)
+        joint = JointGaussianProcessNoise(
+            Matern32(1.0, 1.0), datasets=("a", "b"), coupling=RotationCoupling(0.3, 0.0, 0.1)
+        )
+        with pytest.raises((LikelihoodError, TypeError)):
+            fixed + joint
         with pytest.raises(LikelihoodError, match="QuasisepGP cannot add a FixedCovarianceNoise"):
             fixed + GaussianProcessNoise(Matern32(0.1, 1.0), QuasisepGP())
         estimated = FixedCovarianceNoise(COVARIANCE, family="student_t", n_realisations=20)
@@ -128,6 +142,33 @@ class TestRefusedCompositions:
             Likelihood(PoissonFamily(), FixedCovarianceNoise(COVARIANCE)).check_alignment(
                 counts, counts
             )
+
+    def test_an_estimate_on_complex_data(self) -> None:
+        """The circular pair shares one covariance, so its two halves are not independent."""
+        grid = np.arange(1.0, 4.0)
+        data = VisibilitySet(grid, grid, grid * u.um, (RESIDUAL + 1.0j) * u.Jy)
+        noise = FixedCovarianceNoise(COVARIANCE, family="student_t", n_realisations=20)
+        with pytest.raises(LikelihoodError, match="is for real data"):
+            likelihood = Likelihood(ComplexGaussianFamily(), noise)
+            likelihood.check_alignment(data, data)
+            likelihood.log_prob(data, data)
+
+    def test_the_gp_warm_start(self) -> None:
+        """It fits a kernel to residuals through a solver that has no matrix."""
+        noise = FixedCovarianceNoise(COVARIANCE) + GaussianProcessNoise(
+            Matern32(st.loguniform(0.01, 1.0), st.loguniform(0.1, 10.0))
+        )
+        _, observed = pair()
+        model = PowerLaw(np.arange(1.0, 4.0), norm=st.norm(1.0, 0.1), index=0.0)
+        dataset = Dataset(
+            observed,
+            Instrument((), input_kind=Spectrum, label="s"),
+            Likelihood(GaussianFamily(), noise),
+            label="s",
+        )
+        problem = FittingProblem(model, [dataset], seed=1)
+        with pytest.raises(EngineError, match="adds a FixedCovarianceNoise to its GP"):
+            warm_start_gp(problem)
 
     def test_a_limit(self) -> None:
         predicted, observed = pair()

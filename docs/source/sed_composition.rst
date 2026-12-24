@@ -66,6 +66,18 @@ Herschel PACS 100) tabulated on a 500-point grid. Both bind channel ``"sed"``.
 :class:`~ampere.core.Likelihood` — :class:`~ampere.core.GaussianFamily` over
 :class:`~ampere.core.IndependentNoise` (the ordinary chi-square; there is no
 GP here, so no flexible-likelihood story on this page).
+When the data come with a *covariance* rather than error bars,
+:class:`~ampere.core.FixedCovarianceNoise` takes its place:
+``Likelihood(GaussianFamily(), FixedCovarianceNoise(matrix))``, with the matrix
+in the order of the container's rows and no uncertainties on the container
+unless there is a further independent error to add. An azimuthally averaged
+profile (its bins share a beam), a photometric table with a published covariance
+(a Gaia or other catalogue solution) and a spectrum rebinned by a resampler that
+returns its covariance are all this case. Adding it to a
+:class:`~ampere.core.GaussianProcessNoise` with ``+`` keeps the flexible
+likelihood as well, and a covariance *estimated* from a finite number of
+realisations says so with ``family="student_t", n_realisations=N``, which widens
+the likelihood accordingly.
 
 **One fitting problem.** :class:`~ampere.core.dataset.FittingProblem` binds
 the model and the :class:`~ampere.core.DatasetCollection`, and does
