@@ -294,9 +294,17 @@ I have not established; the fix's acceptance re-derives it (§5.2).
   and `read_training_set(...).result(0)["state"]` returns the 40-point
   container. So this is a documentation recipe, as the note hoped, not a
   schema change.
-- **What the run does not show.** (i) Only the numpy path was exercised;
-  whether an unobserved channel survives lowering on torch and jax and the
-  batched native path is untested. (ii) The container kinds today are
+- **What the run does not show.** (i) The first run exercised the numpy path only. **Added
+  2026-12-24, run in the torch and jax environments on `519ceaa`:** the M2
+  model built with `channels=("default", "state")` and one dataset bound to
+  `default` composes natively on both backends (`log_prob` −858.3129710879
+  on each), `simulate` and `simulate_many(native=True)` carry the unbound
+  channel, the training set written from either reads back
+  `('model.default', 'model.state')`, and a ten-draw NUTS run completes.
+  The native surface asks for a channel by name (`flux(channel, values)`),
+  so an unbound one costs nothing in the likelihood there. The limit of the
+  run: the state channel sits on the observed channel's grid (the M2 model
+  has one grid); a different grid is shown on the reference path only. (ii) The container kinds today are
   `Spectrum`, `PhotometricPoints`, `TimeSeries`, `Image`, `Cube`,
   `VisibilitySet`, `ClosurePhases` and `LineFluxes`; a `T_d(r)` or `ρ_d(r)`
   channel has no honest kind until W8.2's `RadialProfile` lands. (iii) An
@@ -445,6 +453,19 @@ summaries* (2610.13031), *OASIS* (2606.22572): Phase 9 drafting reading
 selection). *GenSBI* (2605.27499): already answered "not yet" by the
 October survey; nothing here changes it. *MA-SBI* (2606.16923), *robust
 OT* (2605.18741), *compressed active subspaces* (2609.19539): no item.
+
+### 2.12 Four supporting notes read afterwards (2026-12-24)
+
+Read because their titles touch items in the plan; none is a crosswalk
+finding. `dust-opacity-gaps.md` and `pgmuvi-multiband-gp.md` in full; the
+other two by their summaries and the sections named.
+
+| Note | What it is | Claims about ampere, checked | For ampere | Verdict |
+| --- | --- | --- | --- | --- |
+| `dust-opacity-gaps.md` (22 Oct) | A survey of missing dust-scattering software: a differentiable opacity layer, GPU DDA, conductors, aligned grains, aggregates, emulators with error bars | None made | Not a fitting-package matter: ampere takes opacities as a model's buffers (`DEVELOPMENT_PLAN.md:263`; the NGC6302 twin). Two things carry over. Its gap 7 asks opacity emulators for predictive error bars — W8.3's error-model question seen from the supplier's side, so an emulated opacity is a use the memo can name. And it puts the spread between plausible optical-constant sets at factors of 2–10 in the millimetre, larger than the differences between methods: for the U Ant paper the choice of opacity set is a model to compare (W8.6) or a nuisance to carry, not a fixed input | **No plan item.** A note for the U Ant paper's preparation (D17) |
+| `pgmuvi-multiband-gp.md` (9 Nov) | The semiseparable construction of finding 4b, written for pgmuvi's roadmap | `ampere/backends/torch/_celerite.py` exists and records the pure-torch loop as "~1 800x slower" (:55) — **confirmed**; both packages GPL-3.0-or-later (`pyproject.toml:12`) — **confirmed** for ampere | Three things beyond §2.6. (i) Its "Lorentzian spectral mixture" is what ampere already has: `SpectralMixture` is a sum of `SHO` terms (`kernels.py:1954`), so every time kernel W9.y needs exists. (ii) Per-channel phase lags cost no rank — the lag shifts the generators — which is a row W9.y's draft does not have. (iii) Batched fits of unequal length want a masked recursion step that carries the state forward, not padded points with large noise (their log-determinant would have to be subtracted); neither quasiseparable provider has a mask today (no such word in `_quasisep.py` or `_celerite.py`) | **Adopt (ii) and (iii) as two sentences in §5.4's W9.y draft** — done below |
+| `vecchia-correlation-embeddings-plan.md` | A twenty-week research plan for two papers on neighbour selection in Vecchia GPs | None made | ampere's Vecchia is a reference-only measurement prototype whose neighbour sets "are a function of the coordinates alone — no fitted value enters" (`vecchia.py:73–75`), so the plan's second paper's failure (a model choosing its own conditioning sets and becoming overconfident) cannot occur here. It would become possible the day neighbours were chosen in a `WarpedKernel`'s fitted coordinates, which is the natural way to make Vecchia work for a non-stationary kernel | **No plan item.** One caution for whoever opens the `VecchiaGP` slot: neighbour sets stay independent of fitted values, or the note's diagnostics come with them |
+| `scoring-rules-and-losses.md` | A tutorial on proper scoring rules with simulated worked examples | None made; nothing in ampere or the plan names a scoring rule | (i) W8.17's discrepancy is the log score, which the guide's own decision sequence gives where a trusted density exists — consistent, no change. (ii) For W8.3: an emulator trained on a squared error is trained on the mean alone (the guide's β = 2 case), so a predictive error has to come from somewhere else — the head's covariance or the residual modes — which is what H1 already asks. (iii) Its example 3.3 (an ELBO is a poor model-comparison proxy) agrees with W8.6's vocabulary, which has no variational evidence. (iv) Score-based (generalised-Bayes) posteriors as a robustness route are a different likelihood family from the one the paper and W8.16 build on | **No plan item.** (iv) rejected for now: no customer, and it would need a learning-rate calibration the package has no place for |
 
 ## 3. Verdict per finding
 
@@ -734,7 +755,7 @@ on acquisition):
 > points are the item's: whether couplings expose a factor directly (a
 > rank-deficient `B` stays well defined) and whether the `"joint"`
 > pointwise decomposition comes from the merged system's conditionals. A
-> §4.4 addition with its decision-log row. **Depends:** W9.x (the route
+> §4.4 addition with its decision-log row. **Added from the pgmuvi note (§2.12):** a per-channel phase lag on an oscillatory term shifts the generators and costs no rank, so the item says whether the coupling carries lags; and a batch of unequal-length members takes a masked recursion step that carries the state forward (padding with large noise would leave a log-determinant to subtract) — neither quasiseparable provider has one today. **Depends:** W9.x (the route
 > table). **Accept:** conformance rows against `DenseGP` for a rank-1
 > coupling, a full ICM and a two-term LMC, on mismatched grids and with
 > tied coordinates; gradients against finite differences on jax and torch;
@@ -899,6 +920,16 @@ on acquisition):
   (Stevenson, Bürkner, Heathcote and Radev) the paper meant?
   **Ruled 2026-12-24 (Peter): yes, that is the paper.**
 
+- **D17 — the U Ant paper and the opacity set (§2.12).** The dust-opacity
+  note puts the spread between plausible optical-constant sets at factors
+  of 2–10 in the millimetre. Should the paper's preparation (Phase 8's D12)
+  record that the opacity set is compared or marginalised over, with
+  W8.6's `compare` as the tool, or is that a science choice to leave out of
+  the plan? **Recommended: one sentence under D12's preparation list**; it
+  changes no item.
+- **D12, sharpened.** The only reason to pull the `predictions` group into
+  Phase 8 is collaborators using the run viewer during the U Ant paper.
+
 ## 7. What was not done
 
 - **Not rerun:** the second October study (`emulator_poc2` — its saved
@@ -913,13 +944,13 @@ on acquisition):
   the audit and the nine papers) and `combining-heterogeneous-spectra.md`
   (the summary). **Not opened:** `diffusion-priors.md`,
   `functional-diffusion-vs-gps.md`, `functional-data-2026-update.md`,
-  `scoring-rules-and-losses.md`, `dust-opacity-gaps.md`,
-  `vecchia-correlation-embeddings-plan.md`, `pgmuvi-multiband-gp.md`
-  beyond its summary, and `enfr-and-cfnpe.md` — the README files each as
+  and `enfr-and-cfnpe.md` (`scoring-rules-and-losses.md`,
+  `dust-opacity-gaps.md`, `vecchia-correlation-embeddings-plan.md` and
+  `pgmuvi-multiband-gp.md` were read afterwards: §2.12) — the README files each as
   background, low priority or already ruled, and no crosswalk finding
   rests on them.
-- **Not tested:** an unobserved channel through lowering on torch and jax
-  (§2.5); a GP noise component as an emulator-error model (§2.1a); the
+- **Not tested:** an unobserved channel on a grid of its own through
+  lowering on torch and jax (§2.5 has the same-grid case); a GP noise component as an emulator-error model (§2.1a); the
   run-explorer against a current run.
 
 ## Appendix A. The runs made for this memo

@@ -4502,7 +4502,11 @@ four error models — none, `FractionalModelNoise`, a GP component per
 dataset, the GP head's predictive covariance over the PCA weights carried
 as shared coefficients — reporting rms z against the known parameters and
 coverage from converged fits (PHOENIX has no truth between nodes, so no
-shift from an exact fit: that is W8.4's row); no package code.
+shift from an exact fit: that is W8.4's row). That hold-out trains on two
+log g nodes a dex apart and so bounds the shipped emulator's error from
+above; a second hold-out — every other Teff node, all three log g planes
+kept — bounds it from below and tests the axis the SED depends on most,
+and the probe reports both; no package code.
 
 ### W8.4 — `EmulatedModel` and `train_emulator` [L; Opus] (after W8.3; D2)
 The memo executed: `ampere.core.EmulatedModel` present on the three
