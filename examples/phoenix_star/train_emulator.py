@@ -103,6 +103,7 @@ import scipy.optimize
 __all__ = [
     "BASE_URL",
     "FEH",
+    "HELD_OUT_LOGG",
     "LOGG",
     "OUTPUT",
     "RVS_RESOLVING_POWER",
@@ -114,6 +115,7 @@ __all__ = [
     "fit_gp",
     "gp_mean",
     "grid_nodes",
+    "length_lower_bounds",
     "lsf_sample",
     "main",
     "rvs_grid",
@@ -139,8 +141,11 @@ JITTER_FLOOR = 1e-8
 JITTER_CAP = 1e-4
 #: The length scales' range, in standardised input units. The ceiling keeps
 #: the kernel matrix conditioned (a length scale far beyond the box makes
-#: columns nearly identical).
-LENGTH_BOUNDS = (0.05, 5.0)
+#: columns nearly identical). The floor here is Teff's; log g and [Fe/H] have
+#: a higher one, their grid spacing (:func:`length_lower_bounds`).
+LENGTH_BOUNDS = (0.05, 20.0)
+#: The log g plane held out by check (ii).
+HELD_OUT_LOGG = 4.5
 #: How many nodes' PHOENIX spectra the file stores for the smoke row.
 STORED_NODES = 4
 
@@ -283,14 +288,33 @@ def gp_mean(x: np.ndarray, nodes: np.ndarray, alpha: np.ndarray, hyper: np.ndarr
     return out
 
 
-def fit_gp(nodes: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def length_lower_bounds(spread: np.ndarray) -> np.ndarray:
+    """The three length scales' floors, in standardised units.
+
+    Teff's is ``LENGTH_BOUNDS[0]``. Those of log g and [Fe/H] are the grid
+    spacing on the axis divided by its standard deviation *spread* (the
+    standardisation's): with three log g nodes and two [Fe/H] nodes, a shorter
+    length scale lets the GP fall back to the grid mean between nodes, and the
+    spectrum there loses its temperature dependence.
+    """
+    spacing = [float(np.diff(axis).min()) for axis in (LOGG, FEH)]
+    return np.array([LENGTH_BOUNDS[0], spacing[0] / spread[1], spacing[1] / spread[2]])
+
+
+def fit_gp(
+    nodes: np.ndarray, y: np.ndarray, lower: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray]:
     """Maximise the marginal likelihood of one ARD SE GP; return ``(hyper, alpha)``.
 
     *hyper* is ``[l1, l2, l3, amplitude, jitter]``; the jitter is a variance
     relative to ``amplitude**2``, floored at :data:`JITTER_FLOOR` and capped at
     :data:`JITTER_CAP`. The fit is on
-    log hyperparameters with L-BFGS-B.
+    log hyperparameters with L-BFGS-B. *lower* holds the three length scales'
+    floors (default ``LENGTH_BOUNDS[0]`` on every axis; the training passes
+    :func:`length_lower_bounds`). Each length scale starts at one standardised
+    unit, or at twice its floor if that is longer.
     """
+    lower = np.full(3, LENGTH_BOUNDS[0]) if lower is None else np.asarray(lower, dtype=float)
     scale = float(np.std(y)) or 1.0
     m = y.shape[0]
 
@@ -307,8 +331,10 @@ def fit_gp(nodes: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         solved = np.linalg.solve(chol, y)
         return float(0.5 * solved @ solved + np.log(np.diag(chol)).sum())
 
-    start = np.array([0.0, 0.0, 0.0, np.log(scale), np.log(1e-6)])
-    bounds = [(np.log(LENGTH_BOUNDS[0]), np.log(LENGTH_BOUNDS[1]))] * 3 + [
+    start = np.concatenate(
+        [np.maximum(0.0, np.log(2.0 * lower)), [np.log(scale), np.log(1e-6)]]
+    )
+    bounds = [(np.log(lo), np.log(LENGTH_BOUNDS[1])) for lo in lower] + [
         (np.log(scale) - 5.0, np.log(scale) + 5.0),
         (np.log(JITTER_FLOOR), np.log(JITTER_CAP)),
     ]
@@ -319,11 +345,13 @@ def fit_gp(nodes: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.array([*lengths, amp, jitter]), alpha
 
 
-def fit_all(nodes: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def fit_all(
+    nodes: np.ndarray, weights: np.ndarray, lower: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray]:
     """:func:`fit_gp` per column of *weights*; ``(hyper (K, 5), alpha (m, K))``."""
     hypers, alphas = [], []
     for k in range(weights.shape[1]):
-        hyper, alpha = fit_gp(nodes, weights[:, k])
+        hyper, alpha = fit_gp(nodes, weights[:, k], lower)
         hypers.append(hyper)
         alphas.append(alpha)
     return np.array(hypers), np.array(alphas).T
@@ -387,7 +415,9 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     x, centre, spread = _standardise(nodes)
-    hyper, alpha = fit_all(x, weights)
+    lower = length_lower_bounds(spread)
+    print("length-scale floors (standardised):", "  ".join(f"{v:.4g}" for v in lower))
+    hyper, alpha = fit_all(x, weights, lower)
     print("GP hyperparameters (l_teff, l_logg, l_feh, amplitude, jitter):")
     for row in hyper:
         print("  " + "  ".join(f"{v:.4g}" for v in row))
@@ -409,7 +439,7 @@ def main(argv: list[str] | None = None) -> int:
     frac_a, frac_b = [], []
     for held in range(0, nodes.shape[0], 7):
         keep = np.arange(nodes.shape[0]) != held
-        h_hyper, h_alpha = fit_all(x[keep], weights[keep])
+        h_hyper, h_alpha = fit_all(x[keep], weights[keep], lower)
         predicted = mean + gp_mean(x[held : held + 1], x[keep], h_alpha, h_hyper)[0] @ basis
         frac = 10.0 ** (predicted - log_flux[held]) - 1.0
         frac_a.append(frac[:n_a])
@@ -427,6 +457,28 @@ def main(argv: list[str] | None = None) -> int:
         flush=True,
     )
 
+    # (iii) the whole log g = 4.5 plane predicted from the other planes, the
+    # basis and the floors kept. Leave-one-out cannot see a GP that fails
+    # between log g nodes, since a held-out node's neighbours at its log g stay.
+    held = nodes[:, 1] == HELD_OUT_LOGG
+    h_hyper, h_alpha = fit_all(x[~held], weights[~held], lower)
+    predicted = mean + gp_mean(x[held], x[~held], h_alpha, h_hyper) @ basis
+    frac = 10.0 ** (predicted - log_flux[held]) - 1.0
+    plane = {
+        "logg": HELD_OUT_LOGG,
+        "held_out": int(held.sum()),
+        "max_a": float(np.abs(frac[:, :n_a]).max()),
+        "rms_a": float(np.sqrt(np.mean(np.square(frac[:, :n_a])))),
+        "max_b": float(np.abs(frac[:, n_a:]).max()),
+        "rms_b": float(np.sqrt(np.mean(np.square(frac[:, n_a:])))),
+    }
+    print(
+        f"(iii) log g = {HELD_OUT_LOGG} plane held out ({plane['held_out']} nodes): "
+        f"A max {plane['max_a']:.3g} rms {plane['rms_a']:.3g}; "
+        f"B max {plane['max_b']:.3g} rms {plane['rms_b']:.3g}",
+        flush=True,
+    )
+
     stored = np.linspace(0, nodes.shape[0] - 1, STORED_NODES).astype(int)
     provenance = {
         "source": "PHOENIX-ACES-AGSS-COND-2011 HiRes (Husser et al. 2013), Göttingen",
@@ -439,6 +491,8 @@ def main(argv: list[str] | None = None) -> int:
         "pca_reconstruction": pca_errors,
         "node_reproduction": node_error,
         "leave_one_out": loo,
+        "logg_plane_held_out": plane,
+        "length_lower_bounds": lower.tolist(),
         "vacuum_wavelengths": True,
         "script": "python -m examples.phoenix_star.train_emulator",
     }
