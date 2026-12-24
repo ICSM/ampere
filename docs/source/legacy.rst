@@ -86,6 +86,47 @@ What "frozen" means
   ``import ampere`` or any v2 namespace (``tests/test_imports.py`` holds
   the package to this).
 
+Known defects, documented and not fixed
+----------------------------------------
+
+Frozen means a defect whose fix would change the behaviour of existing
+scripts is recorded here and left. The known ones:
+
+* **The kernel truncation of** ``ampere.data.Spectrum`` **can make the
+  covariance matrix indefinite.** ``Spectrum.cov`` builds
+  :math:`C_{ij} = \sigma_i \sigma_j (\delta_{ij} + w\, m_{ij})` with
+  :math:`m` a squared-exponential correlation matrix, and to save work sets
+  every correlation below ``covarianceTruncation`` (default ``1e-3``) to
+  zero. A truncated squared-exponential matrix is not guaranteed to be
+  positive semi-definite, so for a large amplitude :math:`w` at a length
+  scale of many pixels :math:`C` acquires negative eigenvalues. The only
+  check is the sign of the determinant, which an even number of negative
+  eigenvalues passes, and the likelihood is then unbounded: a sampler runs
+  away to enormous log-probabilities and meaningless parameters with no
+  error raised. An odd number fails the check instead, and the
+  likelihood returns minus infinity, so those regions of the
+  hyperparameter space are excluded without a message; and
+  ``Spectrum.simulate`` draws its noise from the same matrix, where numpy
+  warns and continues, so a simulation-based fit trains on noise with the
+  wrong variance. Measured on a 200-point spectrum (the misspecification
+  study of the ampere paper's Sect. 3.1): positive definite up to
+  :math:`w \sim 100` at a length scale of 23 pixels, four negative
+  eigenvalues at :math:`w = 361`.
+
+  The default amplitude prior (half-normal, scale 0.2) keeps a fit far from
+  that regime. **If you widen** ``covWeightPrior``\ **, pass**
+  ``covarianceTruncation=0.0`` to ``Spectrum``: nothing is truncated and the
+  matrix is positive definite for every :math:`w \ge 0`. Give the prior's
+  scale as a float: an integer, or a frozen scipy distribution such as
+  ``halfnorm(scale=25.)``, is silently ignored and the default scale of 0.2
+  used. **To check a fit already made**, call ``spec.cov([w, l])`` at
+  amplitude and length-scale values the sampler returned and look at
+  ``numpy.linalg.eigvalsh(spec.covMat)[0]``: a negative value means the fit
+  visited the indefinite regime and should be re-run with the truncation
+  off. The v2 solvers
+  (:class:`ampere.core.DenseGP`, :class:`ampere.core.QuasisepGP`) do not
+  truncate and are not affected.
+
 v2's own deprecations are a separate rule
 -------------------------------------------
 
