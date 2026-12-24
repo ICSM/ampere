@@ -798,6 +798,8 @@ on acquisition):
   the posterior-shift acceptance to W8.3's text. **Recommended: yes** —
   it is the one measured result in the material and costs a sentence; the
   memo, not this hook, decides the default.
+  **Ruled 2026-12-24 (Peter): as recommended.**
+
 - **D2 — the third probe, and W8.3's size.** W8.3 is "the memo… two
   probes… no code" at M. The four-way error-model comparison on the
   PHOENIX twin (§5.1) is example-level code under `examples/`, as the two
@@ -812,6 +814,8 @@ on acquisition):
   baseline beside it, and "any sampling" as a property both designs can
   meet. **Recommended: yes.** It does not pick an architecture; it stops
   the memo assuming one.
+  **Ruled 2026-12-24 (Peter): as recommended.**
+
 - **D4 — repair the PHOENIX twin before W8.3's probes.** The two defects
   are ruled as Phase 8 housekeeping on a branch of their own (2026-12-07);
   this asks only for the *order*: that branch first, because every probe
@@ -822,6 +826,8 @@ on acquisition):
   (per-sample coordinates — a `results.md` §11 amendment, a decision-log
   row, a schema bump). **Recommended: keep §11**; reopen only when an
   adaptive-grid simulator is a named customer.
+  **Ruled 2026-12-24 (Peter): as recommended.**
+
 - **D6 — the `saturated_bounds` fix (§5.2).** As a Phase 8 filler under a
   new number (recommended — S, Sonnet, no dependencies, and it should be in
   `1.0.0b3` since `1.0.0b2` carries the defect), or as a patch release
@@ -831,6 +837,8 @@ on acquisition):
 - **D7 — state channels (H4, §5.3).** The recipe into W8.4's docs and the
   question into W8.3. **Recommended: yes to both**; the NESS opacity test
   stays outside the plan as science.
+  **Ruled 2026-12-24 (Peter): as recommended.**
+
 - **D8 — the October prototype code: found, so the question is now where
   it lives.** `code/emulator_poc/` and `code/emulator_poc2/` arrived in the
   folder on 24 December (code, trained weights, saved results, figures —
@@ -839,6 +847,7 @@ on acquisition):
   lines) onto the PHOENIX twin; it does not need the toy itself. **Recommended:
   the folder stays outside the repository as the record; W8.3 cites it by
   name and date, as this memo does.**
+  **Ruled 2026-12-24 (Peter): as recommended.**
 
 - **D9 — the two joint-noise items (§5.4).** Phase 9's first wave
   (recommended: they are independent of everything in Phase 8, Phase 8
@@ -867,13 +876,19 @@ on acquisition):
   in a repository of its own (or the paper's), linked from the results
   page; the kernel-priors companion deferred until W8.5's D13 gives a slim
   install; nothing added to the docs build now. **Recommended: as stated.**
+  **Ruled 2026-12-24 (Peter): as recommended.**
+
 - **D14 — the native-pixels paragraph (§5.7).** As a hook on W8.11
   (recommended), or a line for W8.13. **Recommended: W8.11.**
+  **Ruled 2026-12-24 (Peter): as recommended.**
+
 - **D15 — the Phase 9 reading.** The composition audit, semi-amortised
   inference, stochastic Bayes factors (for W9.D) and the convergence graph
   go on the list read when Phase 9 is drafted; H5 (the tailed proposal)
   goes to W8.3 now; the population page gains the shared-calibration
   sentence at the next housekeeping. **Recommended: yes to all three.**
+  **Ruled 2026-12-24 (Peter): as recommended.**
+
 - **D16 — the truncated reading-list entry.** Is arXiv:2610.18945
   (Stevenson, Bürkner, Heathcote and Radev) the paper meant?
 
