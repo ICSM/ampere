@@ -545,8 +545,10 @@ class SyntheticPhotometry(_Step):
         one such string per filter, since a real filter set mixes types (2MASS
         counts photons, AKARI and IRAS measure energy).
     pivots
-        Pivot wavelengths, micron, one per filter. Computed from the responses
-        when omitted; the pivot is convention-independent.
+        Pivot wavelengths, micron, one per filter. When omitted, computed from
+        the responses with each filter's own ``detector`` convention
+        (:func:`~ampere.photometry.pivot_wavelength`). They label the points
+        and enter no flux.
     label
         Component label for this step.
     """
@@ -614,7 +616,7 @@ class SyntheticPhotometry(_Step):
         self.register_buffer("weights", raw / norms[:, None])
         self.register_buffer(
             "pivot",
-            _to_micron(pivots) if pivots is not None else _pivot(grid, curves, widths),
+            _to_micron(pivots) if pivots is not None else _pivots(grid, curves, kinds),
             unit=COORDINATE_UNIT,
         )
 
@@ -740,7 +742,7 @@ class SyntheticPhotometry(_Step):
             For a name nothing resolves, listing its near matches.
         """
         # Imported here: the front door imports this module.
-        from ampere.photometry.library import resolve_filters, tabulate
+        from ampere.photometry.library import resolve_filters
 
         grid = _to_micron(wavelength)
         names = list(filters)
@@ -749,8 +751,8 @@ class SyntheticPhotometry(_Step):
             detector = [
                 _library_detector(name, curve) for name, curve in zip(names, curves, strict=True)
             ]
-        response, pivots = tabulate(curves, grid, _detector_kinds(detector, names))
-        return cls(names, grid, response, detector=detector, pivots=pivots, label=label)
+        response = np.vstack([curve.response(grid) for curve in curves])
+        return cls(names, grid, response, detector=detector, label=label)
 
 
 #: The window units :class:`LineIntegration` accepts, mapped to astropy units:
@@ -1155,17 +1157,19 @@ def bundled_filter_library() -> Any:
     return resources.files("ampere") / "ampere_allfilters.hd5"
 
 
-def _pivot(grid: np.ndarray, response: np.ndarray, widths: np.ndarray) -> np.ndarray:
-    """Response-weighted pivot wavelength of each filter, micron.
+def _pivots(grid: np.ndarray, response: np.ndarray, kinds: Sequence[str]) -> np.ndarray:
+    """Pivot wavelength of each row of *response*, micron, under its own convention.
 
-    ``lambda_pivot**2 = int(R lambda dlambda) / int(R dlambda / lambda)`` — the
-    wavelength at which a flux density in ``f_nu`` and one in ``f_lambda``
-    agree, and the conventional coordinate to report a broadband point at.
+    The filter library's formula, so that a step labels a band the same way
+    whether it was built from arrays or by name.
     """
-    weighted = response * widths[None, :]
-    numerator = (weighted * grid[None, :]).sum(axis=1)
-    denominator = (weighted / grid[None, :]).sum(axis=1)
-    return np.sqrt(numerator / denominator)
+    # Imported here: the front door imports this module.
+    from ampere.photometry.library import pivot_wavelength
+
+    return np.array(
+        [pivot_wavelength(grid, row, kind) for row, kind in zip(response, kinds, strict=True)],
+        dtype=DTYPE,
+    )
 
 
 def _to_micron(coordinates: Any) -> np.ndarray:

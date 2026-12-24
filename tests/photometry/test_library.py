@@ -1,13 +1,12 @@
 """``ampere.photometry.library``: filters from every source, resolved by name (W8.5).
 
 Offline throughout, on invented curves in the SVO's layout (``conftest.py``). The
-rows on the SVO's own replies skip without ``tests/data/svo``, and the one live
+rows on the SVO's own replies skip unless a developer has fetched them, and the one live
 row without ``AMPERE_NETWORK_TESTS=1``.
 """
 
 from __future__ import annotations
 
-import hashlib
 import http.client
 import json
 import textwrap
@@ -34,7 +33,7 @@ from ampere.photometry import (
     library,
 )
 
-from .conftest import CENTRES, DATA, snapshot_names, svo_votable, triangle
+from .conftest import CENTRES, DATA, real_names, svo_votable, triangle
 
 C_UM_GHZ = 299792.458  # micron x GHz
 
@@ -80,16 +79,6 @@ class TestTheSVO:
                 assert item.zero_point == 1594.0 and item.meta["mag_sys"] == "Vega"
                 assert item.meta["svo_id"] == name
 
-    def test_the_snapshot_is_the_one_the_readme_describes(self, snapshot_cache: Path) -> None:
-        listed = dict(
-            reversed(line.split())
-            for line in (snapshot_cache / "SHA256SUMS").read_text().splitlines()
-        )
-        present = {str(p.relative_to(snapshot_cache)): p for p in snapshot_cache.glob("*/*.vot")}
-        assert set(listed) == set(present) == {f"{name}.vot" for name in snapshot_names()}
-        for name, path in present.items():
-            assert hashlib.sha256(path.read_bytes()).hexdigest() == listed[name], name
-
     # Pivots and zero points as the SVO publishes them; the 2MASS and WISE zero
     # points are the surveys' own (Cohen et al. 2003; Jarrett et al. 2011).
     @pytest.mark.parametrize(
@@ -103,21 +92,19 @@ class TestTheSVO:
         ],
     )
     def test_the_pivot_and_zero_point_are_the_published_ones(
-        self, snapshot: FilterLibrary, name: str, detector: str, pivot: float, zero_point: float
+        self, service: FilterLibrary, name: str, detector: str, pivot: float, zero_point: float
     ) -> None:
-        item = snapshot[name]
+        item = service[name]
         assert item.detector == detector
         # The pivot is computed here, from the curve; the service only checks it.
         assert item.pivot == pytest.approx(pivot, rel=1e-6)
         assert item.zero_point == pytest.approx(zero_point, rel=1e-9)
         assert item.meta["svo_id"] == name
 
-    def test_every_pivot_in_the_snapshot_agrees_with_the_service(
-        self, snapshot: FilterLibrary
-    ) -> None:
+    def test_every_real_pivot_agrees_with_the_service(self, service: FilterLibrary) -> None:
         # Both conventions: the photon formula misses an energy filter by per cents.
-        for name in snapshot._cached():
-            item = snapshot[name]
+        for name in service._cached():
+            item = service[name]
             assert item.pivot == pytest.approx(item.meta["svo_pivot_um"], rel=1e-6), name
 
     def test_a_fetch_fills_the_cache_and_the_cache_serves_offline(
@@ -143,7 +130,7 @@ class TestTheSVO:
     def test_a_cache_in_the_services_layout_serves_every_filter(
         self, synthetic: FilterLibrary
     ) -> None:
-        assert sorted(synthetic._cached()) == sorted(snapshot_names())
+        assert sorted(synthetic._cached()) == sorted(real_names())
         for name, centre in CENTRES.items():
             assert synthetic[name].pivot == pytest.approx(centre, rel=3e-3), name
 
@@ -669,6 +656,49 @@ class TestThePyphotLibraries:
             ["MINE"], self.GRID, library=path, detector="energy"
         )
         assert step.detectors == ("energy",)
+
+
+@pytest.mark.parametrize("backend", ["reference", "torch", "jax"])
+@pytest.mark.parametrize("override", [None, "photon", "energy"])
+def test_arrays_and_the_library_give_one_pivot_and_the_same_flux(
+    backend: str, override: str | None, synthetic: FilterLibrary
+) -> None:
+    pytest.importorskip("numpy" if backend == "reference" else backend)
+    module = pytest.importorskip(f"ampere.backends.{backend}")
+    if backend == "jax":
+        module.configure_x64()
+    names = ["APEX/LABOCA.870", "ALMA/ALMA.B6", "2MASS/2MASS.J"]
+    items = synthetic.resolve(names)
+    grid = np.geomspace(1.0, 1600.0, 60001)
+    kinds = [override or item.detector for item in items]
+    response = np.vstack([item.response(grid) for item in items])
+    by_name = module.SyntheticPhotometry.from_library(
+        names, grid, library=synthetic, detector=override
+    )
+    by_array = module.SyntheticPhotometry(names, grid, response, detector=kinds)
+    assert np.array_equal(by_name.pivots(), by_array.pivots())
+    expected = [
+        library.pivot_wavelength(*curve) for curve in zip([grid] * 3, response, kinds, strict=True)
+    ]
+    assert by_name.pivots() == pytest.approx(expected, rel=1e-12)
+    if override is None:  # the grid is fine enough to recover the filter's own
+        assert by_name.pivots() == pytest.approx([item.pivot for item in items], rel=1e-4)
+    # The flux is the detector's weighted mean of f_nu, whatever the pivots say.
+    spectrum = Spectrum(grid * u.um, grid**-2.0 * u.Jy)
+    labelled = module.SyntheticPhotometry(
+        names, grid, response, detector=kinds, pivots=[880.0, 1300.0, 1.2]
+    )
+    middle = 0.5 * (grid[1:] + grid[:-1])
+    width = np.zeros(grid.size)
+    width[1:-1] = np.diff(middle)  # no curve reaches the grid's ends
+    for row, kind, *fluxes in zip(
+        response,
+        kinds,
+        *(step(spectrum, None).values for step in (by_name, by_array, labelled)),
+        strict=True,
+    ):
+        weight = row * width / grid ** {"photon": 1.0, "energy": 2.0}[kind]
+        assert fluxes == pytest.approx([(weight * grid**-2.0).sum() / weight.sum()] * 3, rel=1e-12)
 
 
 @pytest.mark.parametrize("backend", ["torch", "jax"])

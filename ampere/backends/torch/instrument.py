@@ -54,7 +54,7 @@ import astropy.units as u
 import numpy as np
 import torch
 
-from ampere.backends.reference.instrument import LINE_FLUX_UNIT
+from ampere.backends.reference.instrument import LINE_FLUX_UNIT, _pivots
 from ampere.backends.reference.instrument import LineIntegration as _ReferenceLineIntegration
 from ampere.core import (
     DTYPE,
@@ -614,8 +614,10 @@ class SyntheticPhotometry(TorchStep):
         **Required.** ``"photon"`` or ``"energy"``, applied to every filter; or
         one such string per filter, since a real filter set mixes types.
     pivots
-        Pivot wavelengths, micron, one per filter. Computed from the responses
-        when omitted; the pivot is convention-independent.
+        Pivot wavelengths, micron, one per filter. When omitted, computed from
+        the responses with each filter's own ``detector`` convention
+        (:func:`~ampere.photometry.pivot_wavelength`). They label the points
+        and enter no flux.
     label
         Component label for this step.
     """
@@ -686,7 +688,9 @@ class SyntheticPhotometry(TorchStep):
         self._declare("weights", to_numpy(raw / norms[:, None]))
         self._declare(
             "pivot",
-            _to_micron(pivots) if pivots is not None else to_numpy(_pivot(grid, curves, widths)),
+            _to_micron(pivots)
+            if pivots is not None
+            else _pivots(_to_micron(wavelength), np.asarray(response, dtype=DTYPE), kinds),
             unit=COORDINATE_UNIT,
         )
 
@@ -801,7 +805,7 @@ class SyntheticPhotometry(TorchStep):
         rather than guessed at.
         """
         # Imported here: a chain with no photometry in it should not pay for it.
-        from ampere.photometry.library import resolve_filters, tabulate
+        from ampere.photometry.library import resolve_filters
 
         grid = _to_micron(wavelength)
         names = list(filters)
@@ -810,13 +814,12 @@ class SyntheticPhotometry(TorchStep):
             detector = [
                 _library_detector(name, curve) for name, curve in zip(names, curves, strict=True)
             ]
-        response, pivots = tabulate(curves, grid, _detector_kinds(detector, names))
+        response = np.vstack([curve.response(grid) for curve in curves])
         return cls(
             names,
             grid,
             response,
             detector=detector,
-            pivots=pivots,
             label=label,
             dtype=dtype,
             device=device,
@@ -869,19 +872,6 @@ def bundled_filter_library() -> Any:
     from importlib import resources
 
     return resources.files("ampere") / "ampere_allfilters.hd5"
-
-
-def _pivot(grid: torch.Tensor, response: torch.Tensor, widths: torch.Tensor) -> torch.Tensor:
-    """Response-weighted pivot wavelength of each filter, micron.
-
-    ``lambda_pivot**2 = int(R lambda dlambda) / int(R dlambda / lambda)`` — the
-    wavelength at which a flux density in ``f_nu`` and one in ``f_lambda``
-    agree, and the conventional coordinate to report a broadband point at.
-    """
-    weighted = response * widths[None, :]
-    numerator = (weighted * grid[None, :]).sum(dim=1)
-    denominator = (weighted / grid[None, :]).sum(dim=1)
-    return torch.sqrt(numerator / denominator)
 
 
 def _to_micron(coordinates: Any) -> np.ndarray:

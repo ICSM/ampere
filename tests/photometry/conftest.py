@@ -6,8 +6,8 @@ fails if it opens a URL.
 
 Most tests read small invented filters and an invented VizieR table, written
 here in the services' own layouts, so they run everywhere. The few that check
-real curves ask for the ``snapshot`` or ``vizier_reply`` fixture, which skips when
-the file it reads is absent (``tests/data/README.md``).
+the services' real replies ask for the ``service`` or ``vizier_reply`` fixture, which
+skips unless a developer has fetched the files (``tests/data/README.md`` says how).
 """
 
 from __future__ import annotations
@@ -19,11 +19,12 @@ from typing import Any, NamedTuple
 
 import numpy as np
 import pytest
+from astropy.table import Table
 
 from ampere.photometry import FilterLibrary, library
 
 DATA = Path(__file__).resolve().parents[1] / "data"
-VENDORED = DATA / "svo"
+FETCHED = DATA / "svo"
 VIZIER = DATA / "hd105_vizier_sed.vot"
 
 #: Centres, micron, of the synthetic filters the tests rely on; the rest are arbitrary.
@@ -41,8 +42,8 @@ CENTRES = {
 ENERGY = ("WISE", "AKARI", "IRAS", "APEX", "JCMT")
 
 
-def snapshot_names() -> list[str]:
-    """The filters pinned: the list's (corrected), 2MASS and WISE."""
+def real_names() -> list[str]:
+    """The SVO filters the tests use: the list's (corrected), 2MASS and WISE."""
     with (DATA / "filters.csv").open(newline="") as handle:
         listed = [row[1] for row in csv.reader(handle) if not row[1].startswith("ALMA/")]
     listed = [name.replace("WFI.FPrism", "WFI.Prism") for name in listed]
@@ -185,9 +186,9 @@ def vizier_votable() -> bytes:
 
 @pytest.fixture(scope="session")
 def synthetic_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """A library cache of invented triangles under the snapshot's names. Read only."""
+    """A library cache of invented triangles under the SVO's names. Read only."""
     root = tmp_path_factory.mktemp("synthetic-svo")
-    for index, name in enumerate(snapshot_names()):
+    for index, name in enumerate(real_names()):
         path = root / f"{name}.vot"
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(triangle(name, CENTRES.get(name, 0.6 * 1.2**index)))
@@ -200,18 +201,19 @@ def synthetic(synthetic_cache: Path) -> FilterLibrary:
 
 
 @pytest.fixture
-def snapshot_cache() -> Path:
-    if not VENDORED.is_dir():
-        pytest.skip("needs the SVO's real curves, and tests/data/svo is absent")
-    return VENDORED
+def service_cache() -> Path:
+    absent = [name for name in real_names() if not (FETCHED / f"{name}.vot").is_file()]
+    if absent:
+        pytest.skip(f"needs the SVO's real curves; tests/data/svo lacks {len(absent)} of them")
+    return FETCHED
 
 
 @pytest.fixture
-def snapshot(snapshot_cache: Path) -> FilterLibrary:
-    return FilterLibrary(cache=snapshot_cache, offline=True)
+def service(service_cache: Path) -> FilterLibrary:
+    return FilterLibrary(cache=service_cache, offline=True)
 
 
-@pytest.fixture(params=["synthetic", "snapshot"])
+@pytest.fixture(params=["synthetic", "service"])
 def any_cache(request: pytest.FixtureRequest) -> Path:
     """The invented cache, then the SVO's own replies where they are present."""
     return request.getfixturevalue(f"{request.param}_cache")
@@ -231,7 +233,7 @@ def vizier_reply(request: pytest.FixtureRequest, tmp_path: Path) -> Reply:
         return Reply(path, len(VIZIER_ROWS), 0.5, 0.2)
     if not VIZIER.is_file():
         pytest.skip(f"needs VizieR's real reply, and tests/data/{VIZIER.name} is absent")
-    return Reply(VIZIER, 427, 0.694, 0.223)
+    return Reply(VIZIER, len(Table.read(VIZIER, format="votable")), 0.694, 0.223)
 
 
 @pytest.fixture(autouse=True)

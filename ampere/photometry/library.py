@@ -149,10 +149,15 @@ def pivot_wavelength(wavelength: Any, response: Any, detector: str) -> float:
     detector ``sqrt(INT R / INT R / lambda**2)``. In each case it is the
     wavelength at which the band's mean ``f_nu`` and mean ``f_lambda``, under that
     detector's weighting, describe the same flux. The SVO and pyphot compute
-    theirs the same way (trapezoid rule).
+    theirs the same way (trapezoid rule). A single sample is its own pivot.
+
+    Every photometry step labels its points with this function, applied to the
+    response as sampled on the step's grid and the step's detector convention.
     """
     grid = np.asarray(wavelength, dtype=float)
     curve = np.asarray(response, dtype=float)
+    if grid.size == 1:
+        return float(grid[0])
     power = 1.0 if _detector(detector, "pivot_wavelength") == "photon" else 0.0
     above = np.trapezoid(curve * grid**power, grid)
     below = np.trapezoid(curve * grid ** (power - 2.0), grid)
@@ -1357,22 +1362,3 @@ def resolve_filters(
                 stacklevel=stacklevel + 1,
             )
     return fresh.resolve(names, known=held)
-
-
-def tabulate(
-    filters: Sequence[Filter], grid: np.ndarray, detectors: Sequence[str]
-) -> tuple[np.ndarray, np.ndarray]:
-    """``(response, pivots)`` of *filters* on *grid* (micron), for a photometry step.
-
-    The pivots are those of the curves **as sampled**, so that a step's
-    coordinates belong to the numbers it computes with; each uses the filter's
-    own convention, or the one in *detectors* for a filter that declares none.
-    """
-    response = np.vstack([item.response(grid) for item in filters])
-    pivots = np.array(
-        [
-            pivot_wavelength(grid, row, item.detector or kind)
-            for item, row, kind in zip(filters, response, detectors, strict=True)
-        ]
-    )
-    return response, pivots

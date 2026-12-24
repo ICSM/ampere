@@ -33,9 +33,14 @@ Unreleased
   now warn, naming the way to keep them. An unknown filter name is refused with
   its near matches (``ampere.photometry.UnknownFilterError``, still a
   ``KeyError``).
-* ``examples/star_disc`` places its ALMA, ATCA and LABOCA points at the energy
-  detector's pivot wavelength, up to 0.6 per cent from before; their predicted
-  fluxes are unchanged.
+* **A band's pivot wavelength follows its detector.** ``SyntheticPhotometry``
+  built from arrays without ``pivots=`` used the photon counter's formula for
+  every filter; an energy detector now gets its own, the pivot
+  :meth:`~ampere.backends.reference.SyntheticPhotometry.from_library` gives, on
+  every backend. The top-hats of ``examples/star_disc`` move with it: ALMA band 6
+  from 1252.41 to 1244.84 micron, ATCA 9 mm from 8912.16 to 8873.58, LABOCA from
+  872.03 to 869.78. Predicted fluxes are unchanged: the pivot is where a point is
+  labelled and plotted.
 * **Spitzer IRS spectra from CASSIS.**
   :func:`~ampere.spectroscopy.read_cassis` reads a low-resolution
   ``cassis_yaaar_*.fits`` file into a ``Spectrum``, stitched or one module or
