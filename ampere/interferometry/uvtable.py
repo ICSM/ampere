@@ -188,7 +188,12 @@ def read_uvtable(
     default) reads the values as they stand and warns. ``meta`` records
     ``conjugated`` and ``conjugate_stated``.
 
-    **UVFITS.** One sample per random group, IF and channel. A file with several
+    **UVFITS.** One sample per random group, IF and channel. Each IF's channels
+    are spaced by its own ``CH WIDTH`` from the ``AIPS FQ`` table, signed; a table
+    whose width and ``SIDEBAND`` leave the direction unclear is refused, as are
+    ``UU-L``/``VV-L`` parameters (wavelengths, not seconds). Autocorrelations
+    (both antennas of ``BASELINE`` the same) are masked and counted in
+    ``n_autocorrelation``. A file with several
     polarisation products is refused until *stokes* says which: a product's
     name (``"XX"``), or ``"I"``, which takes a Stokes I product if there is one
     and otherwise averages ``XX``/``YY`` or ``RR``/``LL`` with their weights,
@@ -765,6 +770,7 @@ def _container(
     conjugate: bool | None,
     extra: Mapping[str, np.ndarray],
     meta: Mapping[str, Any],
+    auto: np.ndarray | None = None,
 ) -> VisibilitySet:
     """Mask what is not data, turn weights into sigmas and build the container."""
     if not (np.isfinite(waves).all() and (waves > 0).all()):
@@ -774,10 +780,12 @@ def _container(
         )
     if not (np.isfinite(ucoord).all() and np.isfinite(vcoord).all()):
         raise UVTableError(f"read_uvtable: {file.name} has a u or v that is not finite.")
-    flagged = weight <= 0
-    nonfinite = ~flagged & ~(np.isfinite(vis) & ~np.isnan(weight))
-    infinite = ~flagged & ~nonfinite & np.isinf(weight)
-    mask = flagged | nonfinite | infinite
+    # An autocorrelation is a total power, not a visibility; each sample is counted once.
+    auto = np.zeros(weight.shape, dtype=bool) if auto is None else auto
+    flagged = ~auto & (weight <= 0)
+    nonfinite = ~auto & ~flagged & ~(np.isfinite(vis) & ~np.isnan(weight))
+    infinite = ~auto & ~flagged & ~nonfinite & np.isinf(weight)
+    mask = auto | flagged | nonfinite | infinite
     sigma = np.ones_like(weight)
     sigma[~mask] = 1.0 / np.sqrt(weight[~mask])
     values = np.where(mask, 0.0, vis)
@@ -801,6 +809,7 @@ def _container(
             "n_flagged": int(flagged.sum()),
             "n_nonfinite": int(nonfinite.sum()),
             "n_nonpositive_error": int(infinite.sum()),
+            "n_autocorrelation": int(auto.sum()),
         },
     )
 
@@ -867,6 +876,13 @@ def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool | None) -> V
                 f"real, imaginary and weight this reader needs."
             )
 
+        in_wavelengths = [n for n in data.parnames if n.upper().startswith(("UU-L", "VV-L"))]
+        if in_wavelengths:
+            raise UVTableError(
+                f"read_uvtable: {file.name} gives u and v as {', '.join(in_wavelengths)}, which "
+                f"are wavelengths at the reference frequency and are not read; re-export with "
+                f"CASA's exportuvfits, which writes seconds."
+            )
         ucoord, vcoord = _parameter(data, "UU"), _parameter(data, "VV")
         if ucoord is None or vcoord is None:
             raise UVTableError(
@@ -879,9 +895,14 @@ def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool | None) -> V
                 f"read_uvtable: {file.name} holds {np.unique(sources).size} sources; split it "
                 f"in CASA and export one per file."
             )
-        offsets = _if_offsets(file, hdus, data, n_if)
-        freqs = _axis_values(header, dims["FREQ"][0])
-        channel_freqs = (offsets[:, np.newaxis] + freqs[np.newaxis, :]).reshape(-1)
+        axis = dims["FREQ"][0]
+        offsets, widths = _if_setup(file, hdus, data, n_if, float(header.get(f"CDELT{axis}", 1.0)))
+        pixels = np.arange(n_freq) + 1.0 - float(header.get(f"CRPIX{axis}", 1.0))
+        channel_freqs = (
+            float(header.get(f"CRVAL{axis}", 0.0))
+            + offsets[:, np.newaxis]
+            + pixels[np.newaxis, :] * widths[:, np.newaxis]
+        ).reshape(-1)
         if not (channel_freqs > 0).all():
             raise UVTableError(f"read_uvtable: {file.name} has a non-positive channel frequency.")
 
@@ -898,8 +919,11 @@ def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool | None) -> V
         if jd is not None:
             coords["mjd"] = np.repeat(jd - 2400000.5, n_channels)
         baselines = _parameter(data, "BASELINE")
+        auto = None
         if baselines is not None:
-            coords["baseline"] = np.repeat(_baseline_labels(hdus, baselines), n_channels)
+            first, second = _antenna_numbers(baselines)
+            coords["baseline"] = np.repeat(_baseline_labels(hdus, first, second), n_channels)
+            auto = np.repeat(first == second, n_channels)
 
         unit = str(header.get("BUNIT", "JY")).strip()
         if unit.upper() not in ("JY", ""):
@@ -924,11 +948,14 @@ def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool | None) -> V
         conjugate=conjugate,
         extra=coords,
         meta=meta,
+        auto=auto,
     )
 
 
-def _if_offsets(file: Path, hdus: fits.HDUList, data: Any, n_if: int) -> np.ndarray:
-    """The frequency offset of each IF, from the ``AIPS FQ`` table."""
+def _if_setup(
+    file: Path, hdus: fits.HDUList, data: Any, n_if: int, cdelt: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """The frequency offset and channel width of each IF, from the ``AIPS FQ`` table."""
     selections = _parameter(data, "FREQSEL")
     if selections is not None and np.unique(selections).size > 1:
         raise UVTableError(
@@ -942,7 +969,7 @@ def _if_offsets(file: Path, hdus: fits.HDUList, data: Any, n_if: int) -> np.ndar
                 f"read_uvtable: {file.name} has {n_if} IFs and no AIPS FQ table giving their "
                 f"frequencies."
             )
-        return np.zeros(1)
+        return np.zeros(1), np.full(1, cdelt)
     rows = tables[0].data
     if selections is not None and "FRQSEL" in rows.names:
         rows = rows[np.asarray(rows["FRQSEL"]) == int(selections[0])]
@@ -957,7 +984,42 @@ def _if_offsets(file: Path, hdus: fits.HDUList, data: Any, n_if: int) -> np.ndar
             f"read_uvtable: {file.name}'s AIPS FQ table gives {offsets.size} IF frequencies for "
             f"{n_if} IFs."
         )
-    return offsets
+    return offsets, _if_widths(file, rows, n_if, cdelt)
+
+
+def _if_widths(file: Path, rows: Any, n_if: int, cdelt: float) -> np.ndarray:
+    """The signed channel width of each IF in hertz, or a refusal when its sign is unclear.
+
+    ``CH WIDTH`` is taken with its own sign. That sign must agree with ``SIDEBAND``,
+    except that a width equal to the header's ``CDELT`` may be negative with an
+    upper sideband (a file whose channels run downwards).
+    """
+    if "CH WIDTH" not in rows.names:
+        return np.full(n_if, cdelt)
+    widths = np.asarray(rows["CH WIDTH"], dtype=np.float64).reshape(-1)
+    sidebands = (
+        np.asarray(rows["SIDEBAND"], dtype=np.float64).reshape(-1)
+        if "SIDEBAND" in rows.names
+        else np.sign(widths)
+    )
+    if widths.size != n_if or sidebands.size != n_if:
+        raise UVTableError(
+            f"read_uvtable: {file.name}'s AIPS FQ table does not give one CH WIDTH and SIDEBAND "
+            f"for each of the {n_if} IFs."
+        )
+    # CH WIDTH is single precision, CDELT double: keep CDELT where they agree.
+    same = np.isclose(widths, cdelt, rtol=1e-6, atol=0.0)
+    widths = np.where(same, cdelt, widths)
+    lower_but_rising = (sidebands < 0) & (widths > 0)
+    unconfirmed = (sidebands > 0) & (widths < 0) & ~same
+    if (widths == 0).any() or lower_but_rising.any() or unconfirmed.any():
+        raise UVTableError(
+            f"read_uvtable: {file.name}'s AIPS FQ table gives CH WIDTH {widths.tolist()} Hz with "
+            f"SIDEBAND {sidebands.astype(int).tolist()} (CDELT {cdelt} Hz), from which the "
+            f"direction of the channels cannot be told. Re-export with CASA's exportuvfits, one "
+            f"spectral window per file."
+        )
+    return widths
 
 
 def _select_stokes(
@@ -995,8 +1057,18 @@ def _select_stokes(
     )
 
 
-def _baseline_labels(hdus: fits.HDUList, codes: np.ndarray) -> np.ndarray:
-    """``"A-B"`` per group from the AIPS ``BASELINE`` code and the ``AIPS AN`` names."""
+def _antenna_numbers(codes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The two antenna numbers of each AIPS ``BASELINE`` code."""
+    # 256*a1 + a2 (+ subarray/100), or 2048*a1 + a2 + 65536 beyond 255 antennas.
+    whole = codes.astype(np.int64)
+    extended = whole > 65536
+    first, second = np.divmod(np.where(extended, whole - 65536, whole), 256)
+    wide_first, wide_second = np.divmod(whole - 65536, 2048)
+    return np.where(extended, wide_first, first), np.where(extended, wide_second, second)
+
+
+def _baseline_labels(hdus: fits.HDUList, first: np.ndarray, second: np.ndarray) -> np.ndarray:
+    """``"A-B"`` per group from the antenna numbers and the ``AIPS AN`` names."""
     names: dict[int, str] = {}
     antennas = [h for h in hdus[1:] if h.name == "AIPS AN"]
     if len(antennas) == 1:
@@ -1005,12 +1077,9 @@ def _baseline_labels(hdus: fits.HDUList, codes: np.ndarray) -> np.ndarray:
             int(number): str(name).strip()
             for number, name in zip(rows["NOSTA"], rows["ANNAME"], strict=True)
         }
-    labels = []
-    for code in codes:
-        # 256*a1 + a2 (+ subarray/100), or 2048*a1 + a2 + 65536 beyond 255 antennas.
-        if code > 65536:
-            first, second = divmod(int(code) - 65536, 2048)
-        else:
-            first, second = divmod(int(code), 256)
-        labels.append(f"{names.get(first, first)}-{names.get(second, second)}")
-    return np.array(labels)
+    return np.array(
+        [
+            f"{names.get(a, a)}-{names.get(b, b)}"
+            for a, b in zip(first.tolist(), second.tolist(), strict=True)
+        ]
+    )

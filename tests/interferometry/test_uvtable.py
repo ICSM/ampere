@@ -247,11 +247,16 @@ def write_uvfits(
     weights: Any = None,
     sources: np.ndarray | None = None,
     bunit: str = "JY",
+    widths: tuple[float, ...] | None = None,
+    sidebands: tuple[int, ...] | None = None,
+    baselines: np.ndarray | None = None,
+    uv_names: tuple[str, str] = ("UU---SIN", "VV---SIN"),
 ) -> tuple[Path, np.ndarray]:
     """A random-groups UVFITS of the Gaussian; returns the path and channel frequencies."""
     um, vm = baselines_m()
     f0, df, dif = C / WAVE, 2.0e9, 8.0e9
-    freqs = np.array([f0 + i * dif + j * df for i in range(n_if) for j in range(n_freq)])
+    per_if = (df,) * n_if if widths is None else widths
+    freqs = np.array([f0 + i * dif + j * per_if[i] for i in range(n_if) for j in range(n_freq)])
     cube = np.zeros((N, 1, 1, n_if, n_freq, len(stokes), 3), dtype=np.float64)
     for c, freq in enumerate(freqs):
         vis = gaussian(um * freq / C, vm * freq / C)
@@ -260,14 +265,14 @@ def write_uvfits(
             cube[:, 0, 0, i, j, s, 0] = vis.real
             cube[:, 0, 0, i, j, s, 1] = vis.imag
             cube[:, 0, 0, i, j, s, 2] = 100.0 if weights is None else weights[s]
-    names = ["UU---SIN", "VV---SIN", "WW---SIN", "DATE", "DATE", "BASELINE"]
+    names = [*uv_names, "WW---SIN", "DATE", "DATE", "BASELINE"]
     pardata = [
         um / C,
         vm / C,
         np.zeros(N),
         np.full(N, 2460000.5),
         np.full(N, 0.25),
-        np.full(N, 256.0 * 1 + 2),
+        np.full(N, 256.0 * 1 + 2) if baselines is None else baselines,
     ]
     if sources is not None:
         names.append("SOURCE")
@@ -300,15 +305,17 @@ def write_uvfits(
     hdus.append(antennas)
     if fq:
         offsets = (np.arange(n_if) * dif)[np.newaxis, :]
-        hdus.append(
-            fits.BinTableHDU.from_columns(
-                [
-                    fits.Column(name="FRQSEL", format="1J", array=np.array([1])),
-                    fits.Column(name="IF FREQ", format=f"{n_if}D", array=offsets),
-                ],
-                name="AIPS FQ",
+        table = [
+            fits.Column(name="FRQSEL", format="1J", array=np.array([1])),
+            fits.Column(name="IF FREQ", format=f"{n_if}D", array=offsets),
+        ]
+        if widths is not None:
+            table.append(fits.Column(name="CH WIDTH", format=f"{n_if}E", array=np.array([widths])))
+        if sidebands is not None:
+            table.append(
+                fits.Column(name="SIDEBAND", format=f"{n_if}J", array=np.array([sidebands]))
             )
-        )
+        hdus.append(fits.BinTableHDU.from_columns(table, name="AIPS FQ"))
     hdus.writeto(path)
     return path, freqs
 
@@ -333,6 +340,47 @@ class TestUVFITS:
         assert got.meta["format"] == "uvfits"
         assert got.meta["target"] == "synthetic"
         assert got.meta["stokes"] == "XX"
+
+    def test_each_if_has_its_own_width_and_sideband(self, tmp_path: Path) -> None:
+        path, freqs = write_uvfits(
+            tmp_path / "v.uvfits", n_if=2, n_freq=4, widths=(2.0e9, -2.0e6), sidebands=(1, -1)
+        )
+        got = read_uvtable(path)
+        f = np.tile(freqs, N)
+        np.testing.assert_allclose(got.spectral_axis.values, C / f * 1e6, rtol=1e-12)
+        assert np.all(np.diff(freqs[4:]) < 0)
+        um, _ = baselines_m()
+        np.testing.assert_allclose(got.u.values, np.repeat(um, 8) * f / C, rtol=1e-6)
+
+    @pytest.mark.parametrize(
+        ("widths", "sidebands"),
+        [((2.0e9, 2.0e6), (1, -1)), ((2.0e9, -2.0e6), (1, 1)), ((2.0e9, 0.0), (1, 1))],
+    )
+    def test_an_unclear_channel_direction_is_refused(
+        self, tmp_path: Path, widths: tuple[float, ...], sidebands: tuple[int, ...]
+    ) -> None:
+        path, _ = write_uvfits(
+            tmp_path / "v.uvfits", n_if=2, n_freq=2, widths=widths, sidebands=sidebands
+        )
+        with pytest.raises(UVTableError, match="direction of the channels"):
+            read_uvtable(path)
+
+    def test_baselines_in_wavelengths_are_refused(self, tmp_path: Path) -> None:
+        path, _ = write_uvfits(tmp_path / "v.uvfits", uv_names=("UU-L-SIN", "VV-L-SIN"))
+        with pytest.raises(UVTableError, match="UU-L-SIN, VV-L-SIN.*wavelengths"):
+            read_uvtable(path)
+
+    def test_autocorrelations_are_masked(self, tmp_path: Path) -> None:
+        codes = np.full(N, 256.0 + 2)
+        codes[:3] = 257.0  # antenna 1 with itself
+        codes[3] = 2048 * 300 + 300 + 65536  # the form for more than 255 antennas
+        codes[4] = 2048 * 1 + 300 + 65536
+        path, _ = write_uvfits(tmp_path / "v.uvfits", baselines=codes)
+        got = read_uvtable(path)
+        np.testing.assert_array_equal(np.flatnonzero(got.mask), np.arange(4))
+        assert got.meta["n_autocorrelation"] == 4
+        assert got.meta["n_flagged"] == 0
+        assert list(got.extra_coords["baseline"][[0, 4]]) == ["DA41-DA41", "DA41-300"]
 
     def test_stokes(self, tmp_path: Path) -> None:
         path, _ = write_uvfits(tmp_path / "v.uvfits", stokes=(-5, -6), weights=(100.0, 300.0))
