@@ -844,7 +844,7 @@ on acquisition):
   this asks only for the *order*: that branch first, because every probe
   measures against the twin. **Recommended: yes — it becomes the first
   thing done when Phase 8 opens, beside wave 1.**
-  **Ruled 2026-12-24 (Peter): do it first.** The repair is the paper retrain's one change ported (`examples/examples_paper/phoenix_emulator_paper.py`: length scales in log g and [Fe/H] bounded below by the grid spacing, and the held-out-plane check), the `.npz` retrained from the cached grid (157 files, in this machine's astropy cache), `FNU_FACTOR` to `3.34e4` in the twin and `examples/star_disc/`; S, Sonnet, gates dev, torch and jax. **Still open:** whether the frozen legacy copies of the constant get a `legacy.rst` note or a fix.
+  **Ruled 2026-12-24 (Peter): do it first.** The repair is the paper retrain's one change ported (`examples/examples_paper/phoenix_emulator_paper.py`: length scales in log g and [Fe/H] bounded below by the grid spacing, and the held-out-plane check), the `.npz` retrained from the cached grid (157 files, in this machine's astropy cache), `FNU_FACTOR` to `3.34e4` in the twin and `examples/star_disc/`; S, Sonnet, gates dev, torch and jax. **Ruled 2026-12-24 (Peter): the frozen legacy copies get a `legacy.rst` note, not a fix — the legacy files will be superseded.**
 
 - **D5 — mismatched grids (H3).** Keep §11; several sets and NaN masks;
   the fidelity column read as same-grid. Or open a format change
@@ -927,6 +927,7 @@ on acquisition):
   W8.6's `compare` as the tool, or is that a science choice to leave out of
   the plan? **Recommended: one sentence under D12's preparation list**; it
   changes no item.
+  **Ruled 2026-12-24 (Peter): yes** — the sentence is in Phase 8's D12.
 - **D12, sharpened.** The only reason to pull the `predictions` group into
   Phase 8 is collaborators using the run viewer during the U Ant paper.
 
