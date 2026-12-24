@@ -38,7 +38,7 @@ from ampere.core.dataset import Dataset, DatasetCollection, FittingProblem
 from ampere.core.exceptions import ResultsError
 from ampere.core.simulate import Executor
 
-from .calibration import CALIBRATION_GROUP, PREDICTIVE_PREFIX
+from .calibration import CALIBRATION_GROUP, CALIBRATION_SCHEMA_VERSION, PREDICTIVE_PREFIX
 from .derived import _require_same_problem
 from .emission import CHAIN_DIM, DRAW_DIM, LOG_LIKELIHOOD_GROUP, POSTERIOR_GROUP
 from .provenance import ATTR_PREFIX
@@ -394,6 +394,7 @@ def _attach_check(
     )
     for name, value in fresh.items():
         result[name] = value
+    result.attrs.setdefault(f"{ATTR_PREFIX}calibration_schema_version", CALIBRATION_SCHEMA_VERSION)
     result.attrs.update(
         {
             f"{ATTR_PREFIX}{PREDICTIVE_PREFIX}draws": int(check.n_draws),

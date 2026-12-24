@@ -57,9 +57,7 @@ class Linear(Model):
     def __init__(self, design: np.ndarray) -> None:
         self.design = design
         self.register_buffer("grid", np.arange(1.0, len(design) + 1), unit=u.um)
-        self.register_parameter(
-            Parameter("w", st.norm(0.0, PRIOR_SD), shape=(design.shape[1],))
-        )
+        self.register_parameter(Parameter("w", st.norm(0.0, PRIOR_SD), shape=(design.shape[1],)))
 
     def evaluate(self, **values: Any) -> Spectrum:
         ctx = self.context(values)
@@ -217,3 +215,38 @@ class TestTheGroup:
             predictive_check(run, other)
         with pytest.raises(ResultsError, match="at least one"):
             predictive_check(run, problem, draws=0)
+
+
+class TestAnUnderTrainedNetworkIsFlagged:
+    """The case that motivates the check (needs the ``sbi`` extra)."""
+
+    @staticmethod
+    def _problem() -> FittingProblem:
+        rng = np.random.default_rng(11)
+        design = rng.normal(size=(40, 2))
+        truth = np.array([3.0, -2.0])
+        datasets = [
+            Dataset(spectrum(design @ truth + SIGMA * rng.normal(size=40)), label=label)
+            for label in ("a", "b")
+        ]
+        return FittingProblem(Linear(design), datasets, seed=2)
+
+    @pytest.mark.parametrize(("budget", "epochs", "flagged"), [(100, 1, True), (3000, 200, False)])
+    def test_npe(self, budget: int, epochs: int, flagged: bool) -> None:
+        pytest.importorskip("sbi")
+        from ampere.inference import SBIEngine
+
+        problem = self._problem()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            engine = SBIEngine(problem, method="npe", budget=budget)
+            run = engine.run(draws=500, training={"max_num_epochs": epochs})
+        check = predictive_check(run, problem, draws=200)
+        for label in ("a", "b", "total"):
+            if flagged:
+                # The exact posterior's sd is about 0.06; this network's is tens.
+                assert check.verdict[label] == "overdispersed"
+                assert check.p_value[label] < 0.001
+            else:
+                assert check.verdict[label] == "ok"
+                assert check.p_value[label] > 0.05

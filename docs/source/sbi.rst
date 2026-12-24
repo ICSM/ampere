@@ -393,6 +393,45 @@ linear-Gaussian null (``TestAgainstAnExactPosterior``) instead, which is
 where calibration *correctness* — as opposed to the fast path's plumbing —
 is actually asserted.
 
+Does the posterior reproduce this observation?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Calibration averages over the prior. It does not ask whether the posterior you
+got for *your* data reproduces them, and a posterior can hold the truth inside
+its 68 % interval while being twenty times wider than the data allow, as an
+under-trained network that used little of a spectrum does.
+:func:`~ampere.results.predictive_check` asks that question of any engine's
+run::
+
+    check = predictive_check(run, problem)
+    check.verdict["total"], check.p_value["total"]
+    plot_predictive_check(run)
+
+For each of 500 posterior draws it compares
+:math:`D = -2\log L` of your observation with that of a replicated observation
+simulated at the same draw, noise and stochastic scatter included. The
+p-value is the fraction of draws whose replicate is at least as discrepant;
+below 0.01 the verdict is ``overdispersed``, per dataset and in total, and the
+result is kept in the run's ``calibration`` group. From a converged exact
+sampler the same small p-value means misspecification instead. The check costs
+one simulation per draw (pass ``executor=`` to pool them), and an unscored run
+(``run(score=False)``) pays one likelihood evaluation per draw besides.
+``calibrate()`` does not call it for you.
+
+It only sees excess that is large against the noise in ``D``: inflating a
+``k``-parameter posterior's covariance by ``c`` adds about ``(c - 1) k`` to
+``D_obs``, against a scatter of about ``sqrt(2 n)`` over ``n`` data points. An
+``ok`` is not a certificate.
+
+The exact posterior of a 16-parameter linear model over 32 points (first), and
+the same posterior with nine times the covariance (second); the dashed line is
+``D_obs = D_rep``.
+
+.. plot:: plots/predictive_check.py
+   :alt: Scatter plots of the observed against the replicated discrepancy, with
+      a dashed line of equality; in the first the cloud straddles the line, in
+      the second it lies wholly to one side.
+
 ``examples/wstat_comparison.py --coverage`` is the general (non-SBI) route's
 worked example, over :func:`~ampere.results.sbc`, at real scale — it is
 where the profiled Cash-with-background statistic's spectral index is shown

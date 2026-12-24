@@ -800,6 +800,16 @@ there was no reason for family D to answer it differently.
 *The `AnomalyScore` decision stands as written*: the group is a rank table
 and a coverage curve, not a deficiency map.)*
 
+*(**Added W8.17**. SBC and TARP test coverage across the prior; neither asks
+whether the posterior returned for one observation reproduces it.
+`ampere.results.predictive_check` does, for any engine, by the realised
+discrepancy `-2 log L` of the data against that of replicates at the same
+draws (`results.md` §7). It lives with this family because it judges the
+inference, and it declines `AnomalyScore` for the same reason as the rank
+table. A p below 0.01 is reported `overdispersed`. From a converged exact
+engine the same number is misspecification, which families B and C localise;
+the verdict `underfit` is reserved for them.)*
+
 **On evolution generally** (Peter's second point): diagnostics are
 expected to grow as the field produces new ones. This document's structure
 is the extension template — a new family states its pipeline stage, its
