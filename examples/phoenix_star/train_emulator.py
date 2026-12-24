@@ -159,7 +159,7 @@ JITTER_CAP = 1e-4
 #: columns nearly identical). The floor here is Teff's; log g and [Fe/H] have
 #: a higher one, their grid spacing (:func:`length_lower_bounds`).
 LENGTH_BOUNDS = (0.05, 20.0)
-#: The log g plane held out by check (ii).
+#: The log g plane held out by check (iii).
 HELD_OUT_LOGG = 4.5
 #: How many nodes' PHOENIX spectra the file stores for the smoke row.
 STORED_NODES = 4
