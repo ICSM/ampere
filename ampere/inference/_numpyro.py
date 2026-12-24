@@ -68,6 +68,8 @@ NUMPYRO_BACKEND = "jax"
 
 #: The smallest population ``sa`` builds its proposal from unless told otherwise.
 _SA_MIN_STATES = 10
+#: The potential ``sa`` gives a zero-density point, in place of ``+inf``.
+_SA_ZERO_DENSITY = 1e30
 
 #: What ``method=`` accepts, with the one-line description a refusal quotes.
 METHODS: dict[str, str] = {
@@ -93,7 +95,8 @@ class NumpyroEngine(Engine):
         The composed problem, on the ``jax`` backend with a registered
         realisation. ``method="barker"`` also needs it to be
         ``differentiable``; ``"sa"`` and ``"nested"`` use no gradient and do
-        not.
+        not. ``"sa"`` treats a zero-density point as one of a very large finite
+        potential, so that it is rejected rather than kept in the population.
     method
         ``"sa"`` (default), ``"barker"`` or ``"nested"``. See :data:`METHODS`.
     cache_size
@@ -352,6 +355,16 @@ class NumpyroEngine(Engine):
         def potential(y: Any) -> Any:
             return -density(y)
 
+        def bounded_potential(y: Any) -> Any:
+            # A zero-density point (or a failed evaluation) is a bare -inf.
+            # SA evicts members of its population by weights computed from
+            # their potentials, and a non-finite member gets weight zero: it
+            # would always be accepted and never evicted, filling the chain
+            # with NaN. A huge finite potential is rejected like any other
+            # bad proposal.
+            value = density(y)
+            return jax.numpy.where(jax.numpy.isfinite(value), -value, _SA_ZERO_DENSITY)
+
         if self.method == "sa":
             # numpyro's default is twice the dimension, which for one or two
             # parameters is a population too small to hold the posterior's
@@ -359,7 +372,7 @@ class NumpyroEngine(Engine):
             if adapt_state_size is None:
                 adapt_state_size = max(2 * int(self.problem.free_size), _SA_MIN_STATES)
             kernel = SA(
-                potential_fn=potential,
+                potential_fn=bounded_potential,
                 adapt_state_size=adapt_state_size,
                 dense_mass=dense_mass,
             )

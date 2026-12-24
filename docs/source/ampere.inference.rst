@@ -161,7 +161,9 @@ over the same jax problem. NUTS stays
   earlier states. It does not require ``problem.differentiable``, only that
   jax can trace the problem. It moves slowly, so give it a long ``warmup`` and
   thin the chain: on the M2 flexible problem, 20 000 warm-up steps and
-  ``thin=50`` agree with NUTS.
+  ``thin=50`` agree with NUTS. A proposal of zero density (outside the
+  likelihood's support, say) is given a very large finite potential and so
+  rejected; numpyro's kernel would otherwise keep an infinite one for ever.
 * ``method="barker"`` — the Barker proposal, a gradient-based Metropolis
   kernel more forgiving of a badly tuned step size than HMC.
 * ``method="nested"`` — numpyro's wrapper of

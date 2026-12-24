@@ -37,6 +37,7 @@ from ampere.core import (
     GaussianFamily,
     Likelihood,
     OptionalDependencyError,
+    PoissonFamily,
     Spectrum,
 )
 from ampere.inference import (
@@ -145,6 +146,38 @@ class TestTheChainMethodsOnM2:
         assert "ampere_log_evidence" not in attrs
         assert run["posterior"]["model.A"].shape == (budget["chains"], budget["draws"])
         assert {"lp", "log_prior", "log_likelihood"} <= set(run["sample_stats"].dataset.data_vars)
+
+
+def test_sa_rejects_proposals_of_zero_density() -> None:
+    # Negative norm is reachable under the Normal prior and gives a Poisson
+    # rate below zero: zero density, which numpyro's SA would keep for ever.
+    grid = np.geomspace(1.0, 10.0, 6)
+    counts = np.array([3.0, 2.0, 2.0, 1.0, 1.0, 0.0])
+    problem = FittingProblem(
+        backend.PowerLaw(grid, norm=st.norm(2.0, 2.0), index=st.norm(-0.5, 0.3)),
+        [
+            Dataset(
+                Spectrum(grid * u.um, counts * u.Jy),
+                likelihood=Likelihood(PoissonFamily(), backend.IndependentNoise()),
+            )
+        ],
+        seed=SEED,
+    )
+    run = NumpyroEngine(problem, method="sa").run(draws=500, warmup=5000, thin=10, chains=4)
+    norm = np.asarray(run["posterior"]["model.norm"])
+    assert not np.isnan(norm).any()
+    assert np.isfinite(np.asarray(run["sample_stats"]["lp"])).all()
+
+    # The posterior of norm on a grid, independently of the engine.
+    a, b = np.meshgrid(np.linspace(1e-3, 12.0, 600), np.linspace(-1.7, 0.7, 400), indexing="ij")
+    rate = a[..., None] * grid ** b[..., None]
+    logp = (counts * np.log(rate) - rate).sum(-1)
+    logp += st.norm(2.0, 2.0).logpdf(a) + st.norm(-0.5, 0.3).logpdf(b)
+    marginal = np.exp(logp - logp.max()).sum(1)
+    cumulative = np.cumsum(marginal) / marginal.sum()
+    values = a[:, 0]
+    median, low, high = np.interp([0.5, 0.16, 0.84], cumulative, values)
+    assert abs(np.median(norm) - median) < 0.25 * 0.5 * (high - low)
 
 
 # ---------------------------------------------------------------------------
