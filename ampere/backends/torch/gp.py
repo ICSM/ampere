@@ -964,6 +964,9 @@ def _configured(solver: Any, dtype: Any, device: Any) -> Any:
     ``__post_init__`` would take.
     """
     copy = dataclasses.replace(solver)
+    fixed = fixed_covariance_of(solver)
+    if fixed is not None:  # not a dataclass field, so replace() leaves it behind
+        copy = attach_fixed_covariance(copy, fixed)
     if dtype is not None:
         try:
             resolved = resolve_dtype(dtype)
