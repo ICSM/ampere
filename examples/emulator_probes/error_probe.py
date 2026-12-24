@@ -135,8 +135,16 @@ FRACTION_PRIOR_SCALE = 0.05
 #: The GP components' priors: amplitude as a fraction of the dataset's median
 #: flux, length scale in micron.
 GP_PRIORS = {"catalogue": (0.05, 1.0), "rvs": (0.01, 0.01)}
-DEFAULT_STEPS = 4000
-DEFAULT_BURN_IN = 2000
+#: Steps per walker when ``--steps`` is not given, by error model; half are
+#: discarded. Set from the smoke test: 3000 left the six-parameter ``none``
+#: fit at R-hat 1.10 and the sixteen-parameter ``coefficients`` fit at 1.2-1.4.
+DEFAULT_STEPS = {
+    "none": 6000,
+    "fractional": 6000,
+    "gp": 6000,
+    "coefficients": 12000,
+    "coefficients-scaled": 12000,
+}
 #: Starts of the optimiser that places the walkers (:func:`_start`).
 STARTS = 8
 #: The coefficients' starting ball, in their prior's standard deviations: the
@@ -440,11 +448,13 @@ def _start(
 
     The positions are built here and passed as an array. A supplied
     :class:`~ampere.results.Optimum` is a plain ball, and a mode on a bound
-    collapses the ball in that coordinate; an ensemble with no spread in a
-    coordinate can never move in it. Such a coordinate starts from the prior
+    collapses the ball in that coordinate; an ensemble with almost no spread
+    in a coordinate barely moves in it (the smoke test's R_V sat within 0.1 of
+    its bound for 3000 steps). A coordinate
+    :func:`ampere.inference.saturated_bounds` names starts from the prior
     instead, as the engine's own default (mixed) start does.
     """
-    from ampere.inference import EmceeEngine, optimise
+    from ampere.inference import EmceeEngine, optimise, saturated_bounds
 
     carried = model.startswith("coefficients")
     plain = build_problem(holdout, index, "none", output) if carried else problem
@@ -453,9 +463,10 @@ def _start(
     base = np.asarray(EmceeEngine(plain, walkers=count).initial_positions(count, around=optimum))
     rng = np.random.default_rng([OBJECT_SEED, HOLDOUTS.index(holdout), index, 1])
     column = {name: base[:, i] for i, name in enumerate(plain.parameters.free_names)}
+    saturated = set(saturated_bounds(plain, optimum.unconstrained))
     from_prior = []
     for name, values in column.items():
-        if np.ptp(values) < 1e-9 * (1.0 + abs(float(values.mean()))):
+        if name in saturated or np.ptp(values) < 1e-9 * (1.0 + abs(float(values.mean()))):
             column[name] = np.array([float(plain.sample_prior(rng)[name]) for _ in range(count)])
             from_prior.append(name)
     positions = np.empty((count, problem.free_size))
@@ -484,13 +495,16 @@ def fit_one(
     model: str,
     output: Path,
     *,
-    steps: int = DEFAULT_STEPS,
-    burn_in: int = DEFAULT_BURN_IN,
+    steps: int | None = None,
+    burn_in: int | None = None,
     walkers: int | None = None,
 ) -> dict[str, Any]:
     """Fit one object under one error model and write its JSON record."""
     from ampere.inference import EmceeEngine
     from ampere.results import check_convergence
+
+    steps = DEFAULT_STEPS[model] if steps is None else steps
+    burn_in = steps // 2 if burn_in is None else burn_in
 
     target = objects(holdout, output)[index]
     record: dict[str, Any] = {
@@ -720,8 +734,8 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("summarise", help="the table, from the fits on disk")
     for name in ("fit", "run"):
         sub = commands.add_parser(name)
-        sub.add_argument("--steps", type=int, default=DEFAULT_STEPS)
-        sub.add_argument("--burn-in", type=int, default=DEFAULT_BURN_IN)
+        sub.add_argument("--steps", type=int, default=None, help="default: by error model")
+        sub.add_argument("--burn-in", type=int, default=None, help="default: half the steps")
         sub.add_argument("--walkers", type=int, default=None)
         sub.add_argument("--lock", type=Path, default=None, help="flock this file per fit")
         if name == "fit":

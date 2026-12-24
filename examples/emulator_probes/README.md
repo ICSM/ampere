@@ -48,6 +48,17 @@ not converge is recorded with the engine's verdict and stays in the table.
 
 `summarise` prints the memo's table in Markdown from whatever records exist.
 
+The full set is long (the memo's §8.4 estimates about 57 hours one fit at a
+time). Records are per fit, so several drivers on disjoint object ranges can
+run side by side on a free machine:
+
+```
+for r in 0-7 8-15 16-23 24-31; do
+  nohup setsid pixi run --frozen -e dev python -m examples.emulator_probes.error_probe run --objects $r \
+    > ~/.cache/ampere-emulator-probes/run-$r.log 2>&1 &
+done
+```
+
 A single fit:
 
 ```

@@ -93,8 +93,12 @@ no larger than 1.5 (above which the report says retrain).
 without each hold-out's nodes from the cached PHOENIX files (no download),
 builds the probe's own problem, fits one object under one error model, and
 has a resumable driver and a summariser. A smoke test of four fits ran
-(§8.4); the full 256 are the orchestrator's to run when the machine is free
-— the command is in §8.5.
+(§8.4). It found that the ensemble's default start fails outright on the
+sixteen-parameter coefficients problem (repaired in the script), that none
+of the four fits converged in 3000 steps, and that the full 256 at a budget
+likely to converge are **about 57 hours run serially, 14 as four drivers** —
+more than the item assumed. They are the orchestrator's to run; the command
+is in §8.5 and the question of the engine is in D15.
 
 ## 1. What is true today
 
@@ -625,7 +629,9 @@ shift under W8.3's threshold with no error model" — §5.1's 0.25σ and 0.5σ.
 The amortised-evidence memo's D6 hook (ruled 2026-10-22) makes the
 simulation bank a shareable artefact for the emulator, for
 `SBIEngine(training_set=…)` and for Phase 9's evidence engine, so the budget
-is paid once. Checked against what each customer needs **[code]**:
+is paid once. Against what each customer reads (the emulator's side **[run]**
+in §A.2; the statement about NPE is a property of the method, not something
+checked in `_sbi.py` for this memo):
 
 - The emulator reads the `<model>.<channel>` groups and the model's own
   columns of `theta` (§A.2). It is a regression: it does not care what
@@ -795,10 +801,14 @@ specifies it, with the choices the text left open stated in §8.3.
   by the head's predictive standard deviation, `IndependentNoise` on both
   datasets). All four compose and evaluate today with no package code
   **[run]**: 6, 8, 10 and 16 free parameters.
-- **The engine:** emcee on the reference backend from its default start — the
-  optimiser's mode (W7.12) — with `check_convergence`'s verdict (R-hat below
-  1.1, bulk ESS at least 100, every variable) recorded per fit. Unconverged
-  fits are kept in the table and listed by name.
+- **The engine:** emcee on the reference backend, at its default four
+  walkers per dimension, started at the optimiser's mode — the route the item
+  expects — with `check_convergence`'s verdict (R-hat below 1.1, bulk ESS at
+  least 100, every variable) recorded per fit. Unconverged fits are kept in
+  the table and listed by name. The mode is an **eight-start** one, not the
+  ensemble's single-start default, and for the coefficient rows it is the
+  mode of the same object's `none` problem with the coefficients in a small
+  ball about zero; §8.4 says what the smoke test saw that made this necessary.
 - **Outputs:** one JSON record per fit under
   `~/.cache/ampere-emulator-probes/fits/` (outside the repository): truths,
   the posterior mean, standard deviation and intervals, z, coverage at 68 %
@@ -861,13 +871,106 @@ extrapolations and are never objects.
 6. **The noise priors** of the `fractional` and `gp` rows are stated in §8.1;
    the twin's own Jy-valued GP amplitude prior could not be reused because
    each object has its own luminosity.
-7. **The budget per fit** — 3000 steps with 1500 discarded at emcee's default
-   four walkers per dimension in the smoke test, 4000 and 2000 as the script's
-   default — is the thing the smoke test was run to set (§8.4).
+7. **The start and the budget per fit.** The eight-start optimum, and for
+   the coefficient rows the `none` problem's optimum (§8.4) — the order a
+   user would work in, needing no truth. 3000 steps with 1500 discarded in
+   the smoke test; the script's default for the full run is set from it
+   (§8.4).
 
 ### 8.4 The smoke test **[run]**
 
-*The smoke test is in progress as this draft is committed; this section is filled in the next commit.*
+Four fits, as the brief allows, all on `logg45` object 0 (Teff 5100 K,
+log g 4.5, [Fe/H] 0.0, log L 0.299, A_V 0.074, R_V 2.904 — a star at the cool
+edge of the range with almost no extinction, so a hard one), each under
+`flock /tmp/ampere-gate.lock` with single-threaded BLAS in the `dev`
+environment, 3000 steps with 1500 discarded. The wall time excludes the wait
+for the lock. Four fits say nothing about calibration; they were run to find
+out whether the machinery works and what it costs.
+
+| # | Error model | Free parameters, walkers | Start | Wall time | Verdict (R-hat below 1.1, ESS at least 100) | Teff (truth 5100 K) | z: Teff, log L, A_V |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `none` | 6, 24 | The engine's default (one-start optimum; mixed, log g on a bound) | 90.9 s | **Not converged**, narrowly: log g R-hat 1.10 (ESS 172), R_V R-hat 1.10 (ESS 177) | 5132 ± 16 | +2.02, +0.42, +0.09 |
+| 2 | `coefficients` | 16, 64 | The engine's default | 391.3 s | **Not converged**: all 16 variables, R-hat 1.21–1.33 | 7494 ± 2 | +1072, +49, +34 |
+| 3 | `coefficients` | 16, 64 | The `none` problem's eight-start optimum, coefficients about zero | 405.8 s | **Not converged**: all 16 variables, R-hat 1.19–1.44, ESS 126–252 | 5128 ± 23 | +1.23, +0.60, +0.30 |
+| 4 | `gp` | 10, 40 | Its own eight-start optimum (R_V from the prior: mode on a bound) | 708.3 s | **Not converged**: all 10 variables, R-hat 1.15–1.46, ESS 77–191 | 5135 ± 17 | +2.12, +0.59, +0.36 |
+
+What the four showed:
+
+- **The machinery works end to end**: retraining, the object and its
+  observation, all four problems, the engine, the verdict, the record, the
+  resumable driver taking and releasing the lock between fits (other agents'
+  gates ran between every pair of these fits).
+- **The ensemble's default start fails on the coefficients row** (fit 2). One
+  scipy start from one prior draw stopped at 7494 K with coefficients of up to
+  23 prior standard deviations, and 3000 steps of 64 walkers did not leave.
+  Evaluated afterwards: `log_prob` is −1175.5 there and +1181.2 at the truth
+  with zero coefficients, 2357 lower, and a local optimisation from the truth
+  reaches +1185.4 at 5135 K. It is a start failure, not a property of the
+  error model; the fit's record is kept
+  (`fits-smoke/logg45/00_coefficients.default-start.record`). The script now
+  optimises with eight starts and, for the coefficient rows, starts from the
+  `none` problem's optimum (fit 3).
+- **With a sound start the coefficients do what the toy said**, on this one
+  object: the Teff posterior is 1.43 times wider than under `none` (23 K
+  against 16 K) and its centre barely moves (5128 K against 5132 K), so z
+  falls from 2.0 to 1.2 by widening. Most coefficients' posteriors are their
+  priors (standard deviations of 0.95 to 1.08 for seven of the ten; three are
+  held tighter, at 0.48, 0.78 and 0.80) — the data do not ask for more displacement than the head's scales
+  allow, which is consistent with §4.4's finding that those scales are small.
+  One object; no conclusion.
+- **A mode on a bound must not be handed to an ensemble as a ball.** In fit 3
+  the eight-start optimum had R_V on its upper bound; the ball there had
+  almost no spread in R_V and the walkers never left it (R_V 3.985 ± 0.035
+  for a truth of 2.90, z of 31). R_V is outside the verdict, but a coordinate
+  that cannot move is a defect of the start. The script now starts any
+  coordinate `saturated_bounds` names from the prior, as the engine's own
+  default start does. Fit 4 ran with a first form of that repair and its R_V
+  mixed; the final form (the `saturated_bounds` test) was checked by building
+  the positions for fit 3's problem (R_V then spans 2.94–3.99 across the
+  walkers) and **not by a fifth fit**.
+- **3000 steps are not enough.** The six-parameter fit missed the verdict by a
+  hair and the sixteen-parameter one by a wide margin. The script's defaults
+  are now 6000 steps for `none`, `fractional` and `gp` and 12 000 for the
+  coefficient rows, half discarded. Whether those converge is not known: it
+  is an extrapolation from these fits, and the engine's own warning
+  (`EnsembleSizeWarning`, from 16 free coordinates) says an ensemble is the
+  wrong tool at that size.
+
+- **The GP component did not absorb the error on this object** (fit 4): Teff
+  5135 ± 17 K against 5132 ± 16 K under `none`, a widening of 1.04 and a z of
+  2.1 where `none` has 2.0. From unconverged chains on one star; it is the
+  row the full run is for. In fit 4 R_V, started from the prior, mixed as it
+  should (3.47 ± 0.32).
+
+**The estimate for the full run.** From the four wall times, at the script's
+new defaults and with the eight-start optimiser included (about 60–95 s for
+the six-parameter problem, measured apart):
+
+| Error model | Measured | Steps in the full run | Estimated per fit |
+| --- | --- | --- | --- |
+| `none` | 90.9 s at 3000 steps, one-start default | 6000 | about 4 min |
+| `fractional` | not measured; 8 parameters, 32 walkers, 15 % more per call than `none` | 6000 | about 6 min |
+| `gp` | 708.3 s at 3000 steps, start included | 6000 | about 20 min |
+| `coefficients` | 405.8 s at 3000 steps, start included | 12 000 | about 23 min |
+
+That is about 53 minutes an object and **about 57 hours for the 256 fits run
+one at a time**, single-threaded — and about 14 hours as four drivers on
+disjoint object ranges, which the driver supports (records are per fit and
+the ranges do not collide) and this twelve-core machine can carry when no
+gate is running. The fifth row would add about 26 hours serial. At the smoke
+test's 3000 steps throughout the same set is about 24 hours serial, with
+every fit expected to fail the verdict as these four did. These are
+extrapolations from one object: the uncertainty is easily a factor of 1.5,
+and whether 6000 and 12 000 steps converge is not known.
+
+This is more than the item's M–L sizing assumed, and it is put to Peter and
+the orchestrator as part of D15. The lever that would change the order of
+magnitude is the engine, not the budget: the `gp` and `coefficients` rows on
+the jax backend under NUTS, which §A.1 shows compose and differentiate. That
+was **not tried** — the twin's only NUTS record is the pre-repair run that
+did not converge in five hours — and a quarter-run on emcee (`--objects 0-7`,
+about 7 hours serial) would say whether the default budget converges before
+the rest is committed.
 
 ### 8.5 The full run — pending
 
@@ -878,15 +981,23 @@ machine is free:
 cd <the worktree>
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 pixi run --frozen -e dev python -m examples.emulator_probes.error_probe train
+# one driver, taking the gate lock per fit (about 57 h):
 pixi run --frozen -e dev python -m examples.emulator_probes.error_probe run --lock /tmp/ampere-gate.lock
+# or, on a free machine, four drivers on disjoint objects (about 14 h):
+for r in 0-7 8-15 16-23 24-31; do
+  nohup setsid pixi run --frozen -e dev python -m examples.emulator_probes.error_probe run --objects $r \
+    > ~/.cache/ampere-emulator-probes/run-$r.log 2>&1 &
+done
 pixi run --frozen -e dev python -m examples.emulator_probes.error_probe summarise
 ```
 
 `run` is resumable (a fit with a record is skipped), takes the gate lock per
 fit so a test gate can run between fits, and prints one line per fit.
 `--objects 0-7` runs a quarter first; `--models coefficients-scaled` adds the
-fifth row (64 more fits) if D8 so rules. The smoke test's four records were
-moved aside (`fits-smoke/`) so the full run starts clean.
+fifth row (64 more fits) if D8 so rules. The smoke test's records were moved
+aside (`~/.cache/ampere-emulator-probes/fits-smoke/`) so the full run starts
+clean; they were made at 3000 steps and two of them with starts the script
+no longer uses.
 
 The table this fills, per hold-out (the summariser prints it for all fits,
 for converged fits, and for `teff-alternate`'s 24 objects at log g = 4.5):
@@ -1015,8 +1126,15 @@ default turns on.
   objects at log g = 4.5 plus 8 on the prior's bounds, reported together and
   apart (or 24 objects only); the odd Teff positions held out; floors from
   the kept grid; Teff, luminosity and A_V as the verdict with R_V and log g
-  reported; the emcee budget of §8.4. **Recommended: confirm as built and
-  run §8.5's command.**
+  reported; the eight-start optimum as the walkers' start. **And the cost:**
+  about 57 hours serial (14 as four drivers) at 6000 and 12 000 steps, on an
+  extrapolation from four unconverged fits (§8.4). The options are to run it
+  as built; to run a quarter first (`--objects 0-7`, about 7 hours serial) and
+  decide on its convergence; or to move the `gp` and `coefficients` rows to
+  NUTS on jax, which is the engine's own advice at sixteen parameters and is
+  untested here. **Recommended: confirm the choices as built, run the quarter
+  first as four drivers, and decide the engine for the rest on what it
+  shows.**
 
 - **D16 — the marginalised coefficients.** A low-rank joint covariance
   `J S Jᵀ` across datasets would carry route 3 without K extra dimensions,
@@ -1063,9 +1181,12 @@ Nothing below has been applied.
 
 ## 11. What was not done
 
-- **The 256 fits were not run.** Four smoke fits were (§8.4). Every statement
-  about which error model calibrates on the twin is therefore a prediction
-  or a toy result, and D7 is provisional.
+- **The 256 fits were not run.** Four smoke fits were (§8.4), none of which
+  converged. Every statement about which error model calibrates on the twin
+  is therefore a prediction or a toy result, and D7 is provisional. The
+  `fractional` row, the `teff-alternate` hold-out and the fifth row were
+  composed and evaluated and never fitted; the script's default budgets were
+  never run.
 - **No fit was run on a native backend.** The shared coefficients were shown
   to compose and differentiate on jax (§A.1); NUTS on the probe's problems
   was not tried, and the twin's recorded non-convergence under torch NUTS
@@ -1098,10 +1219,20 @@ Nothing below has been applied.
 - **Design documents were read by section**, as the budget rules require:
   `results.md` §11 only, `likelihoods.md` by grep, `dataset.py` and
   `likelihood.py` by grep.
-- **An observation outside this item's scope, not fixed:** the twin's
-  docstring still records coverage runs made with the previous emulator
-  (`phoenix_star.py:81–86` says so itself); they want re-running when the
-  twin is rewritten over the package class in W8.4.
+- **Three observations outside this item's scope, not fixed.** (i) The
+  twin's docstring still records coverage runs made with the previous
+  emulator (`phoenix_star.py:81–86` says so itself); they want re-running when
+  the twin is rewritten over the package class in W8.4. (ii) The ensembles'
+  default start — one scipy start from one prior draw
+  (`ampere/inference/engine.py:801–807`) — left a sixteen-parameter problem
+  2360 log units below its mode with no warning beyond the size warning and
+  the convergence verdict (§8.4); whether the default should take more starts
+  above some dimension is a question for the engine's owner. (iii) The
+  documented eight-start route, `run(initial=optimise(problem))`, is "the
+  caller's" (`engine.py:810–811`, `:852–854`) and does not get the mixed
+  start a default run gets, so a mode on a bound collapses the ball in that
+  coordinate; the optimiser's `BoundSaturationWarning` says not to start an
+  ensemble there, and the probe builds its own positions for that reason.
 
 ## Appendix A. The runs
 
