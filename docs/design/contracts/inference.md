@@ -1440,8 +1440,9 @@ surface unchanged and stays the default and the reference semantics. Two
   the scores refuses by name, naming `ampere_sbi_scored = 0` and
   `run(score=True)`: `ampere.results.chi_square_pvalue` and the population
   reweighting (`DataTreeRunColumns`). Readers that pass `lp` through if present
-  (the trace plot) are unchanged; `SBIEngine.calibrate` reads none of a run's
-  scores (it simulates fresh) and is unaffected.
+  (the trace plot) are unchanged; `SBIEngine.calibrate`'s calibration reads
+  none of a run's scores (it simulates fresh), and the predictive check it runs
+  on an attached run (W8.17) evaluates an unscored run's draws itself.
 - **Pooled scoring.** `FittingProblem.evaluate_many(vectors, *, executor=None,
   chunk_size=None)` is `[evaluate(v) for v in vectors]` on an executor: the
   same `Executor` protocol and broadcast-once pool as `simulate_many` (§13),

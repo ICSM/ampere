@@ -225,12 +225,14 @@ from ampere.core.exceptions import OptionalDependencyError
 from ampere.core.simulate import ContextPrior, Executor, SimulationBatch
 from ampere.results.artefacts import ArtefactCacheWarning, ArtefactKey, ArtefactStore, artefact_key
 from ampere.results.calibration import (
+    CALIBRATION_GROUP,
     PARAMETER_DIM,
     SBI_ROUTE,
     TARP_LEVEL_DIM,
     attach_calibration,
     calibration_dataset,
 )
+from ampere.results.predictive import predictive_check
 from ampere.results.provenance import ATTR_PREFIX, canonical_json, hash_of
 from ampere.results.training import append_training_set, write_training_set
 
@@ -2106,6 +2108,8 @@ class SBIEngine(Engine):
         attach_to: Any = None,
         num_workers: int = 1,
         context: Any = _INHERIT_CONTEXT,
+        predictive: bool | None = None,
+        predictive_draws: int = 500,
     ) -> Any:
         """Family D on this run's trained posterior: SBC ranks and coverage.
 
@@ -2174,7 +2178,8 @@ class SBIEngine(Engine):
         attach_to
             A run's ``DataTree`` to write the result into, as its
             ``calibration`` group (``results.md`` §4). Modified in place; the
-            dataset is returned either way.
+            dataset is returned either way. It must be a run over this
+            engine's problem if the predictive check is to run on it.
         num_workers
             Forwarded to ``sbi``, which uses it only on the non-batched
             sampling path (an NLE or NRE posterior).
@@ -2195,6 +2200,25 @@ class SBIEngine(Engine):
             calibrate at one it does not and the coverage degrades, visibly,
             in exactly the numbers this method returns
             (``ampere_calibration_context`` records which was which).
+        predictive
+            **W8.17**: whether to run
+            :func:`~ampere.results.predictive_check` on the run given by
+            *attach_to*, after the calibration has been attached to it. The
+            check asks whether *that run's* posterior draws reproduce the
+            observation, so it needs a run: ``None`` (the default) runs it
+            whenever *attach_to* is given and does nothing otherwise,
+            ``True`` without *attach_to* is refused, and ``False`` never runs
+            it (a check already in the run's group is then kept). It uses the
+            run's draws, not *posterior* or *context*, and this engine's
+            problem, ``executor``, ``chunk_size`` and ``predictive_check``
+            sub-stream. A run over a different problem is refused by the
+            check's own ``problem_hash`` test; the calibration is already in
+            the run's group by then. The cost is one simulation per draw,
+            plus one likelihood evaluation per draw for an unscored run
+            (``run(score=False)``), pooled through the executor.
+        predictive_draws
+            How many of the run's posterior draws the predictive check uses;
+            a run holding fewer gives all it has.
 
         Returns
         -------
@@ -2202,14 +2226,30 @@ class SBIEngine(Engine):
             The ``calibration`` group: ``ranks``, ``coverage``, ``ks_pvalue``,
             ``c2st_ranks``, and — with *tarp* — ``tarp_coverage`` on its own
             credibility grid, with the checks' scalar verdicts on the attrs.
+            When the predictive check ran, this is the run's ``calibration``
+            group as stored, so it holds the ``predictive_*`` variables too.
 
         Raises
         ------
         ampere.inference.EngineError
             If this engine has not run, so there is no trained posterior and no
             layout to encode the calibration batch with; or if every simulation
-            in the calibration batch failed.
+            in the calibration batch failed; or if *predictive* is ``True``
+            with no *attach_to*.
+        ampere.core.exceptions.ResultsError
+            If the predictive check refuses the run given by *attach_to*.
         """
+        if predictive and attach_to is None:
+            raise EngineError(
+                "predictive=True needs a run to check: the posterior predictive check asks "
+                "whether one run's posterior draws reproduce the observation. Pass "
+                "attach_to= the DataTree that run() returned."
+            )
+        check_predictive = attach_to is not None and (predictive is None or bool(predictive))
+        if check_predictive and int(predictive_draws) < 1:
+            raise EngineError(
+                f"a predictive check needs at least one draw, got {predictive_draws}."
+            )
         sbi_package, torch = _require_sbi()
         target = self.posterior if posterior is None else posterior
         # W3.4: a rejection-sampled TMNRE posterior is the wrong object to run
@@ -2363,6 +2403,19 @@ class SBIEngine(Engine):
         )
         if attach_to is not None:
             attach_calibration(attach_to, result)
+        if check_predictive:
+            # The same reseed as the SBC batch, for a simulator that draws
+            # from torch's global generator.
+            with self._seeded(torch, "sbi.torch.calibrate"):
+                predictive_check(
+                    attach_to,
+                    problem,
+                    draws=int(predictive_draws),
+                    rng=self.stream("predictive_check"),
+                    executor=self.executor,
+                    chunk_size=self.chunk_size,
+                )
+            return attach_to[CALIBRATION_GROUP].to_dataset()
         return result
 
     def _truncated_theta(self, count: int, *, unconstrained: bool = False) -> np.ndarray:

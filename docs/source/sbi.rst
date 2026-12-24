@@ -147,7 +147,9 @@ additive, deal with it:
   :func:`~ampere.results.chi_square_pvalue` and the population reweighting
   refuse such a run by name and tell you to run again with ``score=True``;
   :meth:`~ampere.inference.SBIEngine.calibrate` reads none of a run's scores
-  (it simulates fresh) and the trace plot simply has no ``lp`` row.
+  for the calibration itself (it simulates fresh), though the predictive check
+  it runs on an attached run has to evaluate them, and the trace plot simply
+  has no ``lp`` row.
 * ``SBIEngine(..., executor=...)`` already pooled the simulation bank; since
   W6.15 it pools the scoring too, through
   :meth:`~ampere.core.dataset.FittingProblem.evaluate_many` (the same
@@ -416,7 +418,10 @@ result is kept in the run's ``calibration`` group. From a converged exact
 sampler the same small p-value means misspecification instead. The check costs
 one simulation per draw (pass ``executor=`` to pool them), and an unscored run
 (``run(score=False)``) pays one likelihood evaluation per draw besides.
-``calibrate()`` does not call it for you.
+``calibrate(attach_to=run)`` runs it for you, with the engine's executor:
+pass ``predictive=False`` to leave it out, or ``predictive_draws=`` to change
+the number of draws. Without ``attach_to`` there is no run to check, so
+nothing runs.
 
 It only sees excess that is large against the noise in ``D``: inflating a
 ``k``-parameter posterior's covariance by ``c`` adds about ``(c - 1) k`` to

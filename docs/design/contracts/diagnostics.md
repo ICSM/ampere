@@ -808,7 +808,8 @@ draws (`results.md` §7). It lives with this family because it judges the
 inference, and it declines `AnomalyScore` for the same reason as the rank
 table. A p below 0.01 is reported `overdispersed`. From a converged exact
 engine the same number is misspecification, which families B and C localise;
-the verdict `underfit` is reserved for them.)*
+the verdict `underfit` is reserved for them. `SBIEngine.calibrate(attach_to=)`
+calls it by default on the attached run.)*
 
 **On evolution generally** (Peter's second point): diagnostics are
 expected to grow as the field produces new ones. This document's structure

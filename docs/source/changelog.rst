@@ -35,6 +35,8 @@ Unreleased
   dataset and in total; it writes them into the ``calibration`` group, and
   :func:`~ampere.results.plot_predictive_check` draws them. Calibrating a run
   no longer drops a predictive check already stored in that group.
+  :meth:`~ampere.inference.SBIEngine.calibrate` runs the check on the run given
+  by ``attach_to`` unless ``predictive=False``.
 
 1.0.0b2 — the second beta
 -------------------------

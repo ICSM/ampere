@@ -88,7 +88,7 @@ from ampere.core import (
     encode_observations,
 )
 from ampere.core.dataset import _DrawRequest, _NativeBatch
-from ampere.core.exceptions import DatasetError, OptionalDependencyError
+from ampere.core.exceptions import DatasetError, OptionalDependencyError, ResultsError
 from ampere.core.settings import AmpereContextFallbackWarning
 from ampere.inference import DEFAULT_TRUNCATION_EPSILON, EmceeEngine, EngineError, SBIEngine
 from ampere.inference._sbi import METHODS, SUMMARY_LAYOUT, _summary_of, _thinned
@@ -1812,6 +1812,64 @@ class TestTheCalibrationFastPath:
         engine = SBIEngine(bounded_problem(), method="npe", budget=20)
         with pytest.raises(EngineError, match="has not trained"):
             engine.calibrate(count=4, posterior_draws=4)
+
+
+@pytest.mark.sbi_training
+@needs_sbi
+class TestCalibrateRunsThePredictiveCheck:
+    """W8.17: ``calibrate(attach_to=run)`` adds the check in observation space."""
+
+    @pytest.fixture(scope="class")
+    def fitted(self) -> Any:
+        engine = SBIEngine(bounded_problem(), method="npe", budget=80)
+        return engine, engine.run(draws=40, training=_QUICK)
+
+    @staticmethod
+    def _calibrate(engine: Any, **options: Any) -> Any:
+        return engine.calibrate(count=8, posterior_draws=8, tarp=False, **options)
+
+    def test_it_runs_by_default_when_a_run_is_attached(self, fitted: Any) -> None:
+        engine, run = fitted
+        first = self._calibrate(engine, attach_to=run.copy(), predictive_draws=20)
+        attached = run.copy()
+        second = self._calibrate(engine, attach_to=attached, predictive_draws=20)
+        stored = attached["calibration"].dataset
+        for group in (stored, second):
+            assert {"ranks", "predictive_p_value", "predictive_d_obs"} <= set(group.data_vars)
+        assert stored.sizes["predictive_draw"] == 20
+        np.testing.assert_array_equal(
+            first["predictive_p_value"].values, second["predictive_p_value"].values
+        )
+
+    def test_a_second_calibration_keeps_the_predictive_variables(self, fitted: Any) -> None:
+        engine, run = fitted
+        attached = run.copy()
+        self._calibrate(engine, attach_to=attached, predictive_draws=20)
+        before = attached["calibration"]["predictive_p_value"].values.copy()
+        again = self._calibrate(engine, attach_to=attached, predictive=False)
+        assert "predictive_p_value" not in again.data_vars
+        np.testing.assert_array_equal(attached["calibration"]["predictive_p_value"].values, before)
+        self._calibrate(engine, attach_to=attached, predictive_draws=20)
+        assert "predictive_p_value" in attached["calibration"].dataset.data_vars
+
+    def test_predictive_false_leaves_the_check_out(self, fitted: Any) -> None:
+        engine, run = fitted
+        attached = run.copy()
+        self._calibrate(engine, attach_to=attached, predictive=False)
+        names = [str(name) for name in attached["calibration"].dataset.data_vars]
+        assert "ranks" in names
+        assert not any(name.startswith("predictive_") for name in names)
+
+    def test_a_run_over_another_problem_is_refused(self, fitted: Any) -> None:
+        engine, run = fitted
+        other = run.copy()
+        other.attrs["ampere_problem_hash"] = "another problem's"
+        with pytest.raises(ResultsError, match="different problem"):
+            self._calibrate(engine, attach_to=other, predictive_draws=20)
+
+    def test_asking_for_the_check_without_a_run_is_refused(self, fitted: Any) -> None:
+        with pytest.raises(EngineError, match="needs a run"):
+            self._calibrate(fitted[0], predictive=True)
 
 
 # ---------------------------------------------------------------------------
