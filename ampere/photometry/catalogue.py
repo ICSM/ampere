@@ -18,6 +18,7 @@ from typing import Any, NamedTuple
 import astropy.units as u
 import numpy as np
 from astropy.table import Table
+from astropy.units.function import FunctionUnitBase
 
 from ampere.core import Censoring, PhotometricPoints
 
@@ -138,7 +139,8 @@ def read_photometry(
     disagrees with *unit*, is refused by name. Fluxes must be flux densities
     per unit frequency, which is what the photometry step averages, and come
     out in **Jy**: magnitudes and ``F_lambda`` are refused, because converting
-    them needs a zero point or a wavelength that is yours to choose.
+    them needs a zero point or a wavelength that is yours to choose. So is
+    every other logarithmic unit (``mag(AB)``, ``dex(Jy)``).
 
     **Filters.** Each name is resolved against *library*, as
     :meth:`SyntheticPhotometry.from_library
@@ -430,14 +432,14 @@ def _fluxes(table: Table, origin: str, column: str | None, unit: Any) -> np.ndar
             f"unit={str(unit)!r} was given; unit= is only for columns that declare none."
         )
     chosen = given if declared is None else declared
-    try:
-        factor = (1.0 * chosen).to_value(FLUX_UNIT)
-    except (u.UnitConversionError, TypeError, AttributeError) as exc:
+    # astropy converts mag(AB) or dex(Jy) to Jy, but not by a factor: refuse them first.
+    if isinstance(chosen, FunctionUnitBase) or not chosen.is_equivalent(FLUX_UNIT):
         raise PhotometryError(
             f"read_photometry: {origin}'s column {column!r} is in {chosen}, which is not a flux "
             f"density per unit frequency (Jy, mJy, erg/s/cm2/Hz, ...). Convert magnitudes and "
             f"F_lambda before reading: that needs a zero point or a wavelength of your choosing."
-        ) from exc
+        )
+    factor = (1.0 * chosen).to_value(FLUX_UNIT)
     try:
         values = np.ma.filled(np.ma.asarray(table[column]).astype(float), np.nan)
     except (TypeError, ValueError) as exc:

@@ -431,7 +431,8 @@ holds you to:
   ``uncertainty``); ``filters=``, ``flux=`` and ``uncertainty=`` name others.
 * **Units** come from the table. ``unit="Jy"`` supplies one for columns that
   declare none, as a CSV's cannot; a column with no unit from either is
-  refused, and so are magnitudes and :math:`F_\lambda`. Fluxes come out in Jy.
+  refused, and so are magnitudes (AB magnitudes included) and
+  :math:`F_\lambda`. Fluxes come out in Jy.
 * **Filter names** must resolve in the library. One that does not is refused,
   with the names it is close to whatever their case, and is never dropped.
   ``names={"WISEBAND1": "WISE/WISE.W1"}`` translates a table's private codes.

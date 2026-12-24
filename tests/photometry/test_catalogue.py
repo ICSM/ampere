@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 
 import astropy.units as u
@@ -145,6 +146,32 @@ class TestRefusals:
     ) -> None:
         with pytest.raises(PhotometryError, match=reason):
             read_photometry(table(**columns), library=synthetic, **keywords)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("name", ["mag(AB)", "mag(ST)", "mag(Jy)", "dex(Jy)", "dB(Jy)"])
+    def test_a_logarithmic_unit_is_refused_by_name(
+        self, synthetic: FilterLibrary, tmp_path: Path, name: str
+    ) -> None:
+        # astropy converts most of these to Jy, so asking it is not a refusal.
+        listed = Table({key: np.asarray(column) for key, column in table().items()})
+        path = tmp_path / "bare.csv"
+        listed.write(path, format="ascii.csv")
+        with pytest.raises(PhotometryError, match=rf"is in {re.escape(name)}, which is not a flux"):
+            read_photometry(path, unit=u.Unit(name), library=synthetic)
+        listed["flux"].unit = listed["uncertainty"].unit = name
+        with pytest.raises(PhotometryError, match=rf"is in {re.escape(name)}, which is not a flux"):
+            read_photometry(listed, library=synthetic)
+
+    def test_astropys_abmag_and_an_unknown_unit_are_refused(
+        self, synthetic: FilterLibrary, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "bare.csv"
+        path.write_text("filter,flux,uncertainty\n2MASS/2MASS.J,10.0,0.1\n")
+        with pytest.raises(PhotometryError, match="not a flux density per unit frequency"):
+            read_photometry(path, unit=u.ABmag, library=synthetic)
+        listed = Table.read(path)
+        listed["flux"].unit = u.Unit("ABmag", parse_strict="silent")
+        with pytest.raises(PhotometryError, match="is in ABmag, which is not a flux"):
+            read_photometry(listed, library=synthetic)
 
     def test_a_missing_file(self) -> None:
         with pytest.raises(FileNotFoundError, match=r"nowhere.csv"):
