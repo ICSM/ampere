@@ -34,6 +34,10 @@ The contract is ``docs/design/contracts/results.md``. In outline:
     :class:`~ampere.core.AnomalyScore`.
 ``plots``
     The plotting surface, including ``diagnostics.md``'s families B and C.
+``compare``
+    Model comparison across runs of the same data (W8.6): the table of evidences
+    and Bayes factors, bridge sampling, Savage-Dickey density ratios and model
+    averaging of predictives.
 ``artefacts``
     Trained-artefact caching keyed on the problem's own provenance hashes
     (``DEVELOPMENT_PLAN.md`` §7's trap) — :class:`ArtefactStore`, its
@@ -87,6 +91,15 @@ from .calibration import (
     replace_observations,
     sbc,
     uniformity_pvalues,
+)
+from .compare import (
+    EVIDENCE_METHODS,
+    PLANNED_EVIDENCE_METHODS,
+    BayesFactor,
+    Evidence,
+    EvidenceTable,
+    attach_evidence,
+    evidence_table,
 )
 from .derived import (
     COMPONENTS,
@@ -242,6 +255,7 @@ __all__ = [
     "DEFAULT_ESS_FLOOR",
     "DEFAULT_LEVELS",
     "DRAW_DIM",
+    "EVIDENCE_METHODS",
     "FACTORISED_DECOMPOSITION",
     "GP_LOCALISATION_CAVEAT",
     "GP_LOCALISATION_GROUP",
@@ -258,6 +272,7 @@ __all__ = [
     "OBSERVED_DATA_GROUP",
     "OPTIMUM_GROUP",
     "PARAMETER_DIM",
+    "PLANNED_EVIDENCE_METHODS",
     "POINTWISE_LOG_LIKELIHOOD_GROUP",
     "POSTERIOR_GROUP",
     "POSTERIOR_PREDICTIVE_GROUP",
@@ -278,10 +293,13 @@ __all__ = [
     "ArtefactCacheWarning",
     "ArtefactKey",
     "ArtefactStore",
+    "BayesFactor",
     "ChiSquareCheck",
     "ConvergenceVerdict",
     "DataTreeRunColumns",
     "DrawRecorder",
+    "Evidence",
+    "EvidenceTable",
     "GaussianPopulationModel",
     "NetCDFRunColumns",
     "Optimum",
@@ -300,6 +318,7 @@ __all__ = [
     "append_training_set",
     "artefact_key",
     "attach_calibration",
+    "attach_evidence",
     "base_label",
     "buffer_fingerprint",
     "calibration_dataset",
@@ -317,6 +336,7 @@ __all__ = [
     "digest",
     "effective_sample_sizes",
     "emit",
+    "evidence_table",
     "figure_metadata",
     "fit_population",
     "from_netcdf",
