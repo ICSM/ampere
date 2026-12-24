@@ -28,7 +28,9 @@ import pytest
 import scipy.stats as st
 
 pytest.importorskip("jax")
-numpyro = pytest.importorskip("numpyro")
+pytest.importorskip("numpyro")
+
+import numpyro
 
 import ampere.backends.jax as backend
 from ampere.core import (
