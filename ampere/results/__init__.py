@@ -96,9 +96,11 @@ from .compare import (
     EVIDENCE_METHODS,
     PLANNED_EVIDENCE_METHODS,
     BayesFactor,
+    BridgeEvidence,
     Evidence,
     EvidenceTable,
     attach_evidence,
+    bridge_evidence,
     evidence_table,
 )
 from .derived import (
@@ -294,6 +296,7 @@ __all__ = [
     "ArtefactKey",
     "ArtefactStore",
     "BayesFactor",
+    "BridgeEvidence",
     "ChiSquareCheck",
     "ConvergenceVerdict",
     "DataTreeRunColumns",
@@ -320,6 +323,7 @@ __all__ = [
     "attach_calibration",
     "attach_evidence",
     "base_label",
+    "bridge_evidence",
     "buffer_fingerprint",
     "calibration_dataset",
     "canonical_json",

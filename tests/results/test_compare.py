@@ -23,6 +23,7 @@ from ampere.results import (
     Evidence,
     ResultsWarning,
     attach_evidence,
+    bridge_evidence,
     emit,
     evidence_table,
     from_netcdf,
@@ -208,3 +209,109 @@ class TestAttaching:
             attach_evidence(run, evidence)
         with pytest.raises(ResultsError, match="different problem"):
             attach_evidence(narrow[1].copy(), evidence)
+
+
+class Bounded(Model):
+    """One parameter with a uniform prior: a sigmoid Jacobian and a truncated posterior."""
+
+    def __init__(self) -> None:
+        self.register_buffer("x", GRID, unit=u.um)
+        self.register_parameter(Parameter("slope", st.uniform(1.9, 0.6)))
+
+    def evaluate(self, **values: Any) -> Spectrum:
+        c = self.context(values)
+        return Spectrum(c["x"] * u.um, c["slope"] * c["x"] * u.Jy)
+
+
+def strip(run: Any, *names: str) -> Any:
+    out = run.copy()
+    out["sample_stats"] = run["sample_stats"].dataset.drop_vars(list(names))
+    return out
+
+
+class TestTheBridge:
+    def test_the_conjugate_evidence(self, wide: Any, narrow: Any) -> None:
+        for (target, run), fixed in ((wide, {}), (narrow, {"offset": 0.0})):
+            result = bridge_evidence(run, target, rng=np.random.default_rng(3))
+            exact = conjugate(**fixed)[0]
+            # The proposal is nearly the posterior itself here, so the error is tiny.
+            assert 0.0 < result.log_evidence_err < 0.02
+            assert abs(result.log_evidence - exact) < 4.0 * result.log_evidence_err
+            assert result.method == "bridge"
+
+    def test_the_error_describes_the_scatter(self) -> None:
+        """Forty independent runs: the pulls have unit width, and no bias."""
+        target = problem()
+        exact = conjugate()[0]
+        pulls = []
+        for seed in range(40):
+            run = exact_run(target, draws=400, seed=seed)
+            result = bridge_evidence(run, target, rng=np.random.default_rng(1000 + seed))
+            pulls.append((result.log_evidence - exact) / result.log_evidence_err)
+        assert 0.7 < np.sqrt(np.mean(np.square(pulls))) < 1.4
+        assert abs(np.mean(pulls)) < 3.0 / math.sqrt(40)
+
+    def test_a_bounded_prior(self) -> None:
+        """The Jacobian: a truncated normal posterior against quadrature."""
+        target = FittingProblem(Bounded(), [Dataset(observed(), label="spec")], seed=SEED)
+        nodes = np.linspace(1.9, 2.5, 4001)
+        log_p = np.array([target.log_prob([node]) for node in nodes])
+        density = np.exp(log_p - log_p.max())
+        exact = math.log(np.trapezoid(density, nodes)) + log_p.max()
+        cdf = np.concatenate([[0.0], np.cumsum(0.5 * (density[1:] + density[:-1]))])
+        uniform = np.random.default_rng(5).uniform(size=(2, 1000))
+        theta = np.interp(uniform, cdf / cdf[-1], nodes)[..., None]
+        run = emit(target, theta, [[target.evaluate(row) for row in chain] for chain in theta])
+        result = bridge_evidence(run, target, rng=np.random.default_rng(6))
+        assert result.log_evidence_err < 0.1
+        assert abs(result.log_evidence - exact) < 4.0 * result.log_evidence_err
+
+    def test_repeated_draws_are_not_counted_as_independent(self) -> None:
+        """A nested engine's equal-weight draws repeat; the error must know."""
+        target = problem()
+        run = exact_run(target, draws=400)
+        theta = np.stack(
+            [run["posterior"][f"model.{name}"].values for name in ("slope", "offset")], axis=-1
+        ).reshape(-1, 2)
+        repeated = theta[np.random.default_rng(7).integers(0, len(theta), 4000)][None]
+        fat = emit(target, repeated, [[target.evaluate(row) for row in repeated[0]]])
+        result = bridge_evidence(fat, target, rng=np.random.default_rng(8))
+        assert result.n_posterior == 2000
+        assert result.n_effective < 400
+
+    def test_it_enters_the_table(self, wide: Any, narrow: Any) -> None:
+        table = evidence_table(
+            {
+                name: bridge_evidence(run, target)
+                for name, (target, run) in {"wide": wide, "narrow": narrow}.items()
+            }
+        )
+        factor = table.bayes_factor("wide", "narrow")
+        exact = conjugate()[0] - conjugate(offset=0.0)[0]
+        assert abs(factor.log_bayes_factor - exact) < 4.0 * factor.log_bayes_factor_err
+
+    def test_refusals_name_what_is_missing(self, wide: Any, narrow: Any) -> None:
+        target, run = wide
+        with pytest.raises(ResultsError, match="different problem"):
+            bridge_evidence(run, narrow[0])
+        with pytest.raises(ResultsError, match=r"lacks log_likelihood.*emit"):
+            bridge_evidence(strip(run, "log_likelihood"), target)
+        unscored = run.copy()
+        unscored.attrs = {**run.attrs, "ampere_sbi_scored": 0}
+        with pytest.raises(ResultsError, match="score=True"):
+            bridge_evidence(unscored, target)
+        approximate = run.copy()
+        approximate.attrs = {**run.attrs, "ampere_approximation": "laplace"}
+        with pytest.raises(ResultsError, match=r"laplace.*exact sampler"):
+            bridge_evidence(approximate, target)
+        with pytest.raises(ResultsError, match="too few"):
+            bridge_evidence(exact_run(target, draws=20), target)
+
+    def test_a_rejected_draw_is_refused(self, wide: Any) -> None:
+        target, run = wide
+        spoiled = run.copy()
+        stats = run["sample_stats"].dataset.copy(deep=True)
+        stats["log_prior"][0, 3] = -np.inf
+        spoiled["sample_stats"] = stats
+        with pytest.raises(ResultsError, match=r"1 stored draw.*burn-in"):
+            bridge_evidence(spoiled, target)

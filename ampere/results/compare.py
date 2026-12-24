@@ -34,8 +34,13 @@ from typing import Any
 
 import numpy as np
 
+from ampere.core.dataset import FittingProblem
 from ampere.core.exceptions import ResultsError
+from ampere.core.simulate import Executor
 
+from .derived import _require_same_problem, _stored_thetas
+from .diagnostics import require_scored
+from .emission import SAMPLE_STATS_GROUP
 from .plots import ResultsWarning
 from .provenance import ATTR_PREFIX
 
@@ -43,11 +48,23 @@ __all__ = [
     "EVIDENCE_METHODS",
     "PLANNED_EVIDENCE_METHODS",
     "BayesFactor",
+    "BridgeEvidence",
     "Evidence",
     "EvidenceTable",
     "attach_evidence",
+    "bridge_evidence",
     "evidence_table",
 ]
+
+#: The named random sub-stream (``lowering.md`` §9.2) of the bridge's proposal.
+BRIDGE_STREAM = "bridge_evidence"
+
+#: Proposal draws ``bridge_evidence`` makes at most, unless told how many: each
+#: costs one evaluation of the model.
+MAX_PROPOSAL_DRAWS = 5000
+
+#: A bridge error above this is itself unreliable, and warns.
+BRIDGE_ERROR_WARNING = 0.3
 
 #: The values of ``ampere_evidence_method`` and what each says about the number
 #: beside it. This is the one place in the code the vocabulary is defined.
@@ -367,3 +384,295 @@ def _normalised_prior(names: list[str], given: Mapping[str, float] | None) -> np
     if not (np.all(np.isfinite(prior)) and np.all(prior > 0.0)):
         raise ResultsError("prior_probabilities must all be positive and finite.")
     return prior / prior.sum()
+
+
+# ---------------------------------------------------------------------------
+# Bridge sampling
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class BridgeEvidence(Evidence):
+    """An :class:`Evidence` from :func:`bridge_evidence`, and how it was reached.
+
+    Attributes
+    ----------
+    n_posterior, n_effective
+        Posterior draws in the bridge (the half not used to fit the proposal),
+        and how many independent draws they are worth.
+    n_proposal
+        Draws from the proposal, each of which cost one model evaluation.
+    n_outside
+        How many of those had zero posterior density, a failed evaluation
+        included.
+    iterations
+        Iterations to the fixed point.
+    """
+
+    n_posterior: int
+    n_effective: float
+    n_proposal: int
+    n_outside: int
+    iterations: int
+
+
+def bridge_evidence(
+    run: Any,
+    problem: FittingProblem,
+    *,
+    proposal_draws: int | None = None,
+    rng: np.random.Generator | None = None,
+    executor: Executor | None = None,
+    chunk_size: int | None = None,
+) -> BridgeEvidence:
+    r"""The evidence of an exact sampler's run, by bridge sampling.
+
+    The estimator is the iterative optimal bridge of Meng and Wong (1996)
+    between the posterior and a normal proposal, applied to one model at a time;
+    two models are then compared through :func:`evidence_table`. A direct bridge
+    between two models' posteriors would need them to share a parameter space
+    and to overlap in it, which models worth comparing usually do not.
+
+    Everything happens in the unconstrained coordinates, where the target is
+    :math:`q(y) = p(\theta)\,L(\theta)\,|d\theta/dy|`. The first half of every
+    chain fixes the mean and covariance of the normal proposal :math:`g`; the
+    second half supplies the posterior draws. With :math:`l = q/g`,
+    :math:`s_1 = n_\mathrm{eff}/(n_\mathrm{eff} + N_2)` and
+    :math:`s_2 = 1 - s_1`, the evidence is the fixed point of
+
+    .. math::
+
+        Z \leftarrow \frac{\frac{1}{N_2}\sum_{g} l / (s_1 l + s_2 Z)}
+                          {\frac{1}{N_1}\sum_{\mathrm{post}} 1 / (s_1 l + s_2 Z)}.
+
+    The error is the relative root mean square error of Fruehwirth-Schnatter
+    (2004), the two averages' Monte Carlo variances added, with the posterior
+    one divided by the effective number of draws. It cannot know about a mode
+    the sampler never found.
+
+    Parameters
+    ----------
+    run
+        A run holding draws from the posterior, with the stored ``log_prior`` and
+        ``log_likelihood`` of each (``sample_stats``).
+    problem
+        The problem the run was over (checked by its hash). Its ``log_prob`` is
+        evaluated at each proposal draw, and nowhere else.
+    proposal_draws
+        How many; by default as many as there are posterior draws in the bridge,
+        and at most :data:`MAX_PROPOSAL_DRAWS`.
+    rng
+        Generator for the proposal; by default the problem's own
+        ``"bridge_evidence"`` sub-stream.
+    executor, chunk_size
+        Passed to :meth:`~ampere.core.dataset.FittingProblem.evaluate_many`.
+
+    Raises
+    ------
+    ampere.core.exceptions.ResultsError
+        If the problem is not the run's; if the run's draws are from an
+        approximation (``ampere_approximation``) or were stored unscored; or if
+        they are too few, or too degenerate, to fit the proposal to.
+
+    Warns
+    -----
+    ampere.results.ResultsWarning
+        If the error exceeds :data:`BRIDGE_ERROR_WARNING`, where the
+        first-order formula is no longer to be trusted.
+    """
+    from scipy.special import logsumexp
+
+    _require_same_problem(run, problem)
+    _require_exact(run, "bridge sampling")
+    log_q = _stored_log_density(run, "bridge sampling")
+    theta, _ = _stored_thetas(run, problem, 1)
+    y, log_jacobian = _unconstrained(problem, theta)
+    log_q = log_q + log_jacobian
+
+    chains, draws, size = y.shape
+    half = draws // 2
+    fitted = y[:, :half].reshape(-1, size)
+    y1, log_q1 = y[:, half:], log_q[:, half:]
+    if len(np.unique(fitted, axis=0)) < 10 * size or draws - half < 4:
+        raise ResultsError(
+            f"bridge sampling fits a normal proposal to the first half of each chain, and "
+            f"{len(fitted)} draw(s) are too few for {size} free parameter(s). Run the sampler "
+            f"for longer."
+        )
+    mean = fitted.mean(axis=0)
+    try:
+        root = np.linalg.cholesky(np.atleast_2d(np.cov(fitted, rowvar=False)))
+    except np.linalg.LinAlgError:
+        raise ResultsError(
+            "the covariance of this run's draws is singular, so there is no normal proposal to "
+            "bridge from: two parameters are exactly degenerate, or one never moved."
+        ) from None
+
+    n1 = chains * (draws - half)
+    n2 = min(n1, MAX_PROPOSAL_DRAWS) if proposal_draws is None else int(proposal_draws)
+    if n2 < 2:
+        raise ResultsError(f"bridge sampling needs at least two proposal draws, got {n2}.")
+    generator = problem.rng(BRIDGE_STREAM) if rng is None else rng
+    y2 = mean + generator.standard_normal((n2, size)) @ root.T
+    log_q2 = _log_density_at(problem, y2, executor, chunk_size)
+    if not np.any(np.isfinite(log_q2)):
+        raise ResultsError(
+            "no proposal draw has a finite posterior density, so the bridge has nothing to stand "
+            "on. problem.failure_summary() says whether the model failed there."
+        )
+
+    l1 = log_q1 - _log_normal(y1, mean, root)
+    l2 = log_q2 - _log_normal(y2, mean, root)
+    n_effective = _effective_size(l1, y1)
+    log_s1 = math.log(n_effective / (n_effective + n2))
+    log_s2 = math.log(n2 / (n_effective + n2))
+
+    def terms(log_z: float) -> tuple[np.ndarray, np.ndarray]:
+        above = l2 - np.logaddexp(log_s1 + l2, log_s2 + log_z)
+        below = -np.logaddexp(log_s1 + l1, log_s2 + log_z)
+        return above, below
+
+    log_z = float(np.median(l1))
+    for iteration in range(1, 1001):
+        above, below = terms(log_z)
+        updated = float(logsumexp(above) - math.log(n2) - logsumexp(below) + math.log(n1))
+        moved, log_z = abs(updated - log_z), updated
+        if moved < 1e-9:
+            break
+    else:
+        raise ResultsError(
+            "the bridge's iteration did not converge: the proposal and the posterior hardly "
+            "overlap. The posterior is far from normal in the unconstrained coordinates; use a "
+            "nested engine for this problem."
+        )
+
+    above, below = terms(log_z)
+    f1, f2 = np.exp(above - above.max()), np.exp(below - below.max())
+    error = math.sqrt(
+        float(np.var(f1) / np.mean(f1) ** 2) / n2
+        + float(np.var(f2) / np.mean(f2) ** 2) / _effective_size(f2, y1)
+    )
+    if error > BRIDGE_ERROR_WARNING:
+        warnings.warn(
+            f"the bridge's error is {error:.2f} in ln Z, too large for its own formula to be "
+            f"trusted. Run the sampler for longer, raise proposal_draws, or use a nested engine.",
+            ResultsWarning,
+            stacklevel=2,
+        )
+    return BridgeEvidence(
+        log_evidence=log_z,
+        log_evidence_err=error,
+        method="bridge",
+        **_identity(run),
+        n_posterior=n1,
+        n_effective=n_effective,
+        n_proposal=n2,
+        n_outside=int(np.sum(~np.isfinite(log_q2))),
+        iterations=iteration,
+    )
+
+
+def _require_exact(run: Any, what: str) -> None:
+    """Refuse a run whose draws are not draws from the posterior."""
+    approximation = str(run.attrs.get(f"{ATTR_PREFIX}approximation", "none"))
+    if approximation != "none":
+        raise ResultsError(
+            f"{what} needs draws from the posterior itself, and this run's are from an "
+            f"approximation to it ({ATTR_PREFIX}approximation = {approximation!r}). Fit the "
+            f"problem with an exact sampler (emcee, zeus, NUTS or a nested engine)."
+        )
+
+
+def _stored_log_density(run: Any, what: str) -> np.ndarray:
+    """``log_prior + log_likelihood`` of every stored draw, ``(chain, draw)``."""
+    require_scored(run, what)
+    children = getattr(run, "children", {})
+    stats = run[SAMPLE_STATS_GROUP].dataset if SAMPLE_STATS_GROUP in children else {}
+    missing = [name for name in ("log_prior", "log_likelihood") if name not in stats]
+    if missing:
+        raise ResultsError(
+            f"{what} needs each stored draw's log-prior and log-likelihood, and this run's "
+            f"{SAMPLE_STATS_GROUP!r} group lacks {', '.join(missing)}. Every engine stores both; "
+            f"for draws made elsewhere, build the run with ampere.results.emit(problem, draws, "
+            f"[problem.evaluate(theta) for theta in draws])."
+        )
+    total = sum(np.asarray(stats[k].values, dtype=float) for k in ("log_prior", "log_likelihood"))
+    bad = int(np.sum(~np.isfinite(total)))
+    if bad:
+        raise ResultsError(
+            f"{what}: {bad} stored draw(s) have no finite log-density, so they are not draws from "
+            f"the posterior. They are normally walkers that never left their starting point; "
+            f"discard more burn-in, or start from the optimiser."
+        )
+    return np.asarray(total)
+
+
+def _unconstrained(problem: FittingProblem, theta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Free vectors (last axis) in the unconstrained coordinates, and ``ln |dtheta/dy|``."""
+    y = np.empty_like(theta)
+    for name in problem.parameters.free_names:
+        where = problem.parameters.free_slice(name)
+        bijection = problem.parameters[name].unconstraining_bijection()
+        with np.errstate(divide="ignore", invalid="ignore"):
+            y[..., where] = bijection.unconstrain(theta[..., where])
+        if not np.all(np.isfinite(y[..., where])):
+            raise ResultsError(
+                f"some draws of {name!r} lie exactly on the edge of its prior's support, where "
+                f"the unconstrained coordinate is infinite. The data push it against the bound; "
+                f"widen the prior, or use a nested engine for the evidence."
+            )
+    return y, _log_jacobian(problem, y)
+
+
+def _log_jacobian(problem: FittingProblem, y: np.ndarray) -> np.ndarray:
+    """``ln |dtheta/dy|`` of the unconstraining map at *y* (last axis)."""
+    total = np.zeros(y.shape[:-1])
+    for name in problem.parameters.free_names:
+        where = problem.parameters.free_slice(name)
+        bijection = problem.parameters[name].unconstraining_bijection()
+        total += np.sum(bijection.log_abs_det_jacobian(y[..., where]), axis=-1)
+    return total
+
+
+def _log_density_at(
+    problem: FittingProblem, y: np.ndarray, executor: Executor | None, chunk_size: int | None
+) -> np.ndarray:
+    """The unconstrained posterior density at each row of *y*, ``-inf`` where it is zero."""
+    theta = np.stack([problem.constrain(row) for row in y])
+    evaluations = problem.evaluate_many(theta, executor=executor, chunk_size=chunk_size)
+    total = np.array([evaluation.log_prob for evaluation in evaluations])
+    total = total + _log_jacobian(problem, y)
+    return np.where(np.isfinite(total), total, -np.inf)
+
+
+def _log_normal(y: np.ndarray, mean: np.ndarray, root: np.ndarray) -> np.ndarray:
+    """The log density of ``N(mean, root root^T)`` over the last axis of *y*."""
+    from scipy.linalg import solve_triangular
+
+    flat = (y - mean).reshape(-1, mean.size)
+    z = solve_triangular(root, flat.T, lower=True)
+    constant = 0.5 * mean.size * math.log(2.0 * math.pi) + float(np.log(np.diag(root)).sum())
+    return (-0.5 * np.sum(z**2, axis=0) - constant).reshape(y.shape[:-1])
+
+
+def _effective_size(series: np.ndarray, points: np.ndarray) -> float:
+    """How many independent draws the mean of *series* ``(chain, draw)`` rests on.
+
+    ArviZ's autocorrelation estimate, capped by the Kish size of the repeated
+    *points*. The cap is what counts for a nested engine, whose equal-weight
+    draws are a shuffled resampling of fewer weighted ones: they look
+    independent to an autocorrelation and are not.
+    """
+    import arviz
+
+    _, counts = np.unique(points.reshape(-1, points.shape[-1]), axis=0, return_counts=True)
+    kish = series.size**2 / float(np.sum(np.square(counts, dtype=float)))
+    if np.ptp(series) == 0.0:
+        return kish
+    autocorrelated = float(arviz.ess(series, method="mean"))
+    if not math.isfinite(autocorrelated):
+        raise ResultsError(
+            "these chains are too short for an effective sample size, so an error cannot be "
+            "estimated. Run the sampler for longer."
+        )
+    return max(1.0, min(kish, autocorrelated, float(series.size)))
