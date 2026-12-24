@@ -14,10 +14,21 @@ import pickle
 from collections.abc import Callable
 from typing import Any
 
+import astropy.units as u
 import numpy as np
 import pytest
+import scipy.stats as st
 
-from ampere.core import ForeignDerivativeError
+from ampere.core import (
+    Dataset,
+    FittingProblem,
+    ForeignDerivativeError,
+    GaussianFamily,
+    Likelihood,
+    Parameter,
+    Spectrum,
+)
+from ampere.inference import EngineError, NUTSEngine, VIEngine
 
 GRID = np.array([1.0, 2.0, 4.0])
 
@@ -237,3 +248,35 @@ def test_a_float32_problem_keeps_the_difference_in_float64(step: float) -> None:
     norm = torch.tensor(60.1, dtype=torch.float32, requires_grad=True)
     call(grid, {"norm": norm}).sum().backward()
     assert float(norm.grad) == pytest.approx((GRID**0.37).sum(), rel=1e-6)
+
+
+def _held(native: Namespace, stated: bool | None = None, **kwargs: Any) -> FittingProblem:
+    """A user's model holding a routine, whose author may have forgotten the flag."""
+
+    class Holder(native.module.PortableModel):
+        def __init__(self) -> None:
+            super().__init__(GRID)
+            self.register_parameter(Parameter("norm", st.uniform(0.0, 5.0)))
+            self.routine = self.FOREIGN(fussy, ["norm"], **kwargs)
+            if stated is not None:
+                self.DIFFERENTIABLE = stated
+
+        def _flux(self, grid: Any, context: Any) -> Any:
+            return self.routine(grid, context)
+
+    observed = Spectrum(GRID * u.um, GRID * u.Jy, uncertainty=np.full(3, 0.1) * u.Jy)
+    likelihood = Likelihood(GaussianFamily(), native.module.IndependentNoise())
+    return FittingProblem(Holder(), [Dataset(observed, likelihood=likelihood)])
+
+
+def test_a_model_holding_a_routine_without_a_jacobian_is_not_differentiable(
+    native: Namespace,
+) -> None:
+    forgotten = _held(native)
+    assert forgotten.differentiable is False
+    for engine in (NUTSEngine, VIEngine):
+        with pytest.raises(EngineError, match="Holder"):
+            engine(forgotten)
+    assert _held(native, jacobian="finite-difference", step=1e-6).differentiable is True
+    # Its arguments may all be held fixed: what the author then states is believed.
+    assert _held(native, stated=True).differentiable is True
