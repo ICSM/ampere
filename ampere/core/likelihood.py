@@ -5895,7 +5895,9 @@ class Likelihood(Parameterised):
         if not isinstance(self._noise, GaussianProcessNoise):
             raise LikelihoodError(
                 f"a conditioned GP mean needs a GaussianProcessNoise model; this Likelihood has "
-                f"a {type(self._noise).__name__}, which induces no correlations to condition."
+                f"a {type(self._noise).__name__}, which "
+                + ("has no process" if self._noise.CORRELATED else "induces no correlations")
+                + " to condition."
             )
         self._check_shapes(predicted, observed)
         resolved = self.context(values)

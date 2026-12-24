@@ -247,6 +247,11 @@ class TestTheGPBesideIt:
         assert found.mean == pytest.approx(gain @ RESIDUAL, abs=1e-12)
         assert found.variance == pytest.approx(np.diag(prior - gain @ prior), abs=1e-12)
 
+    def test_the_matrix_alone_has_no_process(self) -> None:
+        likelihood = Likelihood(GaussianFamily(), FixedCovarianceNoise(COVARIANCE))
+        with pytest.raises(LikelihoodError, match="has no process to condition"):
+            likelihood.conditional(*pair())
+
 
 class TestLeaveOneOut:
     @pytest.mark.parametrize("sigma", [None, 0.1])
