@@ -828,6 +828,13 @@ def plot_posterior_predictive(
         With :func:`~ampere.results.figure_metadata` carrying each dataset's
         p-value and observed statistic, so the number on the figure is
         reachable without reading it off the title.
+
+    See Also
+    --------
+    plot_predictive_check : The observed against the replicated discrepancy,
+        one point per posterior draw, from :func:`~ampere.results.predictive_check`.
+    arviz.plot_ppc : ArviZ's own figure of the observed data over the
+        posterior-predictive samples, which reads the same run.
     """
     if not 0.0 < band < 1.0:
         raise ResultsError(f"band is a credible-interval mass in (0, 1), got {band!r}.")
@@ -1476,6 +1483,14 @@ def plot_predictive_check(
     matplotlib.figure.Figure
         With :func:`~ampere.results.figure_metadata` carrying each entry's
         p-value, verdict and excess.
+
+    See Also
+    --------
+    plot_posterior_predictive : Replicated data against the observations
+        themselves, per dataset.
+    arviz.plot_ppc : ArviZ's figure of that name is a different one: the
+        observed data over posterior-predictive samples, not this scatter of
+        discrepancies.
     """
     children = getattr(result, "children", None)
     group = result
