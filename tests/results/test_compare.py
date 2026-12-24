@@ -8,6 +8,7 @@ estimator's own reported error, never against stored draws.
 from __future__ import annotations
 
 import math
+import warnings
 from typing import Any
 
 import astropy.units as u
@@ -15,6 +16,7 @@ import matplotlib
 import numpy as np
 import pytest
 import scipy.stats as st
+from scipy.special import ndtr
 
 matplotlib.use("Agg")
 
@@ -436,6 +438,113 @@ class TestSavageDickey:
             savage_dickey(run, target, problem(slope=1.0, offset=0.0))
         with pytest.raises(ResultsError, match="no finite density"):
             savage_dickey(run, target, problem(slope=0.5, offset=0.0))
+
+
+class Banana(Model):
+    """A constant ``a + b**2``: a curved posterior, cut by the bounds of the prior on ``a``."""
+
+    def __init__(self, a: float | None = None, b: float | None = None) -> None:
+        self.register_buffer("x", GRID, unit=u.um)
+        for name, given, prior in (("a", a, st.uniform(-4.0, 8.0)), ("b", b, st.lognorm(0.5))):
+            self.register_parameter(
+                Parameter(name, prior)
+                if given is None
+                else Parameter(name, value=given, fixed=True)
+            )
+
+    def evaluate(self, **values: Any) -> Spectrum:
+        c = self.context(values)
+        return Spectrum(c["x"] * u.um, (c["a"] + c["b"] ** 2 + 0.0 * c["x"]) * u.Jy)
+
+
+class BananaExact:
+    """The banana by quadrature over ``b``, with ``a`` integrated in closed form."""
+
+    data = 2.0 + np.random.default_rng(11).normal(0.0, SIGMA, GRID.size)
+    mean, width = float(data.mean()), SIGMA / math.sqrt(GRID.size)
+    #: The log-likelihood where ``a + b**2`` is the mean of the data.
+    peak = float(st.norm(mean, SIGMA).logpdf(data).sum())
+    b = np.exp(np.linspace(math.log(1e-3), math.log(40.0), 200001))
+
+    @classmethod
+    def problem(cls, **fixed: float) -> FittingProblem:
+        return FittingProblem(Banana(**fixed), [Dataset(observed(cls.data), label="spec")], seed=1)
+
+    @classmethod
+    def given_b(cls, b: Any) -> Any:
+        """The likelihood over its peak, averaged over the prior on ``a``."""
+        centre = cls.mean - np.square(b)
+        mass = ndtr((4.0 - centre) / cls.width) - ndtr((-4.0 - centre) / cls.width)
+        return math.sqrt(2.0 * math.pi) * cls.width * mass / 8.0
+
+    @classmethod
+    def log_evidence(cls, **fixed: float) -> float:
+        prior = st.lognorm(0.5).pdf(cls.b)
+        if "b" in fixed:
+            value = cls.given_b(fixed["b"])
+        elif "a" in fixed:
+            pull = (cls.mean - fixed["a"] - cls.b**2) / cls.width
+            value = np.trapezoid(prior * np.exp(-0.5 * pull**2), cls.b)
+        else:
+            value = np.trapezoid(prior * cls.given_b(cls.b), cls.b)
+        return cls.peak + math.log(value)
+
+    @classmethod
+    def draws(cls, rng: np.random.Generator, shape: tuple[int, ...]) -> np.ndarray:
+        """Independent posterior draws of ``(a, b)``."""
+        density = st.lognorm(0.5).pdf(cls.b) * cls.given_b(cls.b)
+        steps = 0.5 * (density[1:] + density[:-1]) * np.diff(cls.b)
+        cdf = np.concatenate([[0.0], np.cumsum(steps)])
+        b = np.interp(rng.uniform(size=shape), cdf / cdf[-1], cls.b)
+        centre = cls.mean - b**2
+        low, high = (-4.0 - centre) / cls.width, (4.0 - centre) / cls.width
+        a = st.truncnorm.rvs(low, high, loc=centre, scale=cls.width, random_state=rng)
+        return np.stack([a, b], axis=-1)
+
+
+def emitted(target: FittingProblem, theta: np.ndarray) -> Any:
+    return emit(target, theta, [[target.evaluate(row) for row in chain] for chain in theta])
+
+
+class TestSavageDickeyOnACurvedPosterior:
+    @staticmethod
+    def pulls(draws: int, seeds: int, **fixed: float) -> tuple[np.ndarray, list[list[str]]]:
+        """(estimate - exact)/error for each seed, and what each estimate warned."""
+        target, narrow = BananaExact.problem(), BananaExact.problem(**fixed)
+        exact = BananaExact.log_evidence(**fixed) - BananaExact.log_evidence()
+        pulls, warned = [], []
+        for seed in range(seeds):
+            theta = BananaExact.draws(np.random.default_rng(seed), (2, draws // 2))
+            run = emitted(target, theta)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                result = savage_dickey(run, target, narrow)
+            pulls.append((result.log_bayes_factor - exact) / result.log_bayes_factor_err)
+            warned.append([str(w.message) for w in caught if w.category is ResultsWarning])
+        return np.array(pulls), warned
+
+    @pytest.mark.parametrize("b", [0.76, 0.98])
+    def test_the_smooth_bulk_is_honest_and_quiet(self, b: float) -> None:
+        pulls, warned = self.pulls(1000, 12, b=b)
+        assert np.sqrt(np.mean(np.square(pulls))) < 1.8
+        assert sum(map(bool, warned)) <= 2
+
+    def test_a_cliff_warns(self) -> None:
+        """The 99.5 per cent quantile of b, where the lower bound on a cuts the posterior.
+
+        The error is several times too small here, whatever the number of draws,
+        so what must hold is that the user is told.
+        """
+        pulls, warned = self.pulls(4000, 6, b=2.401)
+        assert np.mean(pulls) < 0.0
+        for messages in warned:
+            assert any("one side" in m and "bridge_evidence" in m for m in messages)
+
+    def test_a_steep_shoulder_warns_and_is_corrected(self) -> None:
+        pulls, warned = self.pulls(1000, 12, a=1.836)
+        assert np.sqrt(np.mean(np.square(pulls))) < 1.9
+        for messages in warned:
+            assert any("smoothing part" in m and "for longer" in m for m in messages)
 
 
 def nested_log_likelihood(target: FittingProblem) -> float:

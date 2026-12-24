@@ -251,6 +251,7 @@ them. ``EVIDENCE_METHODS`` is the vocabulary of ``ampere_evidence_method``, and
 
 .. autodata:: ampere.results.compare.EVIDENCE_METHODS
 .. autodata:: ampere.results.compare.PLANNED_EVIDENCE_METHODS
+.. autodata:: ampere.results.compare.MAX_ONE_SIDED
 .. autodata:: ampere.results.diagnostics.WHITENESS_STREAM
 .. autodata:: ampere.results.diagnostics.GP_LOCALISATION_PROVENANCE
 .. autodata:: ampere.results.plots.GP_LOCALISATION_CAVEAT

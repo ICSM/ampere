@@ -99,6 +99,12 @@ BRIDGE_ERROR_WARNING = 0.3
 #: estimate must rest on.
 MIN_DRAWS_NEAR_POINT = 10.0
 
+#: The largest share of a density estimate that may come from one side of the
+#: fixed value before ``savage_dickey`` warns. It is a half where the posterior is
+#: smooth on the scale of the kernel, and was at most 0.65 in nine tenths of the
+#: runs measured on normal posteriors, against 0.73 or more beside a cliff.
+MAX_ONE_SIDED = 0.7
+
 #: Largest disagreement, in nats, allowed between the two problems' densities
 #: when ``savage_dickey`` checks that one is nested in the other.
 NESTING_TOLERANCE = 1e-3
@@ -749,7 +755,9 @@ class SavageDickey:
         The two log densities whose difference is the Bayes factor, at the
         fixed values and in the parameters' own coordinates.
     sampling_err, smoothing_err
-        The two parts of the error, added in quadrature.
+        The two parts of the error, added in quadrature: Monte Carlo noise, and
+        the size of the smoothing correction. The second estimates a bias and
+        does not bound it.
     n_effective
         How many effective draws lie within the kernel's reach of the point.
     wide_problem_hash, narrow_problem_hash, data_hash, data_hashes
@@ -816,10 +824,23 @@ def savage_dickey(
     the draws: the kernel smooths the ratio of the posterior to its fitted
     normal rather than the posterior itself, so a nearly normal posterior is
     estimated almost without smoothing bias. The bandwidth is Scott's,
-    :math:`h = n_\mathrm{eff}^{-1/(d+4)}` for :math:`d` fixed values. The error
-    adds in quadrature the Monte Carlo error of the kernel average, over its
-    effective number of draws, and the change in the estimate when
-    :math:`h^2` is doubled, which is the leading smoothing bias itself.
+    :math:`h = n_\mathrm{eff}^{-1/(d+4)}` for :math:`d` fixed values. The change
+    in the log density when :math:`h^2` is doubled estimates the leading
+    smoothing bias, and is subtracted (a Richardson extrapolation). The error
+    adds in quadrature the Monte Carlo error of the corrected estimate, over its
+    effective number of draws, and the size of that correction.
+
+    **The smoothing term is an estimate of the leading bias, not a bound on it.**
+    It is right where the ratio of the posterior to its fitted normal is smooth
+    on the scale of :math:`h`. Near a sharp feature of the marginal, typically
+    where another parameter's prior bound cuts the posterior, or far in a tail,
+    the result can be off by several stated errors, always in the same direction,
+    and more draws help only slowly. On a curved test posterior with an exact
+    answer (4000 independent draws), the root mean square deviation was one to
+    one and a half stated errors in the bulk; just inside a cliff left by a prior
+    bound the logarithm was low by 0.45 with a stated error of 0.13, a root mean
+    square of 3.4 stated errors. Two warnings mark such places; the way out is to
+    estimate both evidences instead.
 
     That the models are nested is checked and not assumed: the narrower
     problem's likelihood and prior are compared with the wider's at the fixed
@@ -848,6 +869,13 @@ def savage_dickey(
         not available; if the value lies outside the prior's support or on its
         edge; if more than three values are fixed at once; or if too few draws
         lie near the value for a density.
+
+    Warns
+    -----
+    ampere.results.ResultsWarning
+        If the smoothing part of the error exceeds the sampling part, or if more
+        than :data:`MAX_ONE_SIDED` of the density estimate comes from one side of
+        the value: the error may then be too small.
     """
     from scipy.special import logsumexp
 
@@ -934,10 +962,36 @@ def savage_dickey(
             f"for a density there. The data either disfavour these values strongly or the run is "
             f"short. Estimate both evidences instead (bridge_evidence, or a nested engine)."
         )
-    relative = float(np.var(weights) / np.mean(weights) ** 2)
-    sampling = math.sqrt(relative / _effective_size(weights, y))
-    wider = float(logsumexp(log_terms(math.sqrt(2.0) * bandwidth))) - math.log(terms.size)
-    smoothing = abs(wider - log_y_density)
+    # The bias is c h^2 to leading order, so doubling h^2 adds another c h^2.
+    wide_terms = log_terms(math.sqrt(2.0) * bandwidth)
+    correction = log_y_density - (float(logsumexp(wide_terms)) - math.log(terms.size))
+    log_y_density += correction
+    smoothing = abs(correction)
+    wide_weights = np.exp(wide_terms - wide_terms.max())
+    influence = 2.0 * weights / weights.mean() - wide_weights / wide_weights.mean()
+    sampling = math.sqrt(float(np.var(influence)) / _effective_size(influence, y))
+    if smoothing > sampling:
+        warnings.warn(
+            f"ampere's Savage-Dickey ratio at {dict(fixed)}: the smoothing part of its error "
+            f"({smoothing:.2g}) exceeds the sampling part ({sampling:.2g}), and it estimates a bias "
+            f"rather than bounding it, so the ratio may be off by more than its error. Run the "
+            f"sampler for longer, or estimate both evidences instead (bridge_evidence, or a "
+            f"nested engine).",
+            ResultsWarning,
+            stacklevel=2,
+        )
+    sides = np.mean(weights[..., None] * np.sign(z - z0), axis=(0, 1)) / weights.mean()
+    one_sided = 0.5 * (1.0 + float(np.abs(sides).max()))
+    if one_sided > MAX_ONE_SIDED:
+        warnings.warn(
+            f"ampere's Savage-Dickey ratio at {dict(fixed)}: {one_sided:.0%} of the density "
+            f"there comes from draws on one side of the value, so the posterior changes sharply "
+            f"within the kernel's width and the ratio may be off by several times its error. More "
+            f"draws help only slowly; estimate both evidences instead (bridge_evidence, or a "
+            f"nested engine).",
+            ResultsWarning,
+            stacklevel=2,
+        )
 
     declared = float(
         sum(np.sum(log_density(parameters[n].prior, np.asarray(v))) for n, v in fixed.items())

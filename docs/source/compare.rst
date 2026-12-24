@@ -171,7 +171,30 @@ When to trust each estimator
        parameters are fixed
      - The value is in the posterior's tail, where few draws set the density.
        Far enough out it is refused, and that refusal is itself a sign that the
-       data dislike the value
+       data dislike the value. The posterior changes sharply near the value: see
+       below
+
+**Savage–Dickey near a sharp feature.** The density is smoothed over a kernel's
+width, and part of the stated error is an estimate of the bias that causes. It is
+an estimate, not a bound. Where the parameter's posterior has a cliff (typically
+because another parameter's prior bound cuts it off) or far out in a tail, the
+ratio can be off by several stated errors, always in the same direction, and more
+draws help only slowly. Measured on a curved posterior with an exact answer, the
+root mean square deviation in units of the stated error was:
+
+=====================================  ==========  ==========
+fixed value                            1000 draws  4000 draws
+=====================================  ==========  ==========
+three points in the smooth bulk        0.9 to 1.0  0.9
+the peak beside a steep shoulder       1.4         1.4
+on the steep shoulder                  1.4         1.1
+just inside a cliff                    2.5         3.4
+=====================================  ==========  ==========
+
+The function warns when the smoothing part of the error exceeds the sampling part,
+and when more than 70 per cent of the density comes from one side of the value,
+which is what a cliff does. Take either warning seriously: run the sampler for
+longer, or estimate both evidences, by bridge or by a nested engine.
 
 Three more things hold for all of them:
 
@@ -219,9 +242,9 @@ The log Bayes factor in favour of fixing it:
 method           runs used                     ln BF  error
 ===============  ============================  =====  =====
 nested_sampling  dynesty, both models          3.96   0.59
-bridge           emcee, both models            4.41   0.01
-savage_dickey    dynesty, the free model only  4.33   0.06
-savage_dickey    emcee, the free model only    4.40   0.04
+bridge           emcee, both models            4.40   0.01
+savage_dickey    dynesty, the free model only  4.30   0.07
+savage_dickey    emcee, the free model only    4.38   0.05
 ===============  ============================  =====  =====
 
 They agree within their errors. Fixing a parameter at its true value
