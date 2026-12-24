@@ -2,10 +2,10 @@
 
 Simulation-based calibration and TARP (:mod:`ampere.results.calibration`) test a
 posterior's coverage *across the prior*. Neither asks whether the posterior
-returned for *this* observation reproduces it, and a posterior can contain the
-truth inside its credible intervals while being many times wider than the data
-allow -- an estimator that ignored most of the data, say. This module asks that
-question, for a run of any engine.
+returned for *this* observation reproduces it. This module asks that question,
+for a run of any engine. Its answer to a posterior that contains the truth but
+is far wider than the data allow is weaker than one might expect: see "What it
+cannot see" in :func:`predictive_check`.
 
 For each of a number of posterior draws ``theta`` two discrepancies are formed,
 
@@ -29,6 +29,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import types
+import warnings
 from collections.abc import Mapping
 from typing import Any
 
@@ -41,18 +42,29 @@ from ampere.core.simulate import Executor
 from .calibration import CALIBRATION_GROUP, CALIBRATION_SCHEMA_VERSION, PREDICTIVE_PREFIX
 from .derived import _require_same_problem
 from .emission import CHAIN_DIM, DRAW_DIM, LOG_LIKELIHOOD_GROUP, POSTERIOR_GROUP
+from .plots import ResultsWarning
 from .provenance import ATTR_PREFIX
 
 __all__ = [
+    "PREDICTIVE_FAILURE_FRACTION",
+    "PREDICTIVE_MIN_DRAWS",
     "PREDICTIVE_P_THRESHOLD",
     "PREDICTIVE_STREAM",
     "TOTAL_LABEL",
     "PredictiveCheck",
     "predictive_check",
+    "validate_predictive_inputs",
 ]
 
 #: A p-value below this is reported as ``overdispersed``.
 PREDICTIVE_P_THRESHOLD = 0.01
+
+#: With fewer usable draws than this no verdict is given: p is a multiple of
+#: ``1 / n_draws``, so below 100 draws only p = 0 would be under the threshold.
+PREDICTIVE_MIN_DRAWS = 100
+
+#: More than this fraction of the chosen draws left unscored is warned about.
+PREDICTIVE_FAILURE_FRACTION = 0.05
 
 #: The named random sub-stream (``lowering.md`` §9.2) used when no generator is
 #: given, distinct from the fit's and the calibration study's own.
@@ -60,6 +72,13 @@ PREDICTIVE_STREAM = "predictive_check"
 
 #: The label of the all-datasets entry beside the per-dataset ones.
 TOTAL_LABEL = "total"
+
+#: The ``description`` attribute of the stored ``predictive_excess`` variable.
+EXCESS_DESCRIPTION = (
+    "mean(D_obs) - min(D_obs) over the draws; about the number of free parameters "
+    "(ampere_predictive_free_parameters) for a roughly Gaussian posterior as narrow as the "
+    "data allow, far above it for a broader one; not a verdict"
+)
 
 #: Dimensions of the variables written into the ``calibration`` group.
 PREDICTIVE_DRAW_DIM = f"{PREDICTIVE_PREFIX}draw"
@@ -81,28 +100,66 @@ class PredictiveCheck:
     median_difference
         The median of ``D_obs - D_rep``.
     verdict
-        ``"ok"`` or ``"overdispersed"`` (p below :data:`PREDICTIVE_P_THRESHOLD`).
+        ``"ok"`` or ``"overdispersed"`` (p below :data:`PREDICTIVE_P_THRESHOLD`);
+        ``"inapplicable"`` when it is withheld for want of draws (fewer than
+        :data:`PREDICTIVE_MIN_DRAWS` usable), as a
+        :class:`~ampere.results.ConvergenceVerdict` is for too short a run.
+    excess
+        The mean of ``D_obs`` less its minimum over the draws: a number to
+        compare with `n_free`, without a verdict (see "The excess" in
+        :func:`predictive_check`).
     d_obs, d_rep
         The two discrepancies, one value per draw used.
+    n_free
+        The problem's number of free parameters.
     n_draws
         How many draws entered the check.
     n_failed
-        Draws left out because the model or the replicate could not be evaluated.
+        Draws left out because the model or the replicate could not be evaluated,
+        or because they lie outside the prior.
     """
 
     p_value: Mapping[str, float]
     median_difference: Mapping[str, float]
     verdict: Mapping[str, str]
+    excess: Mapping[str, float]
     d_obs: Mapping[str, np.ndarray]
     d_rep: Mapping[str, np.ndarray]
+    n_free: int
     n_draws: int
     n_failed: int
 
     def __repr__(self) -> str:
         parts = ", ".join(
-            f"{label}: p={p:.3g} ({self.verdict[label]})" for label, p in self.p_value.items()
+            f"{label}: p={p:.3g} ({self.verdict[label]}), excess={self.excess[label]:.3g}"
+            for label, p in self.p_value.items()
         )
-        return f"<PredictiveCheck {parts}; {self.n_draws} draw(s)>"
+        return (
+            f"<PredictiveCheck {parts}; {self.n_free} free parameter(s), {self.n_draws} draw(s), "
+            f"{self.n_failed} failed>"
+        )
+
+
+def validate_predictive_inputs(run: Any, problem: FittingProblem) -> list[str]:
+    """Refuse a run or problem a predictive check cannot use, before any work.
+
+    Shared by :func:`predictive_check` and
+    :meth:`ampere.inference.SBIEngine.calibrate`, which calls it before it
+    modifies the run. Returns the problem's contribution labels, and raises
+    :class:`~ampere.core.exceptions.ResultsError` if the problem is not the
+    run's, a label is the reserved :data:`TOTAL_LABEL`, or the run has no
+    posterior.
+    """
+    _require_same_problem(run, problem)
+    labels = list(problem.datasets.contribution_labels())
+    if TOTAL_LABEL in labels:
+        raise ResultsError(
+            f"a dataset or noise group is labelled {TOTAL_LABEL!r}, which names the "
+            f"all-datasets entry of a predictive check; relabel it."
+        )
+    if POSTERIOR_GROUP not in getattr(run, "children", {}):
+        raise ResultsError("this run has no 'posterior' group, so there are no draws to check.")
+    return labels
 
 
 def predictive_check(
@@ -114,7 +171,7 @@ def predictive_check(
     executor: Executor | None = None,
     chunk_size: int | None = None,
 ) -> PredictiveCheck:
-    """Does this posterior reproduce the observation it was fitted to?
+    """Check whether this posterior reproduces the observation it was fitted to.
 
     For each posterior draw the realised discrepancy
     ``D_obs = -2 log L(y_obs | theta)`` is compared with that of a replicated
@@ -127,7 +184,8 @@ def predictive_check(
     How to read the verdict
     -----------------------
     ``overdispersed`` means the draws fit the observation worse than their own
-    replicates (p below 0.01). Which of two things that is depends on the engine:
+    replicates (p below 0.01). There are three causes, and the engine says which
+    is likely:
 
     * from an **amortised, variational or otherwise approximate** posterior, it
       most often means a posterior wider than the data allow -- an
@@ -137,21 +195,89 @@ def predictive_check(
       budget does not describe these data. The residual and GP-localisation
       families (``diagnostics.md`` families B and C) say where. The verdict
       ``underfit`` is reserved for those families to claim; this function
-      never returns it.
+      never returns it;
+    * from an approximate posterior again, one that is **displaced (biased,
+      possibly over-confident)**: a posterior a tenth of the right width, ten
+      standard deviations from where it should be, has p = 0 as well, for all
+      that nothing about it is too wide.
+
+    Nor does ``ok`` exclude a posterior that is too narrow: one centred on the
+    right place fits the observation well, whatever its width. Coverage is what
+    :func:`~ampere.results.sbc` tests.
+
+    With fewer than 100 usable draws (:data:`PREDICTIVE_MIN_DRAWS`) the verdict
+    is withheld, as ``inapplicable``, with a
+    :class:`~ampere.results.ResultsWarning`; p is reported all the same. An
+    exact posterior over one parameter has p below 0.01 in about 17 % of cases
+    with 5 draws and 5 % with 20, against 1 % with 100.
 
     A p near 1 (the data fit better than replicates of them, usually overstated
     uncertainties) is reported in ``p_value`` but is not given its own verdict.
 
     What it cannot see
     ------------------
-    The p-value is conservative, being computed at draws conditioned on the
-    same data; it is close to uniform only when the parameters are few beside
-    the data points. For the same reason the check has limited power against a
-    posterior that is somewhat too wide: inflating a ``k``-parameter posterior's
-    covariance by a factor ``c`` raises ``D_obs - D_rep`` by about
-    ``(c - 1) k`` against a scatter of about ``sqrt(2 n)`` for ``n`` data
-    points, so a mild excess over few parameters and much data passes. ``ok``
-    is not a certificate.
+    The p-value is conservative, as posterior predictive p-values are in
+    general, being computed at draws conditioned on the same data: under a
+    correct model it gathers round 0.5 instead of being uniform. It is close to
+    uniform only when the parameters are few beside the data points (1 against
+    60 is; 6 against 60 already is not).
+
+    **A posterior far too wide in one parameter usually passes.** If one
+    direction is too wide by a factor ``r``, ``D_obs`` exceeds its minimum by
+    about ``r**2 z**2`` with ``z`` standard normal, and the draws near
+    ``z = 0`` fit well however large ``r`` is. So p falls only as
+    ``1 / r``, about ``0.33 (2 n)**0.25 / r`` for ``n`` data points, not as a
+    Gaussian tail. For a one-parameter linear Gaussian model, over 1000 data
+    sets:
+
+    ======  =====  ========  ==============
+    n       r      median p  verdict ``ok``
+    ======  =====  ========  ==============
+    100     6      0.21      98 %
+    100     23     0.058     90 %
+    100     125    0.011     54 %
+    1000    23     0.10      94 %
+    1000    125    0.018     68 %
+    ======  =====  ========  ==============
+
+    The case that motivated the check, a posterior that covers the truth and is
+    many times too wide, is therefore not met by the verdict alone. Power is
+    better when several parameters are too wide at once, since few draws are
+    then near the optimum in all of them. ``ok`` is not a certificate.
+
+    The excess
+    ----------
+    ``excess`` is ``mean(D_obs) - min(D_obs)`` over the draws. For a roughly
+    Gaussian posterior as narrow as the data allow it is about the number of
+    free parameters, ``n_free``, whatever the number of data points. Far above
+    that, the posterior is broader than the likelihood, which is the case p
+    misses: one parameter 23 times too wide gives about 530 instead of 1. It
+    does not respond to misspecification: a misspecified model with its exact
+    posterior has p near 0 and an excess still near ``n_free``. It is reported
+    as a number and enters no verdict. Read it with care:
+
+    * it means little for a strongly non-Gaussian posterior, and for a problem
+      with a latent Gaussian process or a population, where the effective number
+      of parameters is not the count of free ones; a parameter the prior
+      determines rather than the data adds less than one;
+    * the minimum over the draws stands in for the minimum over the parameters
+      and lies above it, so the excess reads low, the more so with few draws and
+      many parameters. For an exact Gaussian posterior and 500 draws it averages
+      4.8 for 5 parameters, 12 for 16 and 25 for 50. With 20 draws and 5
+      parameters it averages 4.0 and scatters between 2.9 and 5.2 (5 to 95 %);
+    * a posterior displaced from the best fit raises it too, its draws lying on
+      a slope of the likelihood rather than round its peak;
+    * ``n_free`` is the yardstick for the total. One dataset's entry is
+      smaller when the others constrain some of the parameters, and may be
+      larger when the datasets disagree;
+    * it is infinite if some draw gives the observation zero likelihood, and NaN
+      if all do.
+
+    It also judges only the draws it could score. A draw at which the model
+    fails, or which lies outside the prior, has no discrepancy and is left out,
+    and those are often a broad posterior's worst. More than 5 % of them left
+    out (:data:`PREDICTIVE_FAILURE_FRACTION`) is a
+    :class:`~ampere.results.ResultsWarning`.
 
     Cost
     ----
@@ -172,10 +298,13 @@ def predictive_check(
         The problem the run was over (checked by ``problem_hash``).
     draws
         How many posterior draws to use, taken without replacement across all
-        chains; a run holding fewer gives all it has.
+        chains; a run holding fewer gives all it has. At least 100 for a
+        verdict.
     rng
         Generator for the choice of draws and the replicates. By default the
-        problem's own ``"predictive_check"`` sub-stream.
+        problem's own ``"predictive_check"`` sub-stream, which advances with
+        use: two consecutive calls draw differently. Pass a seeded generator to
+        repeat a check.
     executor, chunk_size
         Passed to ``simulate_many`` (and ``evaluate_many``).
 
@@ -188,15 +317,7 @@ def predictive_check(
     """
     if int(draws) < 1:
         raise ResultsError(f"a predictive check needs at least one draw, got {draws}.")
-    _require_same_problem(run, problem)
-    labels = list(problem.datasets.contribution_labels())
-    if TOTAL_LABEL in labels:
-        raise ResultsError(
-            f"a dataset or noise group is labelled {TOTAL_LABEL!r}, which names the "
-            f"all-datasets entry of a predictive check; relabel it."
-        )
-    if POSTERIOR_GROUP not in getattr(run, "children", {}):
-        raise ResultsError("this run has no 'posterior' group, so there are no draws to check.")
+    labels = validate_predictive_inputs(run, problem)
     generator = problem.rng(PREDICTIVE_STREAM) if rng is None else rng
 
     group = run[POSTERIOR_GROUP].dataset
@@ -241,20 +362,47 @@ def predictive_check(
             f"is nothing to compare. problem.failure_summary() says why:\n"
             f"{problem.failure_summary()}"
         )
+    n_failed = int(len(chosen) - usable.sum())
+    if n_failed > PREDICTIVE_FAILURE_FRACTION * len(chosen):
+        warnings.warn(
+            f"{n_failed} of the {len(chosen)} posterior draws chosen for the predictive check "
+            f"could not be scored (the model failed there, or they lie outside the prior) and "
+            f"were left out, so the p-value and verdict describe only the others. The failures "
+            f"are themselves evidence of a posterior reaching where the model cannot go: "
+            f"compare the posterior's width with the range the model covers, see "
+            f"problem.failure_summary() for the reasons, and train or sample for longer, or "
+            f"restrict the prior to where the model works.",
+            ResultsWarning,
+            stacklevel=2,
+        )
     d_obs, d_rep = d_obs[usable], d_rep[usable]
     with np.errstate(invalid="ignore"):
         p_values = np.mean(d_rep >= d_obs, axis=0)
         medians = np.median(d_obs - d_rep, axis=0)
+        excesses = np.mean(d_obs, axis=0) - np.min(d_obs, axis=0)
     verdicts = ["overdispersed" if p < PREDICTIVE_P_THRESHOLD else "ok" for p in p_values]
+    n_usable = int(usable.sum())
+    if n_usable < PREDICTIVE_MIN_DRAWS:
+        verdicts = ["inapplicable"] * len(columns)
+        warnings.warn(
+            f"the predictive check had {n_usable} usable draw(s), fewer than the "
+            f"{PREDICTIVE_MIN_DRAWS} a verdict needs, so the verdict is withheld "
+            f"('inapplicable'); the p-value is reported but is coarse. Pass draws= at least "
+            f"{PREDICTIVE_MIN_DRAWS} on a run holding as many.",
+            ResultsWarning,
+            stacklevel=2,
+        )
 
     check = PredictiveCheck(
         p_value=_frozen({c: float(p) for c, p in zip(columns, p_values, strict=True)}),
         median_difference=_frozen({c: float(m) for c, m in zip(columns, medians, strict=True)}),
         verdict=_frozen(dict(zip(columns, verdicts, strict=True))),
+        excess=_frozen({c: float(e) for c, e in zip(columns, excesses, strict=True)}),
         d_obs=_frozen({c: d_obs[:, i].copy() for i, c in enumerate(columns)}),
         d_rep=_frozen({c: d_rep[:, i].copy() for i, c in enumerate(columns)}),
-        n_draws=int(usable.sum()),
-        n_failed=int(len(chosen) - usable.sum()),
+        n_free=int(problem.free_size),
+        n_draws=n_usable,
+        n_failed=n_failed,
     )
     _attach_check(
         run,
@@ -375,6 +523,11 @@ def _attach_check(
             one,
             np.asarray([check.median_difference[c] for c in columns]),
         ),
+        f"{PREDICTIVE_PREFIX}excess": (
+            one,
+            np.asarray([check.excess[c] for c in columns]),
+            {"description": EXCESS_DESCRIPTION},
+        ),
         f"{PREDICTIVE_PREFIX}verdict": (one, np.asarray([check.verdict[c] for c in columns])),
         f"{PREDICTIVE_PREFIX}chain_index": ((PREDICTIVE_DRAW_DIM,), chain_index.astype(np.int64)),
         f"{PREDICTIVE_PREFIX}draw_index": ((PREDICTIVE_DRAW_DIM,), draw_index.astype(np.int64)),
@@ -399,6 +552,7 @@ def _attach_check(
         {
             f"{ATTR_PREFIX}{PREDICTIVE_PREFIX}draws": int(check.n_draws),
             f"{ATTR_PREFIX}{PREDICTIVE_PREFIX}failures": int(check.n_failed),
+            f"{ATTR_PREFIX}{PREDICTIVE_PREFIX}free_parameters": int(check.n_free),
             f"{ATTR_PREFIX}{PREDICTIVE_PREFIX}threshold": float(PREDICTIVE_P_THRESHOLD),
             f"{ATTR_PREFIX}{PREDICTIVE_PREFIX}d_obs_source": source,
         }

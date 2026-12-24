@@ -225,14 +225,13 @@ from ampere.core.exceptions import OptionalDependencyError
 from ampere.core.simulate import ContextPrior, Executor, SimulationBatch
 from ampere.results.artefacts import ArtefactCacheWarning, ArtefactKey, ArtefactStore, artefact_key
 from ampere.results.calibration import (
-    CALIBRATION_GROUP,
     PARAMETER_DIM,
     SBI_ROUTE,
     TARP_LEVEL_DIM,
     attach_calibration,
     calibration_dataset,
 )
-from ampere.results.predictive import predictive_check
+from ampere.results.predictive import predictive_check, validate_predictive_inputs
 from ampere.results.provenance import ATTR_PREFIX, canonical_json, hash_of
 from ampere.results.training import append_training_set, write_training_set
 
@@ -2211,14 +2210,15 @@ class SBIEngine(Engine):
             it (a check already in the run's group is then kept). It uses the
             run's draws, not *posterior* or *context*, and this engine's
             problem, ``executor``, ``chunk_size`` and ``predictive_check``
-            sub-stream. A run over a different problem is refused by the
-            check's own ``problem_hash`` test; the calibration is already in
-            the run's group by then. The cost is one simulation per draw,
+            sub-stream. A run it cannot use (over a different problem, or
+            without a posterior) is refused before anything is computed or
+            attached. The cost is one simulation per draw,
             plus one likelihood evaluation per draw for an unscored run
             (``run(score=False)``), pooled through the executor.
         predictive_draws
             How many of the run's posterior draws the predictive check uses;
-            a run holding fewer gives all it has.
+            a run holding fewer gives all it has, and with fewer than 100 the
+            check gives a p-value but no verdict.
 
         Returns
         -------
@@ -2226,8 +2226,9 @@ class SBIEngine(Engine):
             The ``calibration`` group: ``ranks``, ``coverage``, ``ks_pvalue``,
             ``c2st_ranks``, and — with *tarp* — ``tarp_coverage`` on its own
             credibility grid, with the checks' scalar verdicts on the attrs.
-            When the predictive check ran, this is the run's ``calibration``
-            group as stored, so it holds the ``predictive_*`` variables too.
+            The calibration alone: the predictive check's ``predictive_*``
+            variables are a fact about one run and live only in the
+            ``calibration`` group of the run given by *attach_to*.
 
         Raises
         ------
@@ -2237,7 +2238,9 @@ class SBIEngine(Engine):
             in the calibration batch failed; or if *predictive* is ``True``
             with no *attach_to*.
         ampere.core.exceptions.ResultsError
-            If the predictive check refuses the run given by *attach_to*.
+            If the predictive check refuses the run given by *attach_to*, which
+            is then unmodified; or if none of its draws could be scored, which
+            is only known once the calibration has been attached.
         """
         if predictive and attach_to is None:
             raise EngineError(
@@ -2250,6 +2253,8 @@ class SBIEngine(Engine):
             raise EngineError(
                 f"a predictive check needs at least one draw, got {predictive_draws}."
             )
+        if check_predictive:
+            validate_predictive_inputs(attach_to, self.problem)
         sbi_package, torch = _require_sbi()
         target = self.posterior if posterior is None else posterior
         # W3.4: a rejection-sampled TMNRE posterior is the wrong object to run
@@ -2415,7 +2420,6 @@ class SBIEngine(Engine):
                     executor=self.executor,
                     chunk_size=self.chunk_size,
                 )
-            return attach_to[CALIBRATION_GROUP].to_dataset()
         return result
 
     def _truncated_theta(self, count: int, *, unconstrained: bool = False) -> np.ndarray:

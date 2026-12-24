@@ -803,13 +803,25 @@ and a coverage curve, not a deficiency map.)*
 *(**Added W8.17**. SBC and TARP test coverage across the prior; neither asks
 whether the posterior returned for one observation reproduces it.
 `ampere.results.predictive_check` does, for any engine, by the realised
-discrepancy `-2 log L` of the data against that of replicates at the same
-draws (`results.md` §7). It lives with this family because it judges the
-inference, and it declines `AnomalyScore` for the same reason as the rank
-table. A p below 0.01 is reported `overdispersed`. From a converged exact
-engine the same number is misspecification, which families B and C localise;
-the verdict `underfit` is reserved for them. `SBIEngine.calibrate(attach_to=)`
-calls it by default on the attached run.)*
+discrepancy `-2 log L` of the data against that of replicates at the same draws
+(`results.md` §7). It lives with this family because it judges the inference,
+and it declines `AnomalyScore` for the same reason as the rank table. A p below
+0.01 is reported `overdispersed`; with fewer than 100 usable draws the verdict
+is withheld (`inapplicable`), with a warning. From a converged exact engine the
+same number is misspecification, which families B and C localise; the verdict
+`underfit` is reserved for them. A displaced posterior (biased, possibly
+over-confident) is reported `overdispersed` too, and `ok` does not exclude a
+too-narrow posterior that happens to be centred.
+`SBIEngine.calibrate(attach_to=)` calls it by default on the attached run.
+Posterior predictive p-values are conservative in general, and this one is near
+uniform only for few parameters beside the data. The verdict is weak against a
+posterior too wide in a single direction: p falls only as the inverse of the
+width ratio, about `0.33 (2n)^(1/4) / r`, so one 23 times too wide over 100 to
+1000 points is `ok` for about nine data sets in ten. The check also reports,
+without a verdict, the excess `mean(D_obs) - min(D_obs)` over the draws, which
+is about the number of free parameters for a roughly Gaussian posterior as
+narrow as the data allow, far above it for a broader one, and unmoved by
+misspecification.)*
 
 **On evolution generally** (Peter's second point): diagnostics are
 expected to grow as the field produces new ones. This document's structure

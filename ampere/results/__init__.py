@@ -191,6 +191,8 @@ from .population import (
     runs_from_netcdf_directory,
 )
 from .predictive import (
+    PREDICTIVE_FAILURE_FRACTION,
+    PREDICTIVE_MIN_DRAWS,
     PREDICTIVE_P_THRESHOLD,
     PREDICTIVE_STREAM,
     PredictiveCheck,
@@ -284,6 +286,8 @@ __all__ = [
     "POSTERIOR_GROUP",
     "POSTERIOR_PREDICTIVE_GROUP",
     "PREDICTIONS_GROUP",
+    "PREDICTIVE_FAILURE_FRACTION",
+    "PREDICTIVE_MIN_DRAWS",
     "PREDICTIVE_P_THRESHOLD",
     "PREDICTIVE_STREAM",
     "PROVENANCE_SCHEMA_VERSION",

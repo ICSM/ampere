@@ -397,19 +397,29 @@ def attach_calibration(tree: Any, calibration: Any) -> Any:
     under one name is not a thing xarray can do anyway. The one exception
     (**W8.17**): a posterior predictive check already in the group is carried
     over, since it is a different question about the same run and is not
-    recomputed by a calibration.
+    recomputed by a calibration. For the same reason a predictive check in
+    *calibration* itself (the group of another run, say) is left out: it is
+    about the run it was made for.
     """
     xarray = _require_xarray()
+    calibration = _without_predictive(calibration)
     if CALIBRATION_GROUP in getattr(tree, "children", {}):
         calibration = _keep_predictive(tree[CALIBRATION_GROUP].dataset, calibration)
     tree[CALIBRATION_GROUP] = xarray.DataTree(calibration)
     return tree
 
 
+def _without_predictive(calibration: Any) -> Any:
+    """*calibration* without any predictive-check variable, coordinate or attribute."""
+    marker = f"{ATTR_PREFIX}{PREDICTIVE_PREFIX}"
+    dims = [dim for dim in calibration.dims if str(dim).startswith(PREDICTIVE_PREFIX)]
+    stripped = calibration.drop_dims(dims)
+    stripped.attrs = {k: v for k, v in calibration.attrs.items() if not str(k).startswith(marker)}
+    return stripped
+
+
 def _keep_predictive(existing: Any, incoming: Any) -> Any:
-    """*incoming* with *existing*'s predictive-check variables, where it has none."""
-    if any(str(name).startswith(PREDICTIVE_PREFIX) for name in incoming.data_vars):
-        return incoming
+    """*incoming*, which has no predictive check, with *existing*'s."""
     kept = [str(name) for name in existing.data_vars if str(name).startswith(PREDICTIVE_PREFIX)]
     if not kept:
         return incoming

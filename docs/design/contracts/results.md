@@ -657,14 +657,21 @@ replicate drawn by `simulate_many` and scored from that simulation's own
 prediction. Entries are the problem's contribution labels plus `total`.
 Variables: `predictive_d_obs` and `predictive_d_rep` over
 `(predictive_draw, predictive_dataset)`; `predictive_p_value`
-(`P(D_rep >= D_obs)`), `predictive_median_difference` and `predictive_verdict`
-(`ok`, or `overdispersed` below 0.01) over `predictive_dataset`;
+(`P(D_rep >= D_obs)`), `predictive_median_difference`, `predictive_excess` and
+`predictive_verdict` (`ok`, or `overdispersed` below 0.01; `inapplicable` with
+fewer than 100 usable draws) over `predictive_dataset`;
 `predictive_chain_index` and `predictive_draw_index` naming the draws used.
-Attributes: `ampere_predictive_draws`, `_failures`, `_threshold` and
-`_d_obs_source`. The variable list was already open, so
+Attributes: `ampere_predictive_draws`, `_failures`, `_free_parameters`,
+`_threshold` and `_d_obs_source`. The variable list was already open, so
 `ampere_calibration_schema_version` stays 1. `attach_calibration` carries an
-existing predictive check over when it replaces the group. The randomness is
-the sub-stream `"predictive_check"`.)*
+existing predictive check over when it replaces the group, and never takes one
+from the dataset it is given: a run's check is its own. The randomness is the
+sub-stream `"predictive_check"`. The p-value is conservative, as posterior
+predictive p-values are in general. The verdict does not certify the width: a
+posterior far too wide in one parameter usually passes (`diagnostics.md` §11).
+`predictive_excess`, `mean(D_obs) - min(D_obs)` over the draws, is reported for
+that case without a verdict, to be compared with
+`ampere_predictive_free_parameters`.)*
 
 *(**Added W3.4**, 2026-09-09: a fifth reserved group, `marginals`, and it is
 the one that does **not** follow the rule above — a TMNRE run stores it by

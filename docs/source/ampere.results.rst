@@ -121,6 +121,8 @@ observation rather than across the prior (:doc:`sbi`), written into the same
 group and drawn by :func:`~ampere.results.plot_predictive_check`.
 
 .. autodata:: ampere.results.predictive.PREDICTIVE_P_THRESHOLD
+.. autodata:: ampere.results.predictive.PREDICTIVE_FAILURE_FRACTION
+.. autodata:: ampere.results.predictive.PREDICTIVE_MIN_DRAWS
 .. autodata:: ampere.results.predictive.PREDICTIVE_STREAM
 .. autodata:: ampere.results.predictive.TOTAL_LABEL
 .. autodata:: ampere.results.calibration.CALIBRATION_STREAM

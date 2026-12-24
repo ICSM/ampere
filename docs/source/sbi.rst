@@ -399,9 +399,7 @@ Does the posterior reproduce this observation?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Calibration averages over the prior. It does not ask whether the posterior you
-got for *your* data reproduces them, and a posterior can hold the truth inside
-its 68 % interval while being twenty times wider than the data allow, as an
-under-trained network that used little of a spectrum does.
+got for *your* data reproduces them.
 :func:`~ampere.results.predictive_check` asks that question of any engine's
 run::
 
@@ -415,7 +413,10 @@ simulated at the same draw, noise and stochastic scatter included. The
 p-value is the fraction of draws whose replicate is at least as discrepant;
 below 0.01 the verdict is ``overdispersed``, per dataset and in total, and the
 result is kept in the run's ``calibration`` group. From a converged exact
-sampler the same small p-value means misspecification instead. The check costs
+sampler the same small p-value means misspecification instead. A third cause is
+a displaced posterior (biased, possibly over-confident), which misses the best
+fit however narrow it is; and ``ok`` does not exclude a too-narrow posterior
+that happens to be centred. The check costs
 one simulation per draw (pass ``executor=`` to pool them), and an unscored run
 (``run(score=False)``) pays one likelihood evaluation per draw besides.
 ``calibrate(attach_to=run)`` runs it for you, with the engine's executor:
@@ -423,10 +424,39 @@ pass ``predictive=False`` to leave it out, or ``predictive_draws=`` to change
 the number of draws. Without ``attach_to`` there is no run to check, so
 nothing runs.
 
-It only sees excess that is large against the noise in ``D``: inflating a
-``k``-parameter posterior's covariance by ``c`` adds about ``(c - 1) k`` to
-``D_obs``, against a scatter of about ``sqrt(2 n)`` over ``n`` data points. An
-``ok`` is not a certificate.
+Draws the model fails at, or that lie outside the prior, cannot be scored and
+are left out (``check.n_failed``). Above 5 % of the draws that is a warning:
+a posterior reaching where the model cannot go is itself a finding. With fewer
+than 100 usable draws the verdict is withheld (``inapplicable``), with a
+warning, and only p is reported.
+
+Posterior predictive p-values are conservative in general, the draws having seen
+the same data: with a correct model they gather round 0.5 rather than being
+uniform, the more so the more parameters there are beside the data points.
+
+An ``ok`` is not a certificate, and in particular **a posterior far too wide in
+one parameter usually passes**. Some of its draws always land near the best fit
+and reproduce the data well, so with one direction too wide by a factor
+:math:`r` the p-value falls only as :math:`1/r`, about
+:math:`0.33\,(2n)^{1/4}/r` over :math:`n` data points. For a one-parameter
+linear Gaussian model and a posterior 23 times too wide, the median p is 0.058
+at 100 points and 0.10 at 1000, and the verdict is ``ok`` for 90 % and 94 % of
+data sets; at 125 times too wide and 100 points it is still ``ok`` for 54 %. A
+network that is badly under-trained in one parameter is therefore not reliably
+caught by the verdict. Several parameters too wide at once are easier to see,
+because few draws are then near the best fit in all of them.
+
+``check.excess["total"]`` is a second number to look at for that case. It is the
+mean of :math:`D` over the draws less its minimum, and for a roughly Gaussian
+posterior as narrow as the data allow it is about the number of free parameters
+(``check.n_free``), whatever the number of data points. Far above that, the
+posterior is broader than the likelihood: 23 times too wide in one parameter
+gives about 530 instead of 1. It does not respond to misspecification, and no
+verdict is drawn from it. It is unreliable for strongly non-Gaussian posteriors
+and for latent Gaussian processes and populations, whose effective number of
+parameters is not the count of free ones. The minimum is only over the draws, so
+the excess reads low with many parameters or few draws (for an exact posterior
+and 500 draws, 12 for 16 parameters and 25 for 50) and is noisy with few draws.
 
 The exact posterior of a 16-parameter linear model over 32 points (first), and
 the same posterior with nine times the covariance (second); the dashed line is
