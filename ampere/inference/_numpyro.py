@@ -148,7 +148,7 @@ class NumpyroEngine(Engine):
     ...     )],
     ...     seed=20260910,
     ... )
-    >>> run = NumpyroEngine(problem, method="sa").run(draws=500, warmup=2000, thin=5)
+    >>> run = NumpyroEngine(problem, method="sa").run(draws=500, warmup=2000, thin=5, chains=2)
     >>> run.attrs["ampere_engine"], run.attrs["ampere_numpyro_method"]
     ('numpyro', 'sa')
     >>> bool(abs(float(run["posterior"]["model.norm"].mean()) - 2.0) < 0.1)
@@ -286,7 +286,8 @@ class NumpyroEngine(Engine):
             ``sa``, ``barker``: adaptation steps per chain, discarded. Defaults
             to ``draws * thin``. For ``sa`` it wants to be large.
         chains
-            ``sa``, ``barker``: independent chains, run one after another.
+            ``sa``, ``barker``: independent chains, run one after another. With one
+            chain R-hat is undefined and the convergence check says so.
         thin
             ``sa``, ``barker``: keep every *thin*-th state after warm-up, so
             ``draws * thin`` steps are taken per chain.
