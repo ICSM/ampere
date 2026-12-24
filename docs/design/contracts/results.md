@@ -717,6 +717,27 @@ ampere file's group is what is described here. No schema bump: a new group
 that no run stores by default, and no root attribute (as for `calibration`
 and `marginals`).
 
+*(**Added W8.6**)* **Comparing runs.** `ampere.results.compare` reads several
+runs at once, and stores nothing in any of them unless `attach_evidence` is
+called. The rules a reader can rely on:
+
+- `evidence_table(runs)` accepts any run carrying §9's evidence triple, and
+  compares runs only if their `ampere_data_hash` agree; a disagreement is
+  refused naming the runs and the datasets.
+- `bridge_evidence(run, problem)` needs `posterior`, `sample_stats.log_prior` and
+  `sample_stats.log_likelihood`, the problem (by `ampere_problem_hash`) and
+  `ampere_approximation == "none"`. `savage_dickey(run, problem, narrow)` needs
+  `posterior`, the same two conditions, and a narrower problem over the same data
+  whose likelihood and prior match the wider one's at the fixed values.
+- `average_predictives(table, runs)` returns a tree of its own, not a run: one
+  chain of `posterior_predictive` or `predictions` in that group's usual layout,
+  with a `model` coordinate along `draw` naming each draw's model, beside
+  `observed_data` and `constant_data`. It has no `posterior`, and its attributes
+  are `ampere_data_hash`, `ampere_dataset_labels` and `ampere_model_average` (the
+  model probabilities, as canonical JSON).
+
+No schema bump: no group or attribute of an emitted run changes.
+
 ## 8. The plotting surface
 
 Six functions, each taking the emitted run and nothing else. *(Amended W3.6: eight — `diagnostics.md` §11's family D landed with two more, and they take either the emitted run or the `calibration` group on its own, since a study computed and not yet attached is still a thing worth drawing.)*
@@ -1025,6 +1046,17 @@ ruled by Peter 2026-09-10 on the inference-extensions memo §5, §7.1–7.2)*.
   attribute name; the engine's own spelling stays too
   (`ampere_dynesty_logz`/`_logzerr`), unrenamed, for a reader who already
   knows to look for it.
+
+  *(Amended W8.6.)* The vocabulary of `ampere_evidence_method` is closed and
+  defined once, in `ampere.results.compare`: `EVIDENCE_METHODS` holds
+  `"nested_sampling"`, `"bridge"`, `"savage_dickey"` and `"harmonic"` (the last
+  reserved for the learnt harmonic mean, not implemented), and
+  `PLANNED_EVIDENCE_METHODS` the words named for later producers,
+  `"importance_sampling"` and `"enfr"`. A new producer adds its word there. The
+  triple need no longer come from the engine: `attach_evidence(run, evidence)`
+  writes an estimate made afterwards from the stored draws, refusing one for
+  another problem and refusing to replace an existing one unless told to. A
+  reader takes the three attributes together or not at all.
 
 None of the four is an input to `problem_fingerprint` — each describes how a
 run was produced, not what problem it was over — but the schema constant is,

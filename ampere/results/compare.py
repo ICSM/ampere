@@ -482,7 +482,7 @@ def bridge_evidence(
         Z \leftarrow \frac{\frac{1}{N_2}\sum_{g} l / (s_1 l + s_2 Z)}
                           {\frac{1}{N_1}\sum_{\mathrm{post}} 1 / (s_1 l + s_2 Z)}.
 
-    The error is the relative root mean square error of Fruehwirth-Schnatter
+    The error is the relative root mean square error of Frühwirth-Schnatter
     (2004), the two averages' Monte Carlo variances added, with the posterior
     one divided by the effective number of draws. It cannot know about a mode
     the sampler never found.

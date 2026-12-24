@@ -1,0 +1,253 @@
+Comparing models
+================
+
+You have fitted the same data with two or more models and want to know which of
+them the data support. The Bayesian answer is a ratio of **evidences**. A
+model's evidence, :math:`Z = p(y \mid M)`, is its likelihood averaged over its
+prior; the ratio of two is the **Bayes factor**, which multiplies whatever odds
+you gave the models beforehand. A model is charged for prior volume the data
+rule out, so an extra parameter has to earn its place.
+
+The functions on this page are all in :mod:`ampere.results` and work on runs
+you already have, including ones read back from netCDF.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 32 34 34
+
+   * - You have
+     - Use
+     - It needs
+   * - Runs from a nested engine
+     - :func:`~ampere.results.evidence_table`
+     - Nothing more: the evidence is stored in the run
+   * - A run from emcee, zeus or NUTS
+     - :func:`~ampere.results.bridge_evidence`
+     - The problem, and one model evaluation per proposal draw
+   * - Two models, one of which is the other with parameters held fixed
+     - :func:`~ampere.results.savage_dickey`
+     - A run of the wider model only, and both problems
+   * - Several models, and a prediction to make
+     - :func:`~ampere.results.average_predictives`
+     - A table, and each run's stored predictions
+
+The table
+---------
+
+.. code-block:: python
+
+   from ampere.inference import DynestyEngine
+   from ampere.results import evidence_table
+
+   table = evidence_table({
+       "one component": DynestyEngine(problem_1).run(),
+       "two components": DynestyEngine(problem_2).run(),
+   })
+   print(table)
+   table.bayes_factor("two components", "one component")
+
+The table takes any run that carries ``ampere_log_evidence``,
+``ampere_log_evidence_err`` and ``ampere_evidence_method``, whichever engine
+wrote them, and prints the method beside the value. It gives the log Bayes
+factors against the best model (or the ``reference=`` you name) and the
+posterior probability of each model, with the evidences' errors propagated to
+both. The models are equally probable beforehand unless you pass
+``prior_probabilities=``.
+
+**Runs over different data are refused.** Evidences are comparable only if every
+model was asked about the same numbers, so the runs must share a data hash. A
+changed mask, uncertainty or dataset label is a difference; the message names
+the dataset.
+
+**The prior is part of the model.** Doubling the width of a uniform prior
+that the data already constrain costs :math:`\ln 2` in :math:`\ln Z` and changes
+nothing about the posterior. If a prior range was chosen for convenience, the
+Bayes factor inherits that choice; quote it with the prior, and vary the prior to
+see how much it matters. If your parameters have no physical meaning and their
+priors no justification, predictive measures such as ArviZ's leave-one-out
+cross-validation are the better question (every ampere run is an ArviZ
+``DataTree``).
+
+Bridge sampling: an evidence from posterior draws
+-------------------------------------------------
+
+.. code-block:: python
+
+   from ampere.results import attach_evidence, bridge_evidence
+
+   evidence = bridge_evidence(run, problem)
+   evidence.log_evidence, evidence.log_evidence_err
+
+   evidence_table({"one component": evidence, "two components": nested_run})
+   attach_evidence(run, evidence)      # optional: store it in the run
+
+This is the iterative optimal bridge of Meng and Wong (1996). It fits a normal
+distribution to half of the run's draws, in the coordinates where every
+parameter is unbounded, draws from it, and combines the posterior density of
+those draws with that of the other half. It is applied to one model at a time,
+so the models need share nothing but the data.
+
+It uses each stored draw's ``log_prior`` and ``log_likelihood``, which every
+engine stores, and evaluates the model only at the proposal's draws (at most
+5000 by default; ``executor=`` spreads them over processes). A run stored
+without those columns is refused, and so is one whose draws come from an
+approximation (variational, Laplace, Pathfinder or simulation-based).
+
+Savage–Dickey: is this parameter needed?
+----------------------------------------
+
+If the narrower model is the wider one with a parameter fixed, the Bayes factor
+is the wider model's posterior density at that value over its prior density
+there. Nothing else has to be sampled:
+
+.. code-block:: python
+
+   from ampere.results import savage_dickey
+
+   result = savage_dickey(wide_run, wide_problem, narrow_problem)
+   result.log_bayes_factor             # positive favours the fixed value
+   result.fixed                        # {"model.index": 2.0}
+
+   # With the wider model's evidence known, the narrower one's follows.
+   evidence_table({"free": wide_run, "fixed": result.evidence(wide_run)})
+
+The parameters tested, and their values, are read off the two problems. For a
+component the narrower model lacks altogether, say which value of the wider
+model's parameter it corresponds to: ``at={"model.offset": 0.0}``.
+
+That the models really are nested is checked at a few stored draws: with the
+parameter at the fixed value, the two problems must give the same likelihood and
+the same prior for everything else. The function also refuses a value at the edge of the prior
+(an amplitude of zero under a prior that starts at zero, for instance), a
+parameter with a hierarchical prior, and a value that hardly any draws reach. In
+each case the way out is to estimate both evidences instead.
+
+Averaging predictions over models
+---------------------------------
+
+When no model wins outright, choosing one understates your uncertainty.
+:func:`~ampere.results.average_predictives` draws from the mixture of the
+models' predictions, each weighted by its probability:
+
+.. code-block:: python
+
+   from ampere.results import (
+       add_posterior_predictive, average_predictives, plot_posterior_predictive,
+   )
+
+   runs = {"one component": run_1, "two components": run_2}
+   add_posterior_predictive(run_1, problem_1)
+   add_posterior_predictive(run_2, problem_2)
+   average = average_predictives(evidence_table(runs), runs)
+   plot_posterior_predictive(average.tree)
+
+``group="predictions"`` averages the noise-free predictions of
+:func:`~ampere.results.add_predictions` instead.
+
+When to trust each estimator
+----------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 40 40
+
+   * - Method
+     - Trust it when
+     - Be careful when
+   * - ``nested_sampling``
+     - Always the first choice for a new problem, and the only one here that
+       looks for separate modes
+     - The model is slow or has many parameters. The error is often a few tenths
+       of a nat, so a Bayes factor near one needs more live points or a bridge
+   * - ``bridge``
+     - The chains have converged and the posterior has one mode, roughly normal
+       in the unbounded coordinates. Then it is much more precise than nested
+       sampling
+     - The sampler missed a mode: the bridge cannot know, and its error will not
+       say so. A strongly curved or heavy-tailed posterior gives a large error
+       and, above 0.3, a warning
+   * - ``savage_dickey``
+     - The fixed value lies among the wider run's draws, and one or two
+       parameters are fixed
+     - The value is in the posterior's tail, where few draws set the density.
+       Far enough out it is refused, and that refusal is itself a sign that the
+       data dislike the value
+
+Three more things hold for all of them:
+
+* **An error bar is the estimator's, not the model's.** It says how well
+  :math:`Z` was computed, and nothing about whether either model is any good.
+  Two poor models still have a Bayes factor. Look at the residuals first
+  (:doc:`reading_the_diagnostics`).
+* **The likelihood's level must be exact.** A posterior does not care about a
+  constant in the likelihood; an evidence does. A likelihood whose level is
+  approximate should not feed a comparison. The case to know about is a
+  moment-matched Student-t, as in ``FixedCovarianceNoise(family="student_t")``
+  with independent errors, whose level is off by up to a few tenths of a nat
+  when the degrees of freedom are few. The same goes for a surrogate likelihood
+  learned by simulation-based inference.
+* **Errors are combined as if independent.** A Bayes factor between a model and
+  one whose evidence was derived from it by ``result.evidence(...)`` therefore
+  has too large an error in the table; the Savage–Dickey result has the
+  direct one.
+
+Methods to come
+~~~~~~~~~~~~~~~
+
+``ampere_evidence_method`` has a fixed vocabulary
+(``ampere.results.EVIDENCE_METHODS``), and three of its words are reserved for
+estimators that this version does not provide:
+
+* ``harmonic``: the learnt harmonic mean, from posterior draws alone, planned
+  behind an optional extra. :func:`~ampere.results.harmonic_evidence` says so and
+  points to the bridge.
+* ``importance_sampling``: an amortised posterior used as the proposal against the
+  exact likelihood.
+* ``enfr``: an evidence learned from simulations, for models with no likelihood,
+  recorded with the validation it passed.
+
+Three estimators on one problem
+-------------------------------
+
+The test suite holds the estimators to the closed form of a linear Gaussian
+model, and to each other on the toy of :doc:`m2_misspecification`: its
+absorption-line spectrum (200 points, no deviation, the standard likelihood)
+fitted with the continuum slope free and with the slope fixed at its true value.
+The log Bayes factor in favour of fixing it:
+
+===============  ============================  =====  =====
+method           runs used                     ln BF  error
+===============  ============================  =====  =====
+nested_sampling  dynesty, both models          3.96   0.59
+bridge           emcee, both models            4.41   0.01
+savage_dickey    dynesty, the free model only  4.33   0.06
+savage_dickey    emcee, the free model only    4.40   0.04
+===============  ============================  =====  =====
+
+They agree within their errors. Fixing a parameter at its true value
+is rewarded by about :math:`e^{4.4} \approx 80`, which is the price of the wide
+prior on the slope.
+
+Does the evidence find the right model?
+---------------------------------------
+
+**This table has not been measured yet.** It will count, over 20 noise
+realisations at each strength, how often the evidence prefers the flexible
+likelihood to the standard one when the data contain a fringe the model does not
+know about. With no fringe the standard likelihood generated the data and should
+win; with a strong one the flexible likelihood should.
+
+==========  =============  ==================  ============  ============
+fringe      fringe/noise   flexible preferred  median ln BF  median error
+==========  =============  ==================  ============  ============
+0           0              pending             pending       pending
+0.005       0.5            pending             pending       pending
+0.01        1              pending             pending       pending
+0.025       2.5            pending             pending       pending
+0.07        7              pending             pending       pending
+==========  =============  ==================  ============  ============
+
+The command that prints it, in this form (about 25 s a realisation, so some 40
+minutes in all)::
+
+    python -m examples.m2_misspecification.compare_models

@@ -300,7 +300,8 @@ and **imports no backend**, in any module, at any depth. Nine engines ship
    * - :class:`~ampere.inference.DynestyEngine`
      - base install
      - Nested sampling. Multimodal posteriors, and the only one of the six
-       that yields a marginal likelihood — so model comparison.
+       that estimates the marginal likelihood as it samples (:doc:`compare`
+       gets one from the others' draws).
    * - :class:`~ampere.inference.ZeusEngine`
      - ``zeus`` extra
      - Ensemble slice sampling.
