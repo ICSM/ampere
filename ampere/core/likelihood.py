@@ -53,12 +53,13 @@ doctest.
 from __future__ import annotations
 
 import abc
+import copy
 import dataclasses
 import enum
 import functools
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 import astropy.units as u
 import numpy as np
@@ -183,6 +184,9 @@ __all__ = [
     "registered_quasiseparable_terms",
     "term_provenance_entries",
 ]
+
+if TYPE_CHECKING:
+    from .fixed_covariance import FixedCovarianceNoise
 
 _LOG_2PI = math.log(2.0 * math.pi)
 
@@ -758,6 +762,21 @@ class GPSolver(abc.ABC):
             f"until then use DenseGP, which computes the same quantity exactly."
         )
 
+    def with_fixed_covariance(self, matrix: np.ndarray) -> GPSolver:
+        """This strategy solving ``Σ + K + diag(variance)``, with ``Σ`` given (**W8.16**).
+
+        *matrix* is a :class:`~ampere.core.FixedCovarianceNoise`'s covariance
+        on the retained samples. The default refuses: an arbitrary matrix has
+        neither the semiseparable structure nor the reduced rank a fast
+        strategy is fast because of. The dense solvers override it.
+        """
+        del matrix
+        raise LikelihoodError(
+            f"{self.NAME} cannot add a FixedCovarianceNoise to its kernel: a covariance table has "
+            f"no quasiseparable or reduced-rank structure for it to exploit, and dropping the "
+            f"table would score a different likelihood. Use DenseGP."
+        )
+
     @abc.abstractmethod
     def log_marginal_likelihood(
         self,
@@ -833,6 +852,28 @@ class GPSolver(abc.ABC):
         return f"{type(self).__name__}()"
 
 
+#: The instance attribute a dense solver keeps a fixed covariance under. An
+#: attribute and not a dataclass field: ``Likelihood.to_spec`` records a solver's
+#: fields, and the matrix is content, which provenance fingerprints as a buffer.
+_FIXED_COVARIANCE_ATTRIBUTE = "_fixed_covariance"
+
+
+def attach_fixed_covariance[SolverT: GPSolver](solver: SolverT, matrix: np.ndarray) -> SolverT:
+    """A copy of a dense *solver* carrying *matrix* beside its kernel (**W8.16**).
+
+    Shared by every backend's ``DenseGP``, whose covariance assembly adds
+    :func:`fixed_covariance_of`. The original is untouched.
+    """
+    attached = copy.copy(solver)
+    object.__setattr__(attached, _FIXED_COVARIANCE_ATTRIBUTE, matrix)
+    return attached
+
+
+def fixed_covariance_of(solver: GPSolver) -> np.ndarray | None:
+    """The matrix :func:`attach_fixed_covariance` gave *solver*, or ``None``."""
+    return getattr(solver, _FIXED_COVARIANCE_ATTRIBUTE, None)
+
+
 @dataclasses.dataclass(frozen=True)
 class DenseGP(GPSolver):
     """Exact O(N³) dense Cholesky. The correctness anchor for every other solver.
@@ -864,6 +905,10 @@ class DenseGP(GPSolver):
         if not math.isfinite(self.jitter) or self.jitter < 0.0:
             raise LikelihoodError(f"DenseGP's jitter must be finite and >= 0, got {self.jitter!r}.")
 
+    def with_fixed_covariance(self, matrix: np.ndarray) -> DenseGP:
+        """A copy whose covariance is ``Σ + K + diag(variance)`` (**W8.16**)."""
+        return attach_fixed_covariance(self, matrix)
+
     def _factor(
         self,
         kernel: Kernel,
@@ -872,6 +917,9 @@ class DenseGP(GPSolver):
         values: Mapping[str, Any],
     ) -> tuple[np.ndarray, bool]:
         covariance = kernel.matrix(coordinates, coordinates, values)
+        fixed = fixed_covariance_of(self)
+        if fixed is not None:
+            covariance = covariance + fixed
         total = covariance + np.diag(variance + self.jitter**2)
         if not np.all(np.isfinite(total)):
             raise LikelihoodError(
@@ -988,6 +1036,9 @@ class DenseGP(GPSolver):
     ) -> np.ndarray:
         points = _as_points(coordinates, "data coordinates")
         covariance = kernel.matrix(points, points, values)
+        fixed = fixed_covariance_of(self)
+        if fixed is not None:
+            covariance = covariance + fixed
         if not np.all(np.isfinite(covariance)):
             raise LikelihoodError(
                 "the kernel matrix K contains non-finite entries, so the whitening transform "
@@ -2008,6 +2059,15 @@ class NoiseModel(Parameterised, abc.ABC):
     #: Which rung of the capability ladder supplies it (W2.12's fourth flag).
     BACKEND: ClassVar[str] = "reference"
 
+    @property
+    def fixed_covariance(self) -> FixedCovarianceNoise | None:
+        """The covariance table in this noise model's sum, or ``None`` (**W8.16**).
+
+        :class:`~ampere.core.FixedCovarianceNoise` answers itself; a
+        :class:`GaussianProcessNoise` answers the component added to it.
+        """
+        return None
+
     @abc.abstractmethod
     def sigma(
         self,
@@ -2076,7 +2136,8 @@ class NoiseModel(Parameterised, abc.ABC):
 
     def __repr__(self) -> str:
         declared = ", ".join(repr(self.parameters[name]) for name in self.parameters.names)
-        return f"{type(self).__name__}({declared})"
+        fixed = "" if self.fixed_covariance is None else f" + {self.fixed_covariance!r}"
+        return f"{type(self).__name__}({declared}){fixed}"
 
 
 def _observed_sigma(observed: FunctionSamples, retain: np.ndarray, owner: str) -> np.ndarray:
@@ -2225,6 +2286,44 @@ class GaussianProcessNoise(NoiseModel):
         """The strategy that performs the GP algebra."""
         return self._solver
 
+    @property
+    def fixed_covariance(self) -> FixedCovarianceNoise | None:
+        """The :class:`~ampere.core.FixedCovarianceNoise` in this sum, if any (**W8.16**)."""
+        return getattr(self, "_fixed_component", None)
+
+    def with_fixed_covariance(self, component: FixedCovarianceNoise) -> Self:
+        """A copy whose covariance is ``Σ + K(θ) + diag(sigma²)`` (**W8.16**).
+
+        What ``FixedCovarianceNoise(matrix) + noise`` calls. The copy keeps
+        this object's class — a backend's own, or a prediction-aware
+        subclass — so its parameters, its ``sigma`` and its capability flags
+        are unchanged; the matrix joins its buffers, so provenance
+        fingerprints it.
+        """
+        if self.fixed_covariance is not None:
+            raise LikelihoodError(
+                f"this {type(self).__name__} already carries a FixedCovarianceNoise. Two known "
+                f"covariances over the same samples are one: add the matrices and declare the sum."
+            )
+        self._solver.with_fixed_covariance(np.zeros((0, 0)))  # refuses by name, or does nothing
+        combined = copy.copy(self)
+        combined._fixed_component = component
+        for buffer in component.buffers:
+            combined.register_buffer(buffer.name, buffer.array, unit=buffer.unit)
+        return combined
+
+    def solver_for(self, observed: FunctionSamples, retain: np.ndarray) -> GPSolver:
+        """The solver, carrying the fixed covariance on the retained samples if there is one.
+
+        :attr:`solver` is the declaration; this is what an evaluation calls.
+        They are the same object unless a :class:`~ampere.core.FixedCovarianceNoise`
+        was added (**W8.16**).
+        """
+        fixed = self.fixed_covariance
+        if fixed is None:
+            return self._solver
+        return self._solver.with_fixed_covariance(fixed.retained_matrix(observed, retain))
+
     def sigma(
         self,
         observed: FunctionSamples,
@@ -2239,8 +2338,13 @@ class GaussianProcessNoise(NoiseModel):
             # latent function, not on a residual, so there is no diagonal noise
             # term at all. Families that *do* need one say so through
             # REQUIRES_UNCERTAINTY and are refused at composition time.
-            return None
-        sigma = _observed_sigma(observed, retain, "GaussianProcessNoise")
+            if self.fixed_covariance is None:
+                return None
+            # W8.16: a covariance table may be the whole of the measurement
+            # noise, and then the diagonal is zero rather than undefined.
+            sigma = np.zeros(int(np.count_nonzero(retain)), dtype=DTYPE)
+        else:
+            sigma = _observed_sigma(observed, retain, "GaussianProcessNoise")
         if "scale" in resolved:
             sigma = sigma * _positive(resolved["scale"], "scale", "GaussianProcessNoise")
         if "jitter" in resolved:
@@ -2249,7 +2353,11 @@ class GaussianProcessNoise(NoiseModel):
         return sigma
 
     def check_compatible(self, family: LikelihoodFamily, observed: FunctionSamples) -> None:
-        super().check_compatible(family, observed)
+        fixed = self.fixed_covariance
+        if fixed is None:
+            super().check_compatible(family, observed)
+        else:
+            fixed.check_covers(family, observed)
         self._check_circular_solver(family, observed)
         self._check_closure_phase_solver(observed)
         self._solver.check_compatible(self._kernel, observed)
@@ -2369,7 +2477,7 @@ class GaussianProcessNoise(NoiseModel):
             values=values,
             coordinates=coordinates,
             kernel=bound,
-            solver=self._solver,
+            solver=self.solver_for(observed, retain),
             latent=self._realised_latent(bound, coordinates, latent, values),
             limits=limits,
             retain=retain,
@@ -5031,7 +5139,11 @@ def identity_aligned(predicted: FunctionSamples, observed: FunctionSamples) -> b
 
 
 def align_by_identity(
-    predicted: FunctionSamples, observed: FunctionSamples, *, censored: bool = False
+    predicted: FunctionSamples,
+    observed: FunctionSamples,
+    *,
+    censored: bool = False,
+    covariance: bool = False,
 ) -> FunctionSamples:
     """*observed* re-keyed onto *predicted*'s labels: alignment by identity (W7.15, W7.9).
 
@@ -5061,8 +5173,10 @@ def align_by_identity(
     LikelihoodError
         If an observed label is not one the step emits, or a step label has no
         observation — each direction by name — or if the order differs while a
-        :class:`Censoring` declaration (aligned index by index with the
-        observed container as the user built it) is in force.
+        :class:`Censoring` declaration or (**W8.16**, *covariance*) a
+        :class:`~ampere.core.FixedCovarianceNoise` is in force: both are
+        aligned index by index with the observed container as the user built
+        it.
     """
     kind = type(predicted)
     identity = kind.IDENTITY
@@ -5101,6 +5215,13 @@ def align_by_identity(
             f"the instrument chain emits them ({step}), and a Censoring declaration is aligned "
             f"index by index with the observed container, so ampere will not reorder it. Build "
             f"the observed container and its Censoring in the chain's order."
+        )
+    if data != step and covariance:
+        raise LikelihoodError(
+            f"the observed {name} list their {identity} in another order ({data}) than "
+            f"the instrument chain emits them ({step}), and a FixedCovarianceNoise's matrix is "
+            f"aligned row by row with the observed container, so ampere will not reorder it. Build "
+            f"the observed container and its matrix in the chain's order."
         )
     position = {label: index for index, label in enumerate(data)}
     order = np.array([position[label] for label in step], dtype=int)
@@ -5487,6 +5608,9 @@ class Likelihood(Parameterised):
                     field.name: getattr(solver, field.name) for field in dataclasses.fields(solver)
                 }
             described["solver"] = solver_described
+        fixed = self._noise.fixed_covariance
+        if fixed is not None:
+            described["fixed_covariance"] = fixed.describe_covariance()
         if self._censoring is not None:
             described["censoring"] = {
                 "n_samples": int(self._censoring.n_samples),
@@ -5515,7 +5639,12 @@ class Likelihood(Parameterised):
         """
         self._check_kinds(predicted, observed)
         if identity_aligned(predicted, observed):
-            observed = align_by_identity(predicted, observed, censored=self._censoring is not None)
+            observed = align_by_identity(
+                predicted,
+                observed,
+                censored=self._censoring is not None,
+                covariance=self._noise.fixed_covariance is not None,
+            )
         if predicted.shape != observed.shape:
             raise LikelihoodError(
                 f"the predicted {type(predicted).__name__} has shape {predicted.shape} but the "
@@ -5804,7 +5933,7 @@ class Likelihood(Parameterised):
             else at
         )
         kernel = self._noise.kernel_for(observed)
-        conditioned = self._noise.solver.condition(
+        conditioned = self._noise.solver_for(observed, retain).condition(
             kernel,
             coordinates,
             _stacked_components(residual),

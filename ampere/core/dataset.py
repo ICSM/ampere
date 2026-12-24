@@ -1418,7 +1418,10 @@ class Dataset:
         """
         if identity_aligned(predicted, self.observed):
             self.observed = align_by_identity(
-                predicted, self.observed, censored=self.likelihood.censoring is not None
+                predicted,
+                self.observed,
+                censored=self.likelihood.censoring is not None,
+                covariance=self.likelihood.noise.fixed_covariance is not None,
             )
         self.likelihood.check_alignment(predicted, self.observed)
         self._resolve_mask(predicted)

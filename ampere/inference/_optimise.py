@@ -1413,6 +1413,13 @@ def warm_start_gp(
         noise = dataset.likelihood.noise
         if not isinstance(noise, GaussianProcessNoise):
             continue
+        if noise.fixed_covariance is not None:
+            raise EngineError(
+                f"warm_start_gp: dataset {label!r}'s noise adds a FixedCovarianceNoise to its GP, "
+                f"and the reduced-rank search has a diagonal beside the kernel and nothing else; "
+                f"searching without the matrix would hand its correlations to the GP. Start this "
+                f"fit from optimise() instead."
+            )
         solver = noise.solver
         note = ""
         if isinstance(solver, DenseGP):
