@@ -1180,6 +1180,16 @@ def _import_pyphot(source: Any, names: Sequence[str] | None) -> tuple[list[Filte
 # ---------------------------------------------------------------------------
 
 
+def open_library(library: Any) -> Any:
+    """*library*, or the :class:`FilterLibrary` it names when it is the path of a saved one."""
+    if isinstance(library, (str, os.PathLike)) and Path(library).is_file():
+        import h5py
+
+        if not h5py.is_hdf5(library):
+            return FilterLibrary.load(library)
+    return library
+
+
 def resolve_filters(
     names: Sequence[str], library: Any = None, *, stacklevel: int = 2
 ) -> list[Filter]:
@@ -1192,14 +1202,10 @@ def resolve_filters(
     warning**, since that file leaves the package at 1.0.0 or its first release
     candidate (D11).
     """
+    library = open_library(library)
     if isinstance(library, FilterLibrary):
         return library.resolve(names)
     if library is not None:
-        if isinstance(library, (str, os.PathLike)):
-            import h5py
-
-            if Path(library).is_file() and not h5py.is_hdf5(library):
-                return FilterLibrary.load(library).resolve(names)
         filters, held = _import_pyphot(library, names)
         opened = FilterLibrary()
         for item in filters:

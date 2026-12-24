@@ -36,9 +36,10 @@ dependencies = [
     # a bare `pip install ampere-astro` could not `import pyphot` (the minimal-install
     # CI job caught it; W2.1's out-of-scope finding). Declared here on pyphot's
     # behalf (ruled by Peter 2026-09-07) until pyphot fixes its own metadata --
-    # ampere itself makes no HTTP requests. If ampere ever needs an HTTP client
-    # of its own, httpx, aiohttp or niquests would be better choices than
-    # requests; revisit this line rather than building on it.
+    # ampere's own two requests (W8.5: the SVO and VizieR) use the standard
+    # library. If ampere ever needs an HTTP client, httpx, aiohttp or niquests
+    # would be better choices than requests; revisit this line rather than
+    # building on it.
     "requests",
     "emcee",
     "dynesty",

@@ -110,6 +110,15 @@ class TestAUsersTable:
         assert points.unit == u.Jy
         assert points.values == pytest.approx([4.0, 3.0]) and points.uncertainty[0] == 0.1
 
+    def test_a_saved_librarys_own_name_beats_vizier_s_meaning(
+        self, snapshot: FilterLibrary, tmp_path: Path
+    ) -> None:
+        snapshot.add(snapshot["2MASS/2MASS.J"].renamed("WISE:W1"))
+        path = snapshot.save(tmp_path / "filters.json")
+        for held in (snapshot, path):
+            points, _ = read_photometry(table(filter=["WISE:W1", "2MASS/2MASS.J"]), library=held)
+            assert list(points.filters) == ["WISE:W1", "2MASS/2MASS.J"]
+
 
 class TestRefusals:
     def test_an_unknown_filter_is_refused_with_its_near_matches(

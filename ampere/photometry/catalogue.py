@@ -199,6 +199,7 @@ def read_photometry(
         When a filter name cannot be resolved.
     """
     table, origin = _open(source, format)
+    library = _library.open_library(library)
     limit_column = _column(table, origin, "upper_limit", upper_limit, required=False)
     name_column = _column(table, origin, "filters", filters)
     flux_column = _column(table, origin, "flux", flux)
