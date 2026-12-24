@@ -591,7 +591,7 @@ one into the other would reopen a ruled item for no saving. Kept apart.
 
 ## 5. Draft texts
 
-Kept here; nothing below is in `WORK_ITEMS.md`.
+Kept here as drafted. **Lifted 2026-12-24 on Peter's rulings:** H1–H5 into W8.3's text (as one hooks block, with D2's option A in its acceptance), §5.2 as W8.18, §5.3 and D2's option B into W8.4, §5.7 into W8.11, D15's sentence into W8.13, the twin's repair into the waves paragraph. §5.4–5.6 stay here for Phase 9's drafting (D9–D12 open); `horizon_beyond_phase7.md` §9 points at them.
 
 ### 5.1 Hooks for W8.3 (the emulator memo)
 
@@ -809,6 +809,8 @@ on acquisition):
   — the diagonal route's failure and the modes' behaviour are now measured
   on the toy — and narrows the probe to the two things the toy cannot
   say. **Recommended: the probe in W8.3.**
+  **Ruled 2026-12-24 (Peter), after the options were set out again: option A in W8.3 and option B in W8.4.** A — on the repaired twin, the log g = 4.5 plane held out (52 spectra), fitted through the twin's two instruments under four error models, rms z and coverage against the known parameters (PHOENIX has no truth between nodes, so there is no exact-model fit to measure a shift from). B — in W8.4's acceptance: a cheap analytic model emulated through the package class, with the exact reference, the GP noise component against the shared coefficients, at least thirty-two objects. W8.3 stays M.
+
 - **D3 — the architecture hook (H2).** Basis and head separated, the
   local-surrogate baseline, the separable network as one row with a PCA
   baseline beside it, and "any sampling" as a property both designs can
@@ -821,6 +823,8 @@ on acquisition):
   this asks only for the *order*: that branch first, because every probe
   measures against the twin. **Recommended: yes — it becomes the first
   thing done when Phase 8 opens, beside wave 1.**
+  **Ruled 2026-12-24 (Peter): do it first.** The repair is the paper retrain's one change ported (`examples/examples_paper/phoenix_emulator_paper.py`: length scales in log g and [Fe/H] bounded below by the grid spacing, and the held-out-plane check), the `.npz` retrained from the cached grid (157 files, in this machine's astropy cache), `FNU_FACTOR` to `3.34e4` in the twin and `examples/star_disc/`; S, Sonnet, gates dev, torch and jax. **Still open:** whether the frozen legacy copies of the constant get a `legacy.rst` note or a fix.
+
 - **D5 — mismatched grids (H3).** Keep §11; several sets and NaN masks;
   the fidelity column read as same-grid. Or open a format change
   (per-sample coordinates — a `results.md` §11 amendment, a decision-log
@@ -834,6 +838,8 @@ on acquisition):
   before Phase 8 opens, or held for Phase 9. And the measure: the
   minimiser's logarithmic rule (recommended) or the prior's CDF.
   **Recommended: the filler, the logarithmic rule.**
+  **Ruled 2026-12-24 (Peter): a Phase 8 filler** — W8.18, with the minimiser's logarithmic rule as recommended.
+
 - **D7 — state channels (H4, §5.3).** The recipe into W8.4's docs and the
   question into W8.3. **Recommended: yes to both**; the NESS opacity test
   stays outside the plan as science.

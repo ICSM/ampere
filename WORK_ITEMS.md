@@ -4459,10 +4459,50 @@ for multi-fidelity training (horizon (a)'s consumer), and the error model
 takes W8.16's Student-t route for an *estimated* residual covariance as
 its concrete recipe; Różański and Ting's scaling law (10× compute for
 ~7× lower MSE) and the rule "residuals below the survey's uncertainty or
-model them" are the budgeting rules the memo states. Opus-reviewed read-only
-as W6.11 was. **Depends:** nothing. **Accept:** the memo with its
+model them" are the budgeting rules the memo states. **Hooks (design-intake
+memo `docs/design/design_intake_memo.md`, D1–D5 and D7 ruled 2026-12-24):**
+(a) *the error model* — the memo assesses a third route beside the two
+named: the emulator's error as modes on the model's *native output*, their
+coefficients `norm(0, 1)` parameters of the emulated model, so the error
+passes through every dataset's instrument chain and is correlated across
+datasets by construction (a per-dataset noise component is not) —
+including the case where the modes are the emulator's own basis and their
+covariance is the head's predictive covariance over the weights — and
+states which route is the default and when; the semiseparable joint-noise
+route (the memo's §5.4, Phase 9) is named as the noise-side way to the
+same cross-dataset correlation; (b) *acceptance is two quantities*, each
+with a threshold the memo sets: the posterior shift the emulator induces
+through the real instrument chain (a property of the emulator, which no
+error model repairs) and the coverage and the widening under the error
+model (what honesty costs) — the memo's §2.1a measured, on a toy, a
+diagonal term failing and sixteen modes calibrating by widening two- to
+threefold; (c) *the architecture table* separates the basis (PCA on a
+native grid, a learned coordinate basis — the separable network among
+them — a spline basis, a line list) from the head (GP, MLP) and carries a
+no-training local-surrogate row as the baseline; "answers on any sampling"
+is a property with a declared native resolution, which a fixed-grid basis
+with interpolation and a coordinate decoder both satisfy, and the memo
+says what in the *library's sampling* selects between them; (d)
+*mismatched banks* — `results.md` §11's one grid per channel per set
+stands; `train_emulator` accepts several training sets (one per grid or
+per fidelity) and NaN-masked samples on a common grid, and the memo says
+so where it names the fidelity column; (e) *state channels* — whether an
+emulator emulates channels no dataset observes (a temperature or density
+profile beside the spectrum), so a later stage can be swapped without
+re-running the simulator; (f) whether the training proposal carries tails
+beyond the prior (measured on a toy as lower error outside the box at the
+cost of higher error inside, at fixed capacity). Opus-reviewed read-only
+as W6.11 was. **Depends:** the PHOENIX twin's repair (the waves paragraph;
+every probe measures against the twin). **Accept:** the memo with its
 decision list; two probes against the PHOENIX prototype (`examples/phoenix_star`)
-showing the contract fits it; no code.
+showing the contract fits it, **and the error-model probe (D2, option A)**:
+the repaired twin retrained without the log g = 4.5 plane, the 52 held-out
+true spectra observed through the twin's two instruments and fitted under
+four error models — none, `FractionalModelNoise`, a GP component per
+dataset, the GP head's predictive covariance over the PCA weights carried
+as shared coefficients — reporting rms z against the known parameters and
+coverage from converged fits (PHOENIX has no truth between nodes, so no
+shift from an exact fit: that is W8.4's row); no package code.
 
 ### W8.4 — `EmulatedModel` and `train_emulator` [L; Opus] (after W8.3; D2)
 The memo executed: `ampere.core.EmulatedModel` present on the three
@@ -4477,7 +4517,22 @@ fit of the same model, the two routes compared on one problem — the
 figure a paper wants; the M2 row measuring that the error component
 absorbed the emulation error (coverage with and without it). The PHOENIX
 example rewritten over the package class, its hand-built emulator
-retired. **Depends:** W8.3 ruled. **Accept:** the conformance rows (the
+retired. **Hooks (design-intake memo, D2 and D7 ruled 2026-12-24):** the
+error-model study with an exact reference (D2, option B) — a cheap
+analytic model emulated through the package class and fitted with the
+exact model, with the emulator alone, and with the emulator under each
+error model W8.3 keeps (a GP noise component per dataset and the shared
+coefficients at least), reporting the shift from the exact-model fit in
+its σ, the rms z against truth and the width ratio, from converged fits
+on at least thirty-two synthetic objects; and the "Very slow models"
+section carries the recipe for physical state — a model returns the
+quantities a later stage would need as extra channels that no dataset
+binds, written to the training set beside the observed ones and read back
+by `TrainingSet.result`. **Depends:** W8.3 ruled. **Accept:** the
+error-model study's table pinned as rows (the default error model
+calibrated where no error model is not; the induced shift under W8.3's
+threshold); one row per backend showing an unobserved channel surviving
+lowering and the batched path; the conformance rows (the
 emulated blackbody against the native one inside the declared error on
 every backend); the carbon-star example's two routes agreeing at the
 engines' tolerance with the measured coverage pinned; `sbi.rst`'s "Very
@@ -4683,9 +4738,17 @@ refusals by name (a 2-D flux, a missing uncertainty under
 `require_uncertainty=True`) — behind a `specutils` extra, with the
 `OptionalDependencyError` naming it. One vendored fixture under
 `tests/data` with provenance (a small public SDSS spectrum) and a
-`specutils`-built synthetic one. **Depends:** nothing. **Accept:** the
+`specutils`-built synthetic one. **Hook (design-intake memo §2.9, D14
+ruled 2026-12-24):** the reader's docs section says why a spectrum is
+fitted on the pixels it was observed on — a resampled or coadded spectrum
+has smoothed lines and correlated noise, so each epoch is its own
+`Dataset` with its own `Resample` and radial-velocity step, and data that
+arrive already resampled carry their covariance through
+`FixedCovarianceNoise` (W8.16) — with the same paragraph on
+`photometry_spectra.rst`. **Depends:** nothing. **Accept:** the
 rows; the extra in `pyproject.toml` and `install.rst`'s table; the page's
-section; gates dev (+ a `specutils` leg or the rows under the extra).
+section with the native-pixels paragraph; gates dev (+ a `specutils` leg
+or the rows under the extra).
 
 ### W8.12 — The uv-table reader [S; Sonnet] (horizon §5.4; pairs with W8.2)
 `ampere.interferometry.read_uvtable` for the `.npz`/text form `frank` and
@@ -4717,7 +4780,11 @@ twin (W7.16); the two naming deviations of W7.9 recorded in the ruling
 or the names aligned; Python 3.15 in the CI matrix once arviz and the
 lock admit it; the `v2` branch deleted from origin on Peter's word (its
 purpose ended at D15); the open v1 issues triaged per D9 (the
-orchestrator posts, the agent drafts the pointers); the changelog's
+orchestrator posts, the agent drafts the pointers); a sentence on
+`population.rst` that reweighting archived fits assumes the objects'
+posteriors independent given the hyperparameters, which a calibration
+shared across a survey's objects is not (design-intake memo §2.10, D15
+ruled 2026-12-24); the changelog's
 "Unreleased" section carrying each user-visible line. **Depends:**
 nothing. **Accept:** each line's own check; gates dev (+ jax for the
 docstring/`replace` rows).
@@ -4815,8 +4882,49 @@ under-trained NPE on a two-dataset problem flagged, a well-trained one not;
 an emcee run through the same function; the `calibration` docs section's
 paragraph and figure; gates dev and sbi.
 
+### W8.18 — `saturated_bounds` on a logarithmic box [S; Sonnet] (added 2026-12-24 on Peter's ruling of the design-intake memo's D6; a filler; `docs/design/design_intake_memo.md` §2.4)
+`saturated_bounds` measures a boxed coordinate's distance from its bounds
+as a fraction of the box's linear width (`_optimise.py`, the `position`
+line of the function), while the scipy route's `_Coordinates` moves a
+positive box spanning `_DECADE` or more in its normalised logarithm
+(W7.6). On `loguniform(1e-3, 10)` a well-measured value of 0.010 — a
+decade above the floor — is reported at the bound: `optimise` warns, and
+an ensemble engine's default start silently goes `"mixed"` on that
+coordinate (`Engine._default_optimum`, W7.17). The falsely flagged share
+of the prior grows with the box: 0.4 % over one decade, 2 % over two,
+26 % over four, half over six. The check takes the minimiser's rule: one
+helper gives a boxed coordinate's position in `[0, 1]` — the normalised
+logarithm where `_Coordinates` uses it, the normalised value otherwise —
+and both callers use it; `_bounded_entries` and the half-line case are
+unchanged. The docstring and `optimisers.rst`'s paragraph say which
+measure applies. **Not in scope:** a prior-CDF measure (it would move the
+half-normal rows and the half-line reference; recorded as the
+alternative), any change to `SATURATION_TOLERANCE`. **Depends:** nothing.
+**Accept:** the memo's five-row table as a test (no flag at 0.005, 0.008,
+0.010; a flag within `1e-3` of either end in the logarithm); the
+default-start row — `EmceeEngine` on that problem at truth 0.008 records
+`ampere_start_kind` `"optimum"`, not `"mixed"`; `test_optimise.py`'s
+existing saturation rows green with the `loguniform(1e-16, 1e-14)` pins
+re-derived and justified; `test_ngc6302`'s saturated count unchanged or
+lower; `reading_the_diagnostics.rst`'s "the normalisation runs to its
+bound" re-derived (is `model.norm` still named?) and the page corrected if
+not; a changelog line under "Unreleased"; gates dev (+ the examples leg).
+
 **Ordering and waves** (two agents at a time; Fable's memo between
-waves). Wave 1 (**D4 amended 2026-10-22**): **W8.0** (ForeignModel) ∥ **W8.5**
+waves). **Before wave 1 (design-intake memo D4, ruled 2026-12-24): the
+PHOENIX twin's repair**, the housekeeping ruled 2026-12-07, on a branch of
+its own (`phase8-phoenix-twin-repair`; S; Sonnet) —
+`examples/phoenix_star/train_emulator.py` takes the paper retrain's one
+change (the length scales in log g and [Fe/H] bounded below by the grid
+spacing; `examples/examples_paper/phoenix_emulator_paper.py` is the
+source) and its held-out log g = 4.5 plane check, the `.npz` retrained
+from the cached grid, `FNU_FACTOR` corrected to `3.34e4` in the twin and
+in `examples/star_disc/`, the docstring's error figures and the two test
+modules re-pinned; the frozen legacy copies of the constant
+(`ampere/legacy/models/QuickSED.py`, `examples/star_disc.py`) are left as
+they are until Peter says whether they get a `legacy.rst` note or a fix;
+gates dev, torch and jax. W8.3's probes measure against the repaired
+twin. Wave 1 (**D4 amended 2026-10-22**): **W8.0** (ForeignModel) ∥ **W8.5**
 (photometry and the filter library, M — as early as possible for the
 paper), then **W8.16** (the covariance component, S) and **W8.2** (radial
 profiles) in the slot W8.0 frees — disjoint files (a model class and its
@@ -4830,7 +4938,8 @@ else W8.2 takes the VLTI route and W8.12's example row joins later).
 Wave 3: **W8.4** (EmulatedModel, after W8.3's ruling) ∥ **W8.7** (EFGP;
 its cluster run on Peter's word). Wave 4: **W8.8** (the zoo, after W8.4)
 ∥ **W8.9** (the flagship, after W8.5); **W8.1**, **W8.11**, **W8.13** and
-**W8.17** (the posterior predictive check, added 2026-12-07) as
+**W8.17** (the posterior predictive check, added 2026-12-07) and
+**W8.18** (`saturated_bounds` on a logarithmic box, added 2026-12-24) as
 fillers wherever a slot opens; **W8.14** after W8.4. **W8.15** closes the
 phase. The §4 additions (W8.0, W8.2, W8.7) each carry their decision-log
 row and conformance rows in their PR; W8.3 is a memo and W8.4 lands its
