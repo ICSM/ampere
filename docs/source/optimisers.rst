@@ -222,9 +222,14 @@ At a bound
 ~~~~~~~~~~
 
 A :class:`~ampere.inference.BoundSaturationWarning` means that a converged
-coordinate sits within ``tolerance × width`` of either end of its box, or
-within ``tolerance ×`` the prior median's distance from a half-line's floor
-(the problem's ``reference_values``); ``tolerance`` is ``1e-3`` by default.
+coordinate sits within ``tolerance`` of either end of its box, on a scale
+where the box runs from 0 to 1, or within ``tolerance ×`` the prior median's
+distance from a half-line's floor (the problem's ``reference_values``);
+``tolerance`` is ``1e-3`` by default. The box is measured as the scipy route
+moves it: in its normalised logarithm for a positive box spanning a decade or
+more (a ``loguniform`` scale, or a wide ``uniform`` one), and as a fraction of
+its width otherwise. On ``loguniform(1e-3, 10)`` that is below about 0.00101
+or above about 9.91.
 The posterior there is flat, or still rising, towards the edge. Sometimes that is the right answer: an absent dust species' abundance
 belongs at its floor. Sometimes it is a prior that cuts off the mode, or a
 direction the data do not constrain. Either way the Hessian in ``u`` is flat

@@ -75,10 +75,12 @@ Read B.2's numbers against the independent fit's. The GP carries about a third
 of the flux, at a length scale of several microns (it is not noise in any
 sense; it is the spectrum's shape). The power law's index loses two orders of
 magnitude of precision, from ±0.003 to about ±1 (0.9 ± 1.0, from the
-optimiser). And under the permissive prior the normalisation runs to its bound
-while the GP carries the lot: the optimiser's answer sits on ``model.norm``'s
-edge, which is why ampere warns that the optimum is at a bound. A GP this
-large is not a robust correction to your model. It is the model.
+optimiser). And under the permissive prior the normalisation is all but lost
+while the GP carries the lot. In B.2's run the walkers sat on
+``model.norm``'s lower bound. Today's optimiser finds a value inside the
+prior, so ampere does not warn that the optimum is at a bound, but the
+posterior is broad and reaches down to that bound. A GP this large is not a
+robust correction to your model. It is the model.
 
 *The decision here is to fix the model*, in this case by adding the silicate
 features (a dust component, a template), and not to report the GP's amplitude as
