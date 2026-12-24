@@ -352,7 +352,7 @@ def query_vizier_sed(
     query = urllib.parse.urlencode({"-c": target, "-c.rs": f"{arcsec:g}"})
     try:
         content = _library._download(f"https://{server}/viz-bin/sed?{query}", timeout=timeout)
-    except OSError as exc:
+    except _library._UNREACHABLE as exc:
         raise PhotometryError(
             f"query_vizier_sed: {server} did not answer ({exc}). Try a mirror, for example "
             f"server='vizier.cfa.harvard.edu'."

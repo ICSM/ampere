@@ -26,8 +26,10 @@ from __future__ import annotations
 
 import csv
 import difflib
+import http.client
 import json
 import os
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -108,6 +110,9 @@ _TITLES = frozenset(
         "svo identifier",
     }
 )
+
+#: Where ampere's own files are, so that a warning points at the caller's line.
+_PACKAGE = (str(Path(__file__).resolve().parents[1]) + os.sep,)
 
 _FORMAT = "ampere-filter-library"
 _FORMAT_VERSION = 1
@@ -689,6 +694,10 @@ def _read_hdf(path: Path, wanted: Sequence[str] | None) -> tuple[list[Filter], l
 # ---------------------------------------------------------------------------
 
 
+#: What a failed download raises: ``IncompleteRead`` and its kind are not ``OSError``.
+_UNREACHABLE = (OSError, http.client.HTTPException)
+
+
 def default_cache() -> Path:
     """Where fetched curves are kept: ``$XDG_CACHE_HOME/ampere/filters``, or ``~/.cache/...``."""
     root = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
@@ -699,6 +708,17 @@ def _download(url: str, *, timeout: float = 60.0) -> bytes:
     """The body at *url*. Sends the standard library's own generic client string."""
     with urllib.request.urlopen(url, timeout=timeout) as reply:
         return reply.read()
+
+
+def _keep(path: Path, content: bytes) -> None:
+    """Write a cache file whole or not at all, however many are writing it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # A directory of its own, not mkstemp's file: that is readable by its owner
+    # only, and a cache may be shared.
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".part-") as scratch:
+        partial = Path(scratch) / path.name
+        partial.write_bytes(content)
+        partial.replace(path)
 
 
 def _svo_parts(name: str) -> tuple[str, str] | None:
@@ -717,7 +737,7 @@ def _svo_facility(facility: str) -> list[str]:
         content = _download(f"{SVO_URL}?{urllib.parse.urlencode({'Facility': facility})}")
         parsed = _parse_votable(content)
         return [] if parsed is None else [str(value) for value in parsed[0]["filterID"]]
-    except (OSError, ValueError, KeyError):
+    except (*_UNREACHABLE, ValueError, KeyError):
         return []
 
 
@@ -761,7 +781,9 @@ class FilterLibrary:
         Filters to start with.
     cache
         The directory fetched curves are kept in (:func:`default_cache` when
-        omitted), one VOTable per filter exactly as the SVO returned it.
+        omitted), one VOTable per filter exactly as the SVO returned it. A file
+        there that cannot be read is fetched again; a directory that cannot be
+        written costs a warning, not the curve.
     offline
         ``True`` never touches the network: only the cache is read.
     """
@@ -936,7 +958,9 @@ class FilterLibrary:
             if item is not None:
                 found[name] = self._filters[name] = item
                 continue
-            near = _near(name, dict.fromkeys([*self._filters, *known, *listed]))
+            candidates = dict.fromkeys([*self._filters, *known, *listed])
+            candidates.pop(name, None)  # a damaged cache file bears the name itself
+            near = _near(name, candidates)
             hint = f"; did you mean {', '.join(repr(n) for n in near)}?" if near else ""
             problems.append(f"{name!r} ({reason}){hint}")
         if problems:
@@ -961,23 +985,26 @@ class FilterLibrary:
         if parts is None:
             return None, "not in the library", self._cached()
         path = self.cache / parts[0] / f"{parts[1]}.vot"
+        missing = "not in the cache"
         if path.is_file():
-            item = _svo_filter(name, path.read_bytes())
-            # A case-insensitive file system would hand 'STROMGREN.b' to
-            # 'STROMGREN.B'; the file says which filter it is.
-            if item is not None and item.meta.get("svo_id") == name:
-                return item, "", []
+            try:
+                item = _svo_filter(name, path.read_bytes())
+                if item is None:
+                    raise FilterError("it holds no curve")
+            except Exception as exc:  # empty, half-written, a proxy's HTML: a cache miss
+                missing = f"its cache file {str(path)!r} cannot be read: {exc}"
+            else:
+                # A case-insensitive file system would hand 'STROMGREN.b' to
+                # 'STROMGREN.B'; the file says which filter it is.
+                if item.meta.get("svo_id") == name:
+                    return item, "", []
         if self.offline:
-            return None, "not in the cache, and the library is offline", self._cached()
+            return None, f"{missing}, and the library is offline", self._cached()
         url = f"{SVO_URL}?{urllib.parse.urlencode({'ID': name}, safe='/')}"
         try:
             content = _download(url)
-        except OSError as exc:
-            return (
-                None,
-                f"not in the cache, and the SVO could not be reached: {exc}",
-                self._cached(),
-            )
+        except _UNREACHABLE as exc:
+            return None, f"{missing}, and the SVO could not be reached: {exc}", self._cached()
         try:
             item = _svo_filter(name, content)
         except FilterError:
@@ -986,10 +1013,17 @@ class FilterLibrary:
             return None, f"the SVO's reply could not be read: {exc}", self._cached()
         if item is None or item.meta.get("svo_id") != name:
             return None, "not on the SVO", _svo_facility(parts[0]) or self._cached()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        partial = path.with_name(f".{path.name}.{os.getpid()}.part")
-        partial.write_bytes(content)
-        partial.replace(path)
+        try:
+            _keep(path, content)
+        except OSError as exc:
+            warnings.warn(
+                f"ampere.photometry: the filter cache {str(self.cache)!r} cannot be written "
+                f"({exc.strerror or exc}), so fetched curves are used but not kept, and will be "
+                f"fetched again next time. Pass FilterLibrary(cache=...) a directory you can "
+                f"write, or keep them with FilterLibrary.save.",
+                UserWarning,
+                skip_file_prefixes=_PACKAGE,
+            )
         return item, "", []
 
     # -- whole libraries ------------------------------------------------------

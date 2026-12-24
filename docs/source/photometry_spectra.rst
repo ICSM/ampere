@@ -497,7 +497,8 @@ backend) builds a single step from it:
 <https://svo2.cab.inta-csic.es/theory/fps/>`_ by the service's own identifier.
 A curve is downloaded once and kept in ``~/.cache/ampere/filters`` (or
 ``cache=``); ``offline=True`` reads only that cache, for a compute node with no
-network. If you publish with them, the service asks for an acknowledgement and
+network. A damaged file there is fetched again, or named in the refusal when
+offline. If you publish with them, the service asks for an acknowledgement and
 a citation (Rodrigo et al. 2012, 2020, 2024; its pages give the wording).
 
 **By their edges.** :class:`~ampere.photometry.TopHat` and

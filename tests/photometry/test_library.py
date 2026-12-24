@@ -8,10 +8,13 @@ row without ``AMPERE_NETWORK_TESTS=1``.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import textwrap
+import threading
 import urllib.error
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import astropy.units as u
@@ -173,6 +176,80 @@ class TestTheSVO:
             FilterLibrary(cache=tmp_path)["2MASS/2MASS.J"]
         with pytest.raises(UnknownFilterError, match="offline"):
             FilterLibrary(cache=tmp_path, offline=True)["2MASS/2MASS.J"]
+
+    @pytest.mark.parametrize("damage", ["empty", "html", "half", "no table"])
+    def test_a_damaged_cache_file_is_fetched_again_or_named(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, damage: str
+    ) -> None:
+        body = triangle("2MASS/2MASS.J", 1.24)
+        path = tmp_path / "2MASS" / "2MASS.J.vot"
+        path.parent.mkdir()
+        path.write_bytes(
+            {
+                "empty": b"",
+                "html": b"<html>Log in to continue</html>",
+                "half": body[: len(body) // 2],
+                "no table": NOT_ON_SVO,
+            }[damage]
+        )
+        with pytest.raises(
+            UnknownFilterError, match=r"'2MASS/2MASS\.J' \(its cache file"
+        ) as caught:
+            FilterLibrary(cache=tmp_path, offline=True)["2MASS/2MASS.J"]
+        assert str(path) in str(caught.value) and "offline" in str(caught.value)
+        assert "did you mean" not in str(caught.value)
+        monkeypatch.setattr(library, "_download", lambda url, **kw: body)
+        assert FilterLibrary(cache=tmp_path)["2MASS/2MASS.J"].detector == "photon"
+        assert path.read_bytes() == body
+
+    def test_a_reply_cut_short_is_an_unreachable_service(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        def cut(*args: object, **kwargs: object) -> None:
+            raise http.client.IncompleteRead(b"<VOT", 100)
+
+        monkeypatch.setattr(library.urllib.request, "urlopen", cut)
+        with pytest.raises(UnknownFilterError, match=r"could not be reached: IncompleteRead"):
+            FilterLibrary(cache=tmp_path)["2MASS/2MASS.J"]
+
+    def test_a_cache_that_cannot_be_written_costs_a_warning_not_the_curve(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        body = triangle("2MASS/2MASS.J", 1.24)
+        monkeypatch.setattr(library, "_download", lambda url, **kw: body)
+        (tmp_path / "file").write_text("in the way")
+        cache = tmp_path / "file" / "cache"
+        with pytest.warns(UserWarning, match=r"^ampere\.photometry: the filter cache") as caught:
+            item = FilterLibrary(cache=cache)["2MASS/2MASS.J"]
+        assert item.pivot == pytest.approx(1.24, rel=3e-3)
+        assert str(cache) in str(caught[0].message) and caught[0].filename == __file__
+
+    def test_eight_threads_may_fetch_one_filter(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        body = triangle("2MASS/2MASS.J", 1.24)
+        together = threading.Barrier(8, timeout=30)
+
+        def serve(url: str, **kwargs: object) -> bytes:
+            together.wait()
+            return body
+
+        monkeypatch.setattr(library, "_download", serve)
+        for attempt in range(20):
+            cache = tmp_path / str(attempt)
+            with ThreadPoolExecutor(8) as pool, warnings.catch_warnings():
+                warnings.simplefilter("error")
+                got = list(
+                    pool.map(lambda _, c=cache: FilterLibrary(cache=c)["2MASS/2MASS.J"], range(8))
+                )
+            assert all(item == got[0] for item in got)
+            kept = [path for path in cache.rglob("*") if path.is_file()]
+            assert kept == [cache / "2MASS" / "2MASS.J.vot"] and kept[0].read_bytes() == body
+            assert [path.name for path in cache.rglob("*") if path.is_dir()] == ["2MASS"]
+        # As readable as any other file its owner writes: the cache may be shared.
+        plain = tmp_path / "plain"
+        plain.write_bytes(b"")
+        assert kept[0].stat().st_mode == plain.stat().st_mode
 
     def test_a_cached_file_for_another_filter_is_not_served(self, tmp_path: Path) -> None:
         # What a case-insensitive file system does to '2MASS.j'.

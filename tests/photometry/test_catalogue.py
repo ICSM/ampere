@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import re
 import warnings
 from pathlib import Path
@@ -316,4 +317,14 @@ class TestVizieR:
 
         monkeypatch.setattr(library, "_download", down)
         with pytest.raises(PhotometryError, match=r"did not answer.*mirror"):
+            query_vizier_sed("X")
+
+    def test_a_reply_cut_short_is_a_server_that_did_not_answer(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def cut(*args: object, **kwargs: object) -> None:
+            raise http.client.IncompleteRead(b"<VOT", 100)
+
+        monkeypatch.setattr(library.urllib.request, "urlopen", cut)
+        with pytest.raises(PhotometryError, match=r"did not answer \(IncompleteRead.*mirror"):
             query_vizier_sed("X")
