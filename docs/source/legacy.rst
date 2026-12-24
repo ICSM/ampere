@@ -103,7 +103,12 @@ scripts is recorded here and left. The known ones:
   check is the sign of the determinant, which an even number of negative
   eigenvalues passes, and the likelihood is then unbounded: a sampler runs
   away to enormous log-probabilities and meaningless parameters with no
-  error raised. Measured on a 200-point spectrum (the misspecification
+  error raised. An odd number fails the check instead, and the
+  likelihood returns minus infinity, so those regions of the
+  hyperparameter space are excluded without a message; and
+  ``Spectrum.simulate`` draws its noise from the same matrix, where numpy
+  warns and continues, so a simulation-based fit trains on noise with the
+  wrong variance. Measured on a 200-point spectrum (the misspecification
   study of the ampere paper's Sect. 3.1): positive definite up to
   :math:`w \sim 100` at a length scale of 23 pixels, four negative
   eigenvalues at :math:`w = 361`.
@@ -114,7 +119,11 @@ scripts is recorded here and left. The known ones:
   matrix is positive definite for every :math:`w \ge 0`. Give the prior's
   scale as a float: an integer, or a frozen scipy distribution such as
   ``halfnorm(scale=25.)``, is silently ignored and the default scale of 0.2
-  used. The v2 solvers
+  used. **To check a fit already made**, call ``spec.cov([w, l])`` at
+  amplitude and length-scale values the sampler returned and look at
+  ``numpy.linalg.eigvalsh(spec.covMat)[0]``: a negative value means the fit
+  visited the indefinite regime and should be re-run with the truncation
+  off. The v2 solvers
   (:class:`ampere.core.DenseGP`, :class:`ampere.core.QuasisepGP`) do not
   truncate and are not affected.
 
