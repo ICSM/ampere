@@ -457,7 +457,7 @@ gross effect, not a fine one), not these exact figures. The whole run — three
 arms, twelve simulations each — takes about two and a half minutes on the
 reference backend.
 
-10. Reading an OIFITS file: the front door
+10. Reading a data file: the front door
 ---------------------------------------------
 
 Everything above builds its containers from arrays. Real interferometric data
@@ -562,6 +562,46 @@ with ``VISAMPERR`` as its circular sigma — OIFITS reports amplitude and phase
 errors separately, and that is the symmetric approximation; fit amplitudes
 with :class:`~ampere.backends.reference.Amplitude` and
 :class:`~ampere.core.RiceFamily` where it matters.
+
+**Radio and millimetre data: uv tables and UVFITS.**
+:func:`~ampere.interferometry.read_uvtable` reads the other two forms
+visibilities arrive in into one complex :class:`~ampere.core.VisibilitySet`
+in jansky: the uv table that ``frank`` and ``galario`` consume (a ``.npz`` of
+``u``, ``v``, ``V`` and ``weights``, or a text table of ``u v Re Im weight``,
+optionally gzipped), and UVFITS:
+
+.. code-block:: python
+
+    from ampere.interferometry import read_uvtable
+
+    frank = read_uvtable("disc.npz", uv_unit="lambda", wavelength=1.3 * u.mm)
+    galario = read_uvtable("uvtable.txt")   # header: u[m] v[m] ... and wavelength[m] = 0.00089
+    casa = read_uvtable("source.uvfits", stokes="I")
+
+A CASA measurement set is not read; ``exportuvfits(vis="source.ms",
+fitsfile="source.uvfits", datacolumn="data")`` in CASA writes the UVFITS. The
+prediction side is the same as above:
+``FourierSample.from_observed(data, field_of_view=...)``, scored with a
+:class:`~ampere.core.ComplexGaussianFamily`.
+
+* **Units of (u, v)** are never guessed, because metres and wavelengths differ
+  by about a thousand at millimetre wavelengths: the header
+  (``u[m]``, ``u[klambda]``) or ``uv_unit=`` says, or the file is refused. The
+  container holds wavelengths; UVFITS stores seconds, multiplied by each
+  channel's frequency.
+* **The spectral axis** comes from a header line (``# wavelength[m] = ...`` or
+  ``# frequency = 230 GHz``), from ``wavelength=``, or from a per-row column; a
+  continuum table is one channel, a UVFITS file one per IF and channel.
+* **Weights** are inverse variances of each of the real and imaginary parts,
+  so the sigma is ``1 / sqrt(weight)``. Zero and negative weights are masked and
+  counted in ``meta``.
+* **Sign.** The file's ``(u, v, V)`` are taken in §7's ``exp(-2 pi i (u x + v
+  y))`` sense; ``conjugate=True`` is for a file written the other way, whose
+  source would otherwise come out point-reflected.
+* **Polarisation.** A UVFITS with several products is refused until ``stokes=``
+  says which; ``"I"`` averages the parallel hands by weight, which assumes an
+  unpolarised source. Several sources or frequency setups in one file are
+  refused.
 
 The next modalities follow the same shape when their first readers land: an
 ``ampere.astrometry`` or ``ampere.image`` package that re-exports its kinds
