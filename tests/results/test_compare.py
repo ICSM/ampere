@@ -595,9 +595,11 @@ class TestSavageDickeyOnACurvedPosterior:
         """The 99.5 per cent quantile of b, where the lower bound on a cuts the posterior.
 
         The error is several times too small here, whatever the number of draws,
-        so what must hold is that the user is told.
+        so what must hold is that the user is told. It is a warning and not a
+        refusal by design: every run returns its ratio (a refusal would raise).
         """
         pulls, warned = self.pulls(4000, 6, b=2.401)
+        assert len(warned) == 6 and np.all(np.isfinite(pulls))
         assert np.mean(pulls) < 0.0
         for messages in warned:
             assert any("one side" in m and "bridge_evidence" in m for m in messages)

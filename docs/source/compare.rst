@@ -214,7 +214,9 @@ The function warns when the smoothing part of the error exceeds the sampling par
 and when more than 70 per cent of the density comes from one side of the value,
 which is what a cliff does. After the first, run the sampler for longer or estimate
 both evidences, by bridge or by a nested engine; after the second, estimate both
-evidences.
+evidences. That a cliff brings a warning and not a refusal is deliberate. The
+error measured there, about half a nat, does not overturn a decisive ratio, and
+the warning names the route to a number that can be quoted: the two evidences.
 A few more things to know:
 
 * **An error bar is the estimator's, not the model's.** It says how well

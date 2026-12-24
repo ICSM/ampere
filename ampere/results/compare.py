@@ -916,8 +916,10 @@ def savage_dickey(
     answer (4000 independent draws), the root mean square deviation was one to
     one and a half stated errors in the bulk; just inside a cliff left by a prior
     bound the logarithm was low by 0.45 with a stated error of 0.13, a root mean
-    square of 3.4 stated errors. Two warnings mark such places; the way out is to
-    estimate both evidences instead.
+    square of 3.4 stated errors. Two warnings mark such places. That the function
+    warns there and does not refuse is deliberate: an error of that size does not
+    overturn a decisive ratio, and the warning names the route to a number that
+    can be quoted, which is to estimate both evidences.
     That the models are nested is checked and not assumed: the narrower
     problem's likelihood and prior are compared with the wider's at the fixed
     values, at up to eight of the stored draws.
