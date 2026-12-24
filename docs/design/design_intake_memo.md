@@ -837,7 +837,7 @@ on acquisition):
   — the diagonal route's failure and the modes' behaviour are now measured
   on the toy — and narrows the probe to the two things the toy cannot
   say. **Recommended: the probe in W8.3.**
-  **Ruled 2026-12-24 (Peter), after the options were set out again: option A in W8.3 and option B in W8.4.** Later the same day, on his word to address it, option A gained a second hold-out (every other Teff node) as a separate test of the Teff axis, and after an adversarial review its objects and budget were pinned (the twin's fixed `feh` and `U(6000, 8000)` Teff prior do not cover the held-out plane as it stands; 32 objects per hold-out; log g out of the verdict; W8.4's study on two emulators). A — on the repaired twin, the log g = 4.5 plane held out (52 spectra), fitted through the twin's two instruments under four error models, rms z and coverage against the known parameters (PHOENIX has no truth between nodes, so there is no exact-model fit to measure a shift from). B — in W8.4's acceptance: a cheap analytic model emulated through the package class, with the exact reference, the GP noise component against the shared coefficients, at least thirty-two objects. W8.3 stays M.
+  **Ruled 2026-12-24 (Peter), after the options were set out again: option A in W8.3 and option B in W8.4.** Later the same day, on his word to address it, option A gained a second hold-out (every other Teff node) as a separate test of the Teff axis, and after an adversarial review its objects and budget were pinned (the twin's fixed `feh` and `U(6000, 8000)` Teff prior do not cover the held-out plane as it stands; 32 objects per hold-out; log g out of the verdict; W8.4's study on two emulators). A — on the repaired twin, the log g = 4.5 plane held out (52 spectra), fitted through the twin's two instruments under four error models, rms z and coverage against the known parameters (PHOENIX has no truth between nodes, so there is no exact-model fit to measure a shift from). B — in W8.4's acceptance: a cheap analytic model emulated through the package class, with the exact reference, the GP noise component against the shared coefficients, at least thirty-two objects. W8.3 was to stay M; **re-ruled the same day after review: M–L**, the full 256 fits run.
 
 - **D3 — the architecture hook (H2).** Basis and head separated, the
   local-surrogate baseline, the separable network as one row with a PCA
@@ -897,6 +897,7 @@ on acquisition):
   choice to W9.y's worked example, or should W9.y be pulled forward to
   sit beside W8.4? **Recommended: W8.3 names both; W9.y stays in Phase 9**
   — W8.4 can ship on the model-side route, which needs no contract change.
+  **Ruled 2026-12-24 (Peter): yes — W8.3 names both; W9.y stays in Phase 9.**
 - **D11 — the Kronecker solver (§5.5).** With the cube in Phase 9, after a
   probe of how separable real variance maps are (recommended); a new
   `KroneckerGP`, not the SKI slot; written in-house, `luas` cited and not

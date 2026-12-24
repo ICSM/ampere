@@ -4437,7 +4437,7 @@ tolerance with the numbers pinned over three seeds on the synthetic twin;
 the covariance row; the decision-log row; the four plots run on the new
 kind; gates all three.
 
-### W8.3 — The emulator memo [M; Fable's own work between waves] (horizon §2 (b); D2)
+### W8.3 — The emulator memo [M–L; Fable's own work between waves] (horizon §2 (b); D2)
 `docs/design/emulator_memo.md` on W6.11's pattern: the contract from a
 training set (`simulate_many`'s output, the artefact store) to a model —
 `train_emulator(model, prior, budget, architecture=...)`; the
@@ -4470,7 +4470,9 @@ passes through every dataset's instrument chain and is correlated across
 datasets by construction (a per-dataset noise component is not) —
 including the case where the modes are the emulator's own basis and their
 covariance is the head's predictive covariance over the weights — and
-states which route is the default and when; (b) *acceptance is two quantities*, each
+states which route is the default and when; the semiseparable joint-noise
+route (the memo's §5.4, Phase 9) is named as the noise-side way to the
+same cross-dataset correlation (D10, ruled 2026-12-24); (b) *acceptance is two quantities*, each
 with a threshold the memo sets: the posterior shift the emulator induces
 through the real instrument chain (a property of the emulator, which an
 error model reduces but does not remove) and the coverage and the widening under the error
@@ -4520,9 +4522,8 @@ bounds the shipped emulator's error from below, and the memo says so.
 its convergence verdict per fit (the twin's own torch NUTS run took five
 hours and did not converge — `phoenix_star.py`'s docstring — so the
 ensemble route from the optimiser's mode is the expected one);
-unconverged fits are reported, not dropped; if the set would exceed a day
-of wall clock the probe runs 16 objects per hold-out and says so. No
-package code.
+unconverged fits are reported, not dropped; the full set is run (the item
+is M–L for it — ruled 2026-12-24). No package code.
 
 ### W8.4 — `EmulatedModel` and `train_emulator` [L; Opus] (after W8.3; D2)
 The memo executed: `ampere.core.EmulatedModel` present on the three
