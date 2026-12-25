@@ -4553,7 +4553,16 @@ sets' spec and model hashes and the simulator's model fingerprint in the
 artefact's record, a simulator whose fingerprint without its priors, or
 whose parameter names or units, have moved flagging the emulator as stale
 loudly when the two are loaded together (the W5.32 (j) rule), and a prior
-reaching outside the trained box warned of by name. The worked example:
+reaching outside the trained box warned of by name; **the three contract
+points ruled 2026-12-25 (the memo's §9.1, O1–O3), which this item carries**:
+a run of a problem holding an emulated model names it readably through a
+conditional `ampere_emulators` attribute (per emulated model the artefact's
+fingerprint, schema, architecture, error mode and the bank's hashes; written
+only then, so no `PROVENANCE_SCHEMA_VERSION` bump, on the
+`ampere_foreign_parts` precedent), `results.md` §11 is amended to list
+`ampere_proposal` among a training set's root attributes, and §11's closing
+sentence, which has an emulator "validated against the spec hash", is
+corrected to the staleness comparison above. The worked example:
 Hyperion's carbon star
 (`examples/cstar`) emulated and fitted with NUTS beside the existing SBI
 fit of the same model, the two routes compared on one problem — the
@@ -4598,7 +4607,11 @@ emulated blackbody against the native one inside the declared error on
 every backend); the carbon-star example's two routes agreeing at the
 engines' tolerance with the measured coverage pinned; `sbi.rst`'s "Very
 slow models" section rewritten to send the cheap-foreign case to W8.0 and
-the expensive case here; the decision-log row; gates all three (+ sbi).
+the expensive case here; a run with an emulated model carrying
+`ampere_emulators`, its error mode stated when none was declared, and a run
+without one not carrying it; one decision-log row covering
+`ampere_emulators` and both `results.md` §11 amendments (`ampere_proposal`
+and the closing sentence); gates all three (+ sbi).
 
 ### W8.5 — Catalogue photometry: the `FilterLibrary` from SVO, `read_photometry`, `ampere.photometry` [M; Opus] (horizon §5.1; issues #64 and #84; wave 1 — D4 amended 2026-10-22)
 The SED-fitting entry point most users start from. (1) A v2

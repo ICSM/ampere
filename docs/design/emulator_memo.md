@@ -14,7 +14,8 @@ example-level, under `examples/emulator_probes/`; there is no package code.*
 adversarial review of §2 and §4 (two blockers, fifteen should-fix) was applied
 in the same revision with his agreement: "the review" below is that one.
 `WORK_ITEMS.md`'s W8.4 was amended from §10. No frozen contract is changed;
-what would need one is listed in §9.1.*
+what needs one is listed in §9.1, ruled later the same day and left to W8.4
+to make.*
 
 *Evidence classes, used throughout and never mixed: **[code]** read in this
 repository at the line cited; **[run]** run here on this branch, with the
@@ -112,9 +113,10 @@ with about 26 serial hours more for the fifth row — more than the item
 assumed. As ruled (D15), a single NUTS trial comes first, then the first
 quarter with two drivers; the plan is in §8.5.
 
-**What is still open** after the rulings and the review is in §9.1: whether a
-run names its emulator readably (O1), and two sentences of `results.md` §11 (O2,
-O3).
+**The three points the review left open are ruled too** (§9.1, late on
+2026-12-25): a run names its emulator readably through a conditional attribute
+(O1), and `results.md` §11 is amended in two places (O2, O3). W8.4 makes those
+amendments; this branch makes none.
 
 ## 1. What is true today
 
@@ -372,8 +374,9 @@ on its own native grid — not from the first problem to hand.
   and no readable description of a model. A results file can therefore be
   compared with an artefact in hand and cannot say which artefact it used, on
   what it was trained, or that no error model was declared. Whether it should
-  is open (§9.1, O1); until it is ruled, the artefact file is the record and
-  the user must keep it.
+  was open and is ruled (§9.1, O1): W8.4 writes a conditional
+  `ampere_emulators` attribute. Until it lands, the artefact file is the record
+  and the user must keep it.
 - **Staleness.** W8.4's text said "the spec hash in provenance invalidating a
   stale emulator loudly". The comparison that means something is between the
   simulator *as it is now* and the simulator the bank was drawn from, and not
@@ -721,7 +724,8 @@ Provisional, and conditional on §8 where marked. **[proposal]**
 
 - **No error model** when the emulator passes the first acceptance quantity
   for the use in hand (§5): the report says so. Whether the *run* also records
-  that no error model was declared is open (§2.5; §9.1, O1).
+  that no error model was declared was open and is ruled: it does (§2.5;
+  §9.1, O1).
 - **Otherwise the shared coefficients (route 3b, calibrated as in §4.4)** —
   *if* the probe shows them calibrated within §5's band at no greater
   widening than route 2. They are the only route that is correlated across
@@ -876,7 +880,7 @@ the root attribute `ampere_proposal` on every set it makes (§2.3), and never
 appends to a set whose attribute differs. The writer already carries a batch's
 provenance into the root attributes (`training.py:675–686`), which is how the
 SBI engine records its encoding layout, so no version constant moves; the
-entry in `results.md` §11 is §9.1's O2.
+entry in `results.md` §11 is §9.1's O2, ruled and W8.4's to write.
 
 ### 6.2 Mismatched banks, and the fidelity column (hook d)
 
@@ -1092,7 +1096,9 @@ difference that here the basis is refitted too. The last two rows are §4.4.
 The `teff-alternate` maxima include the 8000 K nodes, which are
 extrapolations and are never objects.
 
-### 8.3 Choices the item text left open — to confirm
+### 8.3 Choices the item text left open — confirmed
+
+**Ruled 2026-12-25 (Peter): all seven confirmed as built.**
 
 1. **`teff-alternate`'s objects cannot be "on the same terms".** Only 24
    held-out nodes there have Teff strictly inside the range *and* log g = 4.5;
@@ -1460,6 +1466,9 @@ places; `gp` unknown, and the row the default turns on.
   (`--objects 0-7`) with two drivers, on this machine or the cluster depending
   on when it is reached.** The plan is in §8.5. The ruling is about the run; it
   says nothing against §8.3's choices, and the plan takes them as built.
+  **Ruled 2026-12-25 (Peter), later the same day: §8.3's seven choices are
+  confirmed as built, and a NUTS route is added to the probe script.** The
+  route is described in §8.5.
 
 - **D16 — the marginalised coefficients.** A low-rank joint covariance
   `J S Jᵀ` across datasets would carry route 3 without K extra dimensions,
@@ -1467,10 +1476,12 @@ places; `gp` unknown, and the row the default turns on.
   drafting beside W9.y; nothing in Phase 8.**
   **Ruled 2026-12-25 (Peter): as recommended.**
 
-### 9.1 Open after the review
+### 9.1 Raised by the review — ruled 2026-12-25
 
-Three points the review raised, or that applying it raised, which this memo
-does not decide: each touches a frozen contract's text. **None is ruled.**
+Three points the review raised, or that applying it raised, each touching a
+frozen contract's text. **All three are ruled**, late on the same day. The
+amendments themselves — `results.md` and one decision-log row — are made by
+W8.4, the item that implements them, and not on this branch (§10).
 
 - **O1 — should a run name its emulator readably?** A run stores digests of
   its models and no description (§2.5), so a results file cannot say which
@@ -1486,6 +1497,8 @@ does not decide: each touches a frozen contract's text. **None is ruled.**
   code; an archived run whose artefact is lost cannot be explained, only
   compared. **Recommended: (a)** — the record costs little, and "no error model
   was declared" is exactly what a reader of an old fit needs to be told.
+  **Ruled 2026-12-25 (Peter): (a) — yes, the conditional `ampere_emulators`
+  attribute**, with no schema bump, on the `ampere_foreign_parts` precedent.
 - **O2 — `ampere_proposal` on a training set.** The writer already takes such an
   attribute with no code change and no version moves (§6.1), but `results.md`
   §11 lists a set's root attributes and has recorded earlier additions as
@@ -1493,11 +1506,13 @@ does not decide: each touches a frozen contract's text. **None is ruled.**
   row. (b) Keep the proposal in the emulator's sidecar only: free of the
   contract, and of no use to an SBI read route, which sees the set and not the
   sidecar. **Recommended: (a).**
+  **Ruled 2026-12-25 (Peter): (a) — yes**, §11 amended, with a decision-log row.
 - **O3 — §11's closing sentence.** `results.md` §11 ends by saying that an
   emulator is "validated against the spec hash", which D3's ruling supersedes.
   (a) Amend the sentence in W8.4's decision-log row. (b) Leave it, and let the
   contract and the package disagree. **Recommended: (a);** it is a correction
   of the text and changes no format.
+  **Ruled 2026-12-25 (Peter): (a) — yes**, in the same decision-log row as O2.
 
 ## 10. Amendments to W8.4's text
 
@@ -1574,8 +1589,22 @@ changed, by decision and review finding:
 
 S10's split "with and without the 5100 K objects" belongs to the probe's own
 fits (§4.5) and has no counterpart in the analytic study; its general form,
-calibration by region of the box, is what the Accept line carries. O1–O3
-(§9.1) are not in the lifted text.
+calibration by region of the box, is what the Accept line carries.
+
+**Lifted later the same day, once ruled** (§9.1):
+
+> **(O1–O3)** add to the description: "a run of a problem holding an emulated
+> model naming it readably through a conditional `ampere_emulators` attribute
+> (per emulated model the artefact's fingerprint, schema, architecture, error
+> mode and the bank's hashes; written only then, so no
+> `PROVENANCE_SCHEMA_VERSION` bump, on the `ampere_foreign_parts` precedent);
+> `results.md` §11 amended to list `ampere_proposal` among a training set's root
+> attributes, and its closing sentence, which has an emulator "validated against
+> the spec hash", corrected to the comparison above"; and in **Accept**, for
+> "the decision-log row" read "a run with an emulated model carrying
+> `ampere_emulators`, its error mode stated when none was declared, and a run
+> without one not carrying it; one decision-log row covering the
+> `ampere_emulators` attribute and both `results.md` §11 amendments".
 
 **Follow-on items named by this memo** — named, not designed, and not in
 `WORK_ITEMS.md`'s tables; the sizes are guesses:
