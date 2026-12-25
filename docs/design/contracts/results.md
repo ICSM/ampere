@@ -681,9 +681,11 @@ coordinate, and a NaN row for a draw the forward model cannot complete.
 - One variable per dataset, named as `residuals` names its own, holding
   `predicted_d(θ_k)` — the quantity `add_residuals` forms and discards — at the
   observed coordinates and in the data's own units (the variable's `units`
-  attribute). **Masked samples are carried with their predicted value, not
-  NaN**: the mask says nobody measured them, not that the model has nothing
-  there. For real-valued data, and for `component="real"` or `"imag"`,
+  attribute). **Samples masked only on the observed side are carried with their
+  predicted value, not NaN**: that mask says nobody measured them, not that the
+  model has nothing there. A sample masked in the predicted container's own mask
+  (by the model or an instrument step) is stored as NaN, as is a channel sample
+  masked in the channel's own mask. For real-valued data, and for `component="real"` or `"imag"`,
   `observed − predictions` is the unstandardised residual wherever the latter is
   defined; for `"abs"` and `"phase"` the residual is that view of the complex
   difference, which the views of the observation and of the prediction do not

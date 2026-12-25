@@ -588,8 +588,10 @@ def add_predictions(
     ``component="real"`` or ``"imag"``, ``observed - predictions`` is therefore
     ``add_residuals(..., standardised=False)``; for ``"abs"`` and ``"phase"`` the
     residual is that view of the complex difference, which the views of the
-    observation and of the prediction do not reproduce. Masked samples are
-    **included**, not NaN: the model has a value where nobody measured one. The
+    observation and of the prediction do not reproduce. A sample masked only on
+    the observed side is **included**, not NaN: the model has a value where nobody
+    measured one. A sample masked in the predicted container's own mask (by the
+    model or an instrument step), or in a channel's own mask, is NaN. The
     prediction comes from
     :meth:`~ampere.core.dataset.FittingProblem.simulate`, so a draw the forward
     model cannot complete is a NaN row, as in the other derived groups.
@@ -674,16 +676,14 @@ def add_predictions(
                 predicted = simulation.predicted.get(label)
                 if predicted is None:  # pragma: no cover - a failure short-circuits above
                     continue
-                variables[label][chain, draw] = np.asarray(
-                    predicted.values, dtype=complex if complex_valued[label] else float
-                )
+                variables[label][chain, draw] = _masked_as_nan(predicted, complex_valued[label])
             if not channels:
                 continue
             for model, result in simulation.results.items():
                 for channel in result:
                     name = f"{model}.{channel}"
                     container = result[channel]
-                    values = np.asarray(container.values)
+                    values = _masked_as_nan(container, np.iscomplexobj(container.values))
                     if name not in first:
                         first[name] = container
                         curves[name] = np.full(
@@ -726,14 +726,28 @@ def add_predictions(
         {
             f"{ATTR_PREFIX}derivation": (
                 "predicted(theta) per retained draw, noise-free, in the data's own units; "
-                "masked samples are included, and a draw that could not be evaluated is NaN "
-                "(results.md §7)."
+                "samples masked only on the observed side are included; a sample masked in "
+                "the prediction's or channel's own mask, and a draw that could not be "
+                "evaluated, are NaN (results.md §7)."
             ),
             **extra_attrs,
         },
         variable_attrs,
         extra_variables,
     )
+
+
+def _masked_as_nan(container: FunctionSamples, complex_valued: bool) -> np.ndarray:
+    """The container's values, NaN where its **own** mask excludes a sample.
+
+    A model or an instrument step that masks a sample is saying it has no value
+    there, whatever number sits in the array.
+    """
+    values = np.array(container.values, dtype=complex if complex_valued else float)
+    if container.mask is not None:
+        nan = complex(np.nan, np.nan) if complex_valued else np.nan
+        values[np.asarray(container.mask, dtype=bool)] = nan
+    return values
 
 
 def _require_same_grid(name: str, first: FunctionSamples, other: FunctionSamples) -> None:

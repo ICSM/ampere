@@ -173,6 +173,29 @@ class TestAddPredictions:
         np.testing.assert_allclose(values[0, 0, 1], direct(fitting, POINTS[0])["blue"][1])
         assert np.isnan(add_residuals(tree, fitting)["residuals"]["blue"].values[0, 0, 1])
 
+    def test_a_sample_the_model_masks_is_nan_and_does_not_blow_up_the_plot(self) -> None:
+        pyplot = pytest.importorskip("matplotlib.pyplot")
+        data = Spectrum([1.0, 2.0, 3.0] * u.micron, [1.0] * 3 * u.Jy, uncertainty=[0.1] * 3 * u.Jy)
+        fitting = FittingProblem(
+            Sentinel(), DatasetCollection({"d": Dataset(data, label="d")}), seed=1
+        )
+        tree = run(fitting, [{"model.level": 1.0 + 0.01 * i} for i in range(20)])
+        tree = add_posterior_predictive(tree, fitting)
+        without = plot_posterior_predictive(tree)
+        tree = add_predictions(tree, fitting, channels=True)
+        with_model = plot_posterior_predictive(tree)
+        try:
+            group = tree[PREDICTIONS_GROUP]
+            (channel,) = [name for name in group.data_vars if name != "d"]
+            for name in ("d", channel):
+                assert np.all(np.isnan(group[name].values[..., 2]))
+                assert np.all(np.isfinite(group[name].values[..., :2]))
+            np.testing.assert_allclose(
+                with_model.axes[0].get_ylim(), without.axes[0].get_ylim(), rtol=0.1
+            )
+        finally:
+            pyplot.close("all")
+
     def test_a_failed_draw_is_a_nan_row(self) -> None:
         fitting = problem(fails=True)
         points = [point(-1.0, 1.0), point(0.5, 1.0), point(-1.3, 0.7)]
@@ -231,6 +254,23 @@ class TestAddPredictions:
             assert "68% of model" in labels(with_model)
         finally:
             pyplot.close("all")
+
+
+class Sentinel(Model):
+    """A level on three points, the last masked by the model and holding -999."""
+
+    def __init__(self) -> None:
+        self.register_parameter(Parameter("level", st.norm(1.0, 1.0)))
+
+    def evaluate(self, **values: Any) -> ModelResult:
+        level = self.context(values)["level"]
+        return ModelResult(
+            Spectrum(
+                [1.0, 2.0, 3.0] * u.micron,
+                np.array([level, level, -999.0]) * u.Jy,
+                mask=[False, False, True],
+            )
+        )
 
 
 class PointSource(Model):

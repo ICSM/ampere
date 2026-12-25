@@ -218,8 +218,9 @@ noise-free prediction for each retained draw in the derived group
 at the observed coordinates and in the data's own units, so that for real data,
 and for ``component="real"`` or ``"imag"``, ``observed_data - predictions`` is
 the unstandardised residual (for ``"abs"`` and ``"phase"`` the residual is that
-view of the complex difference). Masked samples
-carry the predicted value, and a draw the forward model could not complete is a
+view of the complex difference). Samples masked
+only in the data carry the predicted value, samples masked by the model or an
+instrument step are NaN, and a draw the forward model could not complete is a
 NaN row. With ``channels=True`` each model channel is stored too, as
 ``<model>.<channel>`` on the model's own grid with its coordinates, which is the
 intrinsic curve for a "model over data" figure. A file carrying the group can be
