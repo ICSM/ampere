@@ -277,7 +277,7 @@ class TestAddPredictions:
         np.testing.assert_allclose(group["model.aux"].values[0, 0], 1.0)
         np.testing.assert_allclose(group["model.aux"].values[0, 1], 1e-3)
         fitting = build(u.K)
-        with pytest.raises(ResultsError, match="'model.aux'.*cannot be converted"):
+        with pytest.raises(ResultsError, match=r"'model\.aux'.*cannot be converted"):
             add_predictions(run(fitting, points), fitting, channels=True)
 
     def test_datasets_and_thin_select_and_a_second_call_replaces(self) -> None:
