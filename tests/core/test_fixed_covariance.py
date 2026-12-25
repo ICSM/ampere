@@ -310,9 +310,22 @@ class TestTheUnitlessMatrix:
     def test_converting_the_container_afterwards(self) -> None:
         observed = pair()[1]
         converted = observed.to_unit(u.mJy)
-        (message,) = self.evaluate(FixedCovarianceNoise(COVARIANCE), observed, converted)
-        assert "matrix * u.Jy**2" in message
-        assert "squared" in message
+        first, second = self.evaluate(FixedCovarianceNoise(COVARIANCE), observed, converted)
+        assert "matrix * u.Jy**2" in first
+        assert "squared" in first
+        assert "squared" in second
+
+    def test_each_new_unit_is_warned_about_once(self) -> None:
+        noise = FixedCovarianceNoise(COVARIANCE)
+        observed = pair()[1]
+        converted = observed.to_unit(u.mJy)
+        (first,) = self.evaluate(noise, observed)
+        assert "(Jy)**2" in first
+        assert "earlier" not in first
+        (second,) = self.evaluate(noise, converted)
+        assert "being read as (mJy)**2" in second
+        assert "earlier read as being in (Jy)**2" in second
+        assert not self.evaluate(noise, converted, observed)
 
     def test_a_quantity_is_not_warned_about(self) -> None:
         assert not self.evaluate(FixedCovarianceNoise(COVARIANCE * u.Jy**2), pair()[1])

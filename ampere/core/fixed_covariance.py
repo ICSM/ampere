@@ -470,8 +470,9 @@ class FixedCovarianceNoise(NoiseModel):
     :meth:`~ampere.core.FunctionSamples.to_unit` leaves such a matrix wrong by
     the conversion factor squared: from Jy to mJy, by a million. So a matrix of
     plain numbers on a container that has a unit raises a ``UserWarning``, once
-    per noise model. A ``Quantity`` is checked, and refused by name if the unit
-    is wrong, so give the matrix as one.
+    per unit met: again if the same object later meets another unit. A
+    ``Quantity`` is checked, and refused by name if the unit is wrong, so give
+    the matrix as one.
 
     **Row order.** A container built by ``from_unsorted`` sorted its samples, and
     the matrix cannot have followed. Such a container keeps the permutation in
@@ -565,7 +566,9 @@ class FixedCovarianceNoise(NoiseModel):
             for i, block in enumerate(blocks)
         )
         self._unit = unit
-        self._warned_unitless = False
+        #: The units a plain matrix has been warned about. A list compared by
+        #: astropy equality; shallow copies of this object share it.
+        self._warned_units: list[u.UnitBase] = []
         self._factors = tuple(factors)
         edges = np.cumsum([0, *(block.shape[0] for block in blocks)])
         self._slices = tuple(slice(int(a), int(b)) for a, b in itertools.pairwise(edges))
@@ -705,22 +708,28 @@ class FixedCovarianceNoise(NoiseModel):
             )
 
     def _warn_unitless(self, observed: FunctionSamples) -> None:
-        """Warn, once, that a matrix without a unit is read in the container's."""
+        """Warn, once per unit met, that a matrix without a unit is read in the container's."""
         unit = observed.unit
         if (
-            self._warned_unitless
-            or self._unit is not None
+            self._unit is not None
             or unit is None
             or unit.physical_type == "dimensionless"
+            or any(unit == seen for seen in self._warned_units)
         ):
             return
-        self._warned_unitless = True
+        earlier = (
+            f" This matrix was earlier read as being in ({self._warned_units[-1]})**2, and the "
+            f"two readings differ by the conversion factor squared."
+            if self._warned_units
+            else ""
+        )
+        self._warned_units.append(unit)
         warnings.warn(
             f"ampere.FixedCovarianceNoise: the covariance matrix has no unit and is being read "
             f"as ({unit})**2, the square of the observed {type(observed).__name__}'s unit. "
             f"Converting the container to another unit afterwards would leave the matrix wrong "
             f"by the conversion factor squared. Give the matrix as an astropy Quantity, for "
-            f"example matrix * u.Jy**2, so that its unit is checked.",
+            f"example matrix * u.Jy**2, so that its unit is checked.{earlier}",
             UserWarning,
             stacklevel=3,
         )

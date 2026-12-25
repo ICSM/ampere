@@ -729,7 +729,7 @@ for a unit mismatch, leaves such a matrix wrong by the factor squared (a
 log-probability of −2.9e6 instead of −0.370 for Jy to mJy, in one three-sample
 case). A `Quantity` matrix is checked, and refused. Give the matrix as a
 `Quantity`: plain numbers on a container that has a unit (other than a
-dimensionless one) raise a `UserWarning`, once per noise model.
+dimensionless one) raise a `UserWarning`, once per noise model for each unit it meets.
 
 **Row order.** `from_unsorted` sorts a container's samples and cannot sort the
 matrix. It records the permutation in `meta["sort_order"]` when it moved anything
