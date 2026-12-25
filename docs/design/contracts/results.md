@@ -139,7 +139,7 @@ observed containers with different coordinates and different units.
 | `canonical_json`, `hash_of`, `hash_container`, `problem_fingerprint` | The hashing recipe (§9) |
 | `describe_likelihood` | Family + noise + solver + kernel + censoring, which no other spec serialises (§12, Q8) |
 | `container_to_dict` / `model_result_to_dict` and their inverses | `results_schema.md` §17.6's unclaimed serialisation (§11) |
-| `add_posterior_predictive`, `add_residuals`, `gp_localisation`, `add_pointwise_log_likelihood` | Groups computed on demand, never stored by default (§7; the last of the four is §6's, added W2.8) |
+| `add_posterior_predictive`, `add_residuals`, `gp_localisation`, `add_pointwise_log_likelihood`, `add_predictions` | Groups computed on demand, never stored by default (§7; the fourth is §6's, added W2.8; `add_predictions` added W8.19) |
 | `write_training_set` / `append_training_set` / `read_training_set` | §11 layer 2's on-disk training set (added W2.8) |
 | `plot_*` | The plotting surface (§8) |
 | `ResultsError` | This contract's error; a `ContractError`, hence a `ValueError` |
@@ -706,16 +706,23 @@ coordinate, and a NaN row for a draw the forward model cannot complete.
 - One variable per dataset, named as `residuals` names its own, holding
   `predicted_d(θ_k)` — the quantity `add_residuals` forms and discards — at the
   observed coordinates and in the data's own units (the variable's `units`
-  attribute). **Masked samples are carried with their predicted value, not
-  NaN**: the mask says nobody measured them, not that the model has nothing
-  there. `observed − predictions` is the unstandardised residual wherever the
-  latter is defined. `component=` applies as for the other three, stored as
+  attribute). **Samples masked only on the observed side are carried with their
+  predicted value, not NaN**: that mask says nobody measured them, not that the
+  model has nothing there. A sample masked in the predicted container's own mask
+  (by the model or an instrument step) is stored as NaN, as is a channel sample
+  masked in the channel's own mask. For real-valued data, and for `component="real"` or `"imag"`,
+  `observed − predictions` is the unstandardised residual wherever the latter is
+  defined; for `"abs"` and `"phase"` the residual is that view of the complex
+  difference, which the views of the observation and of the prediction do not
+  reproduce. `component=` applies as for the other three, stored as
   `<label>_<component>` (`phase` in radians).
 - With `channels=True`, one variable per model channel, `<model>.<channel>`
   (§11's naming), on the model's own grid and before any instrument step, with
   its coordinates beside it under the dimension names §11's training sets use.
   `component=` does not apply to these: a complex channel is stored as both
   `<model>.<channel>_real` and `<model>.<channel>_imag` (§4's split). A
+  channel is stored in the first successful draw's unit, converting later draws
+  where they can be and refusing where they cannot. A
   channel whose grid moves between draws is refused, and so is a request for
   channels when no draw could be evaluated.
 

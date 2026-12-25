@@ -36,6 +36,7 @@ from ampere.results import (
     PREDICTIONS_GROUP,
     DrawRecorder,
     ResultsError,
+    ResultsWarning,
     add_posterior_predictive,
     add_predictions,
     add_residuals,
@@ -154,6 +155,7 @@ class TestAddPredictions:
                 np.testing.assert_allclose(group[label].values[0, draw], expected[label])
         np.testing.assert_array_equal(group.coords["blue_spectral_axis"].values, BLUE)
         assert group["blue"].attrs["units"] == "Jy"
+        assert group.coords["blue_spectral_axis"].attrs["units"] == "micron"
 
     def test_observed_minus_predictions_is_the_unstandardised_residual(self) -> None:
         fitting = problem()
@@ -173,6 +175,29 @@ class TestAddPredictions:
         np.testing.assert_allclose(values[0, 0, 1], direct(fitting, POINTS[0])["blue"][1])
         assert np.isnan(add_residuals(tree, fitting)["residuals"]["blue"].values[0, 0, 1])
 
+    def test_a_sample_the_model_masks_is_nan_and_does_not_blow_up_the_plot(self) -> None:
+        pyplot = pytest.importorskip("matplotlib.pyplot")
+        data = Spectrum([1.0, 2.0, 3.0] * u.micron, [1.0] * 3 * u.Jy, uncertainty=[0.1] * 3 * u.Jy)
+        fitting = FittingProblem(
+            Sentinel(), DatasetCollection({"d": Dataset(data, label="d")}), seed=1
+        )
+        tree = run(fitting, [{"model.level": 1.0 + 0.01 * i} for i in range(20)])
+        tree = add_posterior_predictive(tree, fitting)
+        without = plot_posterior_predictive(tree)
+        tree = add_predictions(tree, fitting, channels=True)
+        with_model = plot_posterior_predictive(tree)
+        try:
+            group = tree[PREDICTIONS_GROUP]
+            (channel,) = [name for name in group.data_vars if name != "d"]
+            for name in ("d", channel):
+                assert np.all(np.isnan(group[name].values[..., 2]))
+                assert np.all(np.isfinite(group[name].values[..., :2]))
+            np.testing.assert_allclose(
+                with_model.axes[0].get_ylim(), without.axes[0].get_ylim(), rtol=0.1
+            )
+        finally:
+            pyplot.close("all")
+
     def test_a_failed_draw_is_a_nan_row(self) -> None:
         fitting = problem(fails=True)
         points = [point(-1.0, 1.0), point(0.5, 1.0), point(-1.3, 0.7)]
@@ -187,7 +212,13 @@ class TestAddPredictions:
         tree = run(fitting, [point(0.5, 1.0)])
         with pytest.raises(ResultsError, match="grids are unknown"):
             add_predictions(tree, fitting, channels=True)
-        assert np.all(np.isnan(add_predictions(tree, fitting)[PREDICTIONS_GROUP]["red"].values))
+        with pytest.warns(
+            ResultsWarning, match=r"add_predictions: every retained draw failed"
+        ) as w:
+            group = add_predictions(tree, fitting)[PREDICTIONS_GROUP]
+        assert len([x for x in w if issubclass(x.category, ResultsWarning)]) == 1
+        assert "failure_counts" in str(w[0].message)
+        assert np.all(np.isnan(group["red"].values))
 
     def test_channels_are_on_the_models_grid_not_the_datas(self) -> None:
         fitting = problem()
@@ -198,6 +229,56 @@ class TestAddPredictions:
         assert group["model.red"].attrs["units"] == "Jy"
         # Before the instrument: no calibration scale, unlike the dataset's own.
         np.testing.assert_allclose(group["model.red"].values[0, 1], 1.5 * FINE**-0.8)
+
+    def test_each_chain_holds_its_own_draws(self) -> None:
+        fitting = problem()
+        recorder = DrawRecorder(fitting, chains=2)
+        chains = [POINTS[:2], [point(-0.5, 2.0), point(-1.6, 0.4)]]
+        for chain, points in enumerate(chains):
+            for values in points:
+                recorder.record(values, chain=chain)
+        tree = recorder.emit(engine="emcee")
+        group = add_predictions(tree, fitting, channels=True)[PREDICTIONS_GROUP]
+        for chain, points in enumerate(chains):
+            for draw, values in enumerate(points):
+                expected = fitting.predict(values)
+                curve = values["model.norm"] * FINE ** values["model.index"]
+                for label in ("blue", "red"):
+                    np.testing.assert_allclose(
+                        group[label].values[chain, draw], expected[label].values
+                    )
+                    np.testing.assert_allclose(group[f"model.{label}"].values[chain, draw], curve)
+
+    def test_a_channel_grid_that_moves_between_draws_is_refused(self) -> None:
+        data = Spectrum([1.0, 2.0, 3.0] * u.micron, [1.0] * 3 * u.Jy, uncertainty=[0.1] * 3 * u.Jy)
+        fitting = FittingProblem(
+            Wandering(),
+            DatasetCollection({"d": Dataset(data, Instrument([], channel="data"), label="d")}),
+            seed=1,
+        )
+        tree = run(fitting, [{"model.stretch": 1.0}, {"model.stretch": 1.5}])
+        with pytest.raises(ResultsError, match="different grid"):
+            add_predictions(tree, fitting, channels=True)
+
+    def test_a_channel_unit_that_changes_is_converted_or_refused(self) -> None:
+        data = Spectrum([1.0, 2.0, 3.0] * u.micron, [1.0] * 3 * u.Jy, uncertainty=[0.1] * 3 * u.Jy)
+
+        def build(unit: u.UnitBase) -> FittingProblem:
+            return FittingProblem(
+                Switching(unit),
+                DatasetCollection({"d": Dataset(data, Instrument([], channel="data"), label="d")}),
+                seed=1,
+            )
+
+        points = [{"model.a": 0.8}, {"model.a": 1.4}]
+        fitting = build(u.mJy)
+        group = add_predictions(run(fitting, points), fitting, channels=True)[PREDICTIONS_GROUP]
+        assert group["model.aux"].attrs["units"] == "Jy"
+        np.testing.assert_allclose(group["model.aux"].values[0, 0], 1.0)
+        np.testing.assert_allclose(group["model.aux"].values[0, 1], 1e-3)
+        fitting = build(u.K)
+        with pytest.raises(ResultsError, match=r"'model\.aux'.*cannot be converted"):
+            add_predictions(run(fitting, points), fitting, channels=True)
 
     def test_datasets_and_thin_select_and_a_second_call_replaces(self) -> None:
         fitting = problem()
@@ -229,8 +310,65 @@ class TestAddPredictions:
 
             assert "68% of model" not in labels(without)
             assert "68% of model" in labels(with_model)
+            (median,) = [
+                line for line in with_model.axes[0].get_lines() if line.get_linestyle() == "--"
+            ]
+            stored = tree[PREDICTIONS_GROUP]["red"].values.reshape(-1, RED.size)
+            np.testing.assert_allclose(median.get_ydata(), np.median(stored, axis=0))
         finally:
             pyplot.close("all")
+
+
+class Sentinel(Model):
+    """A level on three points, the last masked by the model and holding -999."""
+
+    def __init__(self) -> None:
+        self.register_parameter(Parameter("level", st.norm(1.0, 1.0)))
+
+    def evaluate(self, **values: Any) -> ModelResult:
+        level = self.context(values)["level"]
+        return ModelResult(
+            Spectrum(
+                [1.0, 2.0, 3.0] * u.micron,
+                np.array([level, level, -999.0]) * u.Jy,
+                mask=[False, False, True],
+            )
+        )
+
+
+class Wandering(Model):
+    """A fixed data channel and a second channel whose grid follows a parameter."""
+
+    def __init__(self) -> None:
+        self.register_parameter(Parameter("stretch", st.norm(1.0, 1.0)))
+
+    def evaluate(self, **values: Any) -> ModelResult:
+        stretch = self.context(values)["stretch"]
+        grid = np.array([1.0, 2.0, 3.0])
+        return ModelResult(
+            {
+                "data": Spectrum(grid * u.micron, np.ones(3) * u.Jy),
+                "aux": Spectrum(stretch * grid * u.micron, np.ones(3) * u.Jy),
+            }
+        )
+
+
+class Switching(Model):
+    """A second channel in Jy below a = 1 and in *unit* above it."""
+
+    def __init__(self, unit: u.UnitBase) -> None:
+        self.unit = unit
+        self.register_parameter(Parameter("a", st.norm(1.0, 1.0)))
+
+    def evaluate(self, **values: Any) -> ModelResult:
+        a = self.context(values)["a"]
+        grid = np.array([1.0, 2.0, 3.0]) * u.micron
+        return ModelResult(
+            {
+                "data": Spectrum(grid, a * np.ones(3) * u.Jy),
+                "aux": Spectrum(grid, np.ones(3) * (u.Jy if a < 1 else self.unit)),
+            }
+        )
 
 
 class PointSource(Model):
@@ -282,6 +420,43 @@ class TestComplexAndMultiAxis:
         np.testing.assert_allclose(group[f"{stem}_imag"].values[0, 0], 1.5 * np.sin(0.5))
         np.testing.assert_array_equal(group[f"{stem}_u"].values, [1.0, 2.0])
         np.testing.assert_array_equal(group["vis_u"].values, [1.0, 2.0])
+
+
+@pytest.mark.parametrize(
+    ("component", "view", "identity"),
+    [
+        ("real", np.real, True),
+        ("imag", np.imag, True),
+        ("abs", np.abs, False),
+        ("phase", np.angle, False),
+    ],
+)
+def test_each_view_and_where_the_residual_identity_holds(
+    component: str, view: Any, identity: bool
+) -> None:
+    observed = np.array([1 + 0j, 1 + 0j])
+    data = VisibilitySet(
+        np.array([1.0, 2.0]),
+        np.array([3.0, 4.0]),
+        np.array([2.2, 2.2]) * u.micron,
+        observed,
+        uncertainty=np.array([0.1, 0.1]),
+    )
+    fitting = FittingProblem(
+        PointSource(),
+        DatasetCollection(
+            {"vis": Dataset(data, label="vis", likelihood=Likelihood(ComplexGaussianFamily()))}
+        ),
+        seed=1,
+    )
+    tree = add_predictions(run(fitting, [{"model.flux": 1.5}]), fitting, component=component)
+    tree = add_residuals(tree, fitting, component=component, standardised=False)
+    predicted = 1.5 * np.exp(0.5j) * np.ones(2)
+    stored = tree[PREDICTIONS_GROUP][f"vis_{component}"].values[0, 0]
+    np.testing.assert_allclose(stored, view(predicted))
+    if identity:
+        residual = tree["residuals"][f"vis_{component}"].values[0, 0]
+        np.testing.assert_allclose(view(observed) - stored, residual)
 
 
 class Plateau(Model):
