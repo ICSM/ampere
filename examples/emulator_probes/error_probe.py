@@ -42,11 +42,20 @@ amplitude on the head's standard deviations.
 The probe builds its own problem: ``feh`` is held at each object's true node
 value and the Teff prior is the grid's ``U(5000, 8000)``. Each object's
 luminosity and extinction truths are drawn from their priors with a recorded
-seed (:data:`OBJECT_SEED`). The engine is emcee on the reference backend,
-started at an eight-start optimiser's mode (:func:`_start` says why not the
-single-start default), and every fit records
+seed (:data:`OBJECT_SEED`). The default engine is emcee on the reference
+backend, started at an eight-start optimiser's mode (:func:`_start` says why
+not the single-start default), and every fit records
 :func:`ampere.results.check_convergence`'s verdict. Unconverged fits are
 reported, never dropped.
+
+``--engine nuts`` (the memo's D15) fits the same objects, the same data and
+the same priors with :class:`ampere.inference.NUTSEngine` instead, on the jax
+backend: the sketch's classes are the same arithmetic on another array
+namespace (:func:`.contract.native_twin`), and numpyro reports the tree sizes
+a cost estimate needs, which the engine's pyro route does not. The chains start
+from the ensemble route's own positions. Its records sit beside the
+ensemble's under names of their own (``00_none_nuts.json``), and
+``summarise`` tabulates the two engines apart.
 
 Commands (the ``dev`` environment; outputs go to ``--output``, by default
 ``~/.cache/ampere-emulator-probes``, outside the repository)::
@@ -55,6 +64,11 @@ Commands (the ``dev`` environment; outputs go to ``--output``, by default
     python -m examples.emulator_probes.error_probe fit --holdout logg45 --object 0 --model none
     python -m examples.emulator_probes.error_probe run --lock /tmp/ampere-gate.lock
     python -m examples.emulator_probes.error_probe summarise
+
+and with NUTS, in the ``jax`` environment::
+
+    python -m examples.emulator_probes.error_probe fit --engine nuts \\
+        --holdout logg45 --object 0 --model none
 
 ``train`` reads the 157 PHOENIX files from the astropy cache and refuses to
 start if any is missing: it never downloads.
@@ -66,13 +80,14 @@ import argparse
 import contextlib
 import datetime
 import fcntl
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 import time
 import traceback
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -80,18 +95,13 @@ import astropy.units as u
 import numpy as np
 import scipy.stats as st
 
-from ampere.backends.reference import FractionalModelNoise
 from ampere.core import (
     DTYPE,
     Dataset,
     DatasetCollection,
-    DenseGP,
     FittingProblem,
     GaussianFamily,
-    GaussianProcessNoise,
-    IndependentNoise,
     Likelihood,
-    Matern32,
     ModelResult,
 )
 from examples.phoenix_star import generators
@@ -100,9 +110,10 @@ from examples.phoenix_star import train_emulator as trainer
 from examples.phoenix_star.emulator import load_emulator, star_log_flux
 from examples.phoenix_star.phoenix_star import PhoenixStar
 
-from .contract import EmulatedPhoenixStar, EmulatorArtefact, EmulatorStage
+from .contract import EmulatedPhoenixStar, EmulatorArtefact, EmulatorStage, native_twin
 
 __all__ = [
+    "ENGINES",
     "ERROR_MODELS",
     "HOLDOUTS",
     "OBJECTS_PER_HOLDOUT",
@@ -124,12 +135,17 @@ ERROR_MODELS = ("none", "fractional", "gp", "coefficients")
 #: Outside the item's four and outside the default run: the shared
 #: coefficients with one fitted amplitude on the head's standard deviations.
 EXTRA_MODELS = ("coefficients-scaled",)
+#: The engines, and the backend each one's problem is composed on.
+ENGINES = {"emcee": "reference", "nuts": "jax"}
 OBJECTS_PER_HOLDOUT = 32
 #: The recorded seed: objects, their luminosity and extinction truths, their noise.
 OBJECT_SEED = 20261224
 #: The fitted model parameters; the first three are the verdict's.
 PARAMETERS = ("teff", "log_luminosity", "a_v", "r_v", "logg")
 VERDICT_PARAMETERS = ("teff", "log_luminosity", "a_v")
+#: The nodes the memo's section 4.4 found the head worst at; section 4.5 reads
+#: every verdict with and without the objects there.
+COOL_EDGE = 5100.0
 TEFF_PRIOR = st.uniform(5000.0, 3000.0)
 FRACTION_PRIOR_SCALE = 0.05
 #: The GP components' priors: amplitude as a fraction of the dataset's median
@@ -144,6 +160,16 @@ DEFAULT_STEPS = {
     "gp": 6000,
     "coefficients": 12000,
     "coefficients-scaled": 12000,
+}
+#: NUTS's budget when the command line gives none: warm-up and kept draws per
+#: chain, chains, and the engine's own doubling limit and acceptance target.
+NUTS_DEFAULTS: dict[str, Any] = {
+    "warmup": 500,
+    "draws": 500,
+    "chains": 4,
+    "max_tree_depth": 10,
+    "target_accept": 0.8,
+    "dense_mass": False,
 }
 #: Starts of the optimiser that places the walkers (:func:`_start`).
 STARTS = 8
@@ -362,20 +388,27 @@ class TrueStar(PhoenixStar):
         return ModelResult(emitted)
 
 
-def _gp(label: str, observed: Any) -> GaussianProcessNoise:
+def _gp(label: str, observed: Any, backend: str) -> Any:
+    module = twin.noise_module(backend)
     amplitude, length = GP_PRIORS[label]
-    kernel = Matern32(
+    kernel = module.Matern32(
         st.halfnorm(scale=amplitude * float(np.median(np.abs(observed.values)))),
         st.halfnorm(scale=length),
         amplitude_unit=u.Jy,
         length_scale_unit=u.um,
         axes=("spectral_axis",),
     )
-    return GaussianProcessNoise(kernel, DenseGP())
+    return module.GaussianProcessNoise(kernel, module.DenseGP())
 
 
-def build_problem(holdout: str, index: int, model: str, output: Path) -> FittingProblem:
-    """The probe's problem for one object under one error model, reference backend."""
+def build_problem(
+    holdout: str, index: int, model: str, output: Path, *, backend: str = "reference"
+) -> FittingProblem:
+    """The probe's problem for one object under one error model, composed on *backend*.
+
+    The observation is always made on the reference backend, so every backend
+    fits the same numbers.
+    """
     if model not in ERROR_MODELS + EXTRA_MODELS:
         raise ValueError(f"unknown error model {model!r}; the four are {ERROR_MODELS}")
     target = objects(holdout, output)[index]
@@ -389,17 +422,19 @@ def build_problem(holdout: str, index: int, model: str, output: Path) -> Fitting
         seed=target["seed"],
     )
     carried = model.startswith("coefficients")
-    star = EmulatedPhoenixStar if carried else PhoenixStar
+    star: Any = native_twin(EmulatedPhoenixStar if carried else PhoenixStar, backend)
     extra = {"error": model} if carried else {}
     fitted = star(path=path, teff=TEFF_PRIOR, feh=target["feh"], **extra)
-    catalogue, rvs = twin.build_instruments("reference")
+    catalogue, rvs = twin.build_instruments(backend)
 
     def noise(label: str, observed: Any) -> Any:
         if model == "fractional":
-            return FractionalModelNoise(st.halfnorm(scale=FRACTION_PRIOR_SCALE))
+            return twin.backend_module(backend).FractionalModelNoise(
+                st.halfnorm(scale=FRACTION_PRIOR_SCALE)
+            )
         if model == "gp":
-            return _gp(label, observed)
-        return IndependentNoise()
+            return _gp(label, observed, backend)
+        return twin.noise_module(backend).IndependentNoise()
 
     datasets = DatasetCollection(
         {
@@ -485,8 +520,107 @@ def _start(
     return positions, how
 
 
-def result_path(output: Path, holdout: str, index: int, model: str) -> Path:
-    return output / "fits" / holdout / f"{index:02d}_{model}.json"
+def result_path(output: Path, holdout: str, index: int, model: str, engine: str = "emcee") -> Path:
+    """One record per fit; the default engine's keep the names they always had."""
+    suffix = "" if engine == "emcee" else f"_{engine}"
+    return output / "fits" / holdout / f"{index:02d}_{model}{suffix}.json"
+
+
+def _counted(density: Callable[[Any], Any]) -> tuple[Callable[[Any], Any], Callable[[], int]]:
+    """*density* with a tally of its evaluations, warm-up included.
+
+    numpyro reports the tree sizes of the kept draws only, and the warm-up is
+    most of a short fit's cost. Inside the sampler every evaluation is a
+    value-and-gradient, so the tally is the number of gradients.
+    """
+    import jax
+
+    tally = [0]
+
+    def bump() -> None:
+        tally[0] += 1
+
+    def counted(y: Any) -> Any:
+        jax.debug.callback(bump)
+        return density(y)
+
+    def total() -> int:
+        jax.effects_barrier()
+        return tally[0]
+
+    return counted, total
+
+
+def _run_emcee(
+    holdout: str, index: int, model: str, output: Path, settings: Mapping[str, Any]
+) -> tuple[FittingProblem, Any, dict[str, Any]]:
+    """The ensemble route: the problem, the run, and what the record says of the engine."""
+    from ampere.inference import EmceeEngine
+
+    problem = build_problem(holdout, index, model, output)
+    walkers = settings["walkers"]
+    engine = EmceeEngine(problem, **({} if walkers is None else {"walkers": walkers}))
+    initial, how = _start(problem, engine, holdout, index, model, output)
+    run = engine.run(settings["steps"], burn_in=settings["burn_in"], initial=initial)
+    return problem, run, {"start": how, "walkers": int(run["posterior"].dataset.sizes["chain"])}
+
+
+def _run_nuts(
+    holdout: str, index: int, model: str, output: Path, settings: Mapping[str, Any]
+) -> tuple[FittingProblem, Any, dict[str, Any]]:
+    """The NUTS route: the same start, then numpyro's NUTS on the jax problem."""
+    from ampere.inference import EmceeEngine, NUTSEngine
+
+    clock = time.perf_counter()
+    chains, limit = settings["chains"], settings["max_tree_depth"]
+    # The start is found on the reference problem, exactly as the ensemble's
+    # is, and the chains take the first of its walkers' positions.
+    reference = build_problem(holdout, index, model, output)
+    positions, how = _start(reference, EmceeEngine(reference), holdout, index, model, output)
+    if chains > len(positions):
+        raise ValueError(f"at most {len(positions)} chains for this problem, not {chains}")
+    start_seconds = time.perf_counter() - clock
+
+    clock = time.perf_counter()
+    problem = build_problem(holdout, index, model, output, backend=ENGINES["nuts"])
+    if problem.parameters.free_names != reference.parameters.free_names:
+        raise RuntimeError("the two backends' problems order their parameters differently")
+    engine = NUTSEngine(problem)
+    engine.density, evaluations = _counted(engine.density)
+    run = engine.run(
+        settings["draws"],
+        warmup=settings["warmup"],
+        chains=chains,
+        max_tree_depth=limit,
+        target_accept_prob=settings["target_accept"],
+        dense_mass=settings["dense_mass"],
+        initial=positions[:chains],
+    )
+    seconds = time.perf_counter() - clock
+    extra = engine.sampler.get_extra_fields(group_by_chain=True)
+    leapfrogs = np.asarray(extra["num_steps"])
+    depth = np.ceil(np.log2(leapfrogs + 1.0))
+    gradients = evaluations()
+    return (
+        problem,
+        run,
+        {
+            "start": f"{how}; the first {chains} of the ensemble's positions",
+            "chains": chains,
+            "nuts": {
+                "divergences": int(np.sum(np.asarray(extra["diverging"]))),
+                "step_size": np.asarray(extra["adapt_state.step_size"])[:, -1].tolist(),
+                "mean_accept_prob": float(np.mean(np.asarray(extra["accept_prob"]))),
+                "tree_depth_median": float(np.median(depth)),
+                "tree_depth_max": int(depth.max()),
+                "draws_at_depth_limit": int(np.sum(depth >= limit)),
+                "gradient_evaluations": gradients,
+                "gradient_evaluations_kept_draws": int(leapfrogs.sum()),
+                "start_seconds": round(start_seconds, 1),
+                "sampling_seconds": round(seconds, 1),
+            },
+        },
+    )
 
 
 def fit_one(
@@ -495,16 +629,33 @@ def fit_one(
     model: str,
     output: Path,
     *,
+    engine: str = "emcee",
     steps: int | None = None,
     burn_in: int | None = None,
     walkers: int | None = None,
+    **nuts: Any,
 ) -> dict[str, Any]:
-    """Fit one object under one error model and write its JSON record."""
-    from ampere.inference import EmceeEngine
+    """Fit one object under one error model with *engine* and write its JSON record.
+
+    *steps*, *burn_in* and *walkers* are the ensemble's; *nuts* takes the keys
+    of :data:`NUTS_DEFAULTS`, which fill in whatever is left out or ``None``.
+    """
     from ampere.results import check_convergence
 
-    steps = DEFAULT_STEPS[model] if steps is None else steps
-    burn_in = steps // 2 if burn_in is None else burn_in
+    if engine not in ENGINES:
+        raise ValueError(f"unknown engine {engine!r}; the two are {tuple(ENGINES)}")
+    unknown = sorted(set(nuts) - set(NUTS_DEFAULTS))
+    if unknown:
+        raise TypeError(f"unknown NUTS settings {unknown}; they are {sorted(NUTS_DEFAULTS)}")
+    settings: dict[str, Any]
+    if engine == "nuts":
+        given = {name: value for name, value in nuts.items() if value is not None}
+        settings = recorded = {**NUTS_DEFAULTS, **given}
+    else:
+        steps = DEFAULT_STEPS[model] if steps is None else steps
+        burn_in = steps // 2 if burn_in is None else burn_in
+        recorded = {"steps": steps, "burn_in": burn_in}
+        settings = {**recorded, "walkers": walkers}
 
     target = objects(holdout, output)[index]
     record: dict[str, Any] = {
@@ -514,26 +665,23 @@ def fit_one(
         "truth": {**target["truth"], "feh": target["feh"]},
         "object_seed": OBJECT_SEED,
         "noise_seed": target["seed"],
-        "engine": "emcee",
-        "backend": "reference",
-        "steps": steps,
-        "burn_in": burn_in,
+        "engine": engine,
+        "backend": ENGINES[engine],
+        **recorded,
         "revision": _revision(),
         "started": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
     }
     started = time.perf_counter()
     try:
-        problem = build_problem(holdout, index, model, output)
-        engine = EmceeEngine(problem, **({} if walkers is None else {"walkers": walkers}))
-        initial, record["start"] = _start(problem, engine, holdout, index, model, output)
-        run = engine.run(steps, burn_in=burn_in, initial=initial)
+        route = _run_nuts if engine == "nuts" else _run_emcee
+        problem, run, details = route(holdout, index, model, output, settings)
+        record.update(details)
         posterior = run["posterior"].dataset
         verdict = check_convergence(run)
         record.update(
             {
                 "status": "ok",
                 "free_parameters": list(problem.parameters.free_names),
-                "walkers": int(posterior.sizes["chain"]),
                 "start_kind": str(run.attrs.get("ampere_start_kind", "")),
                 "converged": bool(verdict.applicable and verdict.passed),
                 "verdict": str(verdict),
@@ -564,12 +712,18 @@ def fit_one(
     except Exception:
         record.update({"status": "failed", "error": traceback.format_exc()})
     record["wall_seconds"] = round(time.perf_counter() - started, 1)
-    path = result_path(output, holdout, index, model)
+    path = result_path(output, holdout, index, model, engine)
     path.parent.mkdir(parents=True, exist_ok=True)
     scratch = path.with_suffix(".json.part")
     scratch.write_text(json.dumps(record, indent=1))
     os.replace(scratch, path)
     return record
+
+
+def _budget(args: argparse.Namespace) -> dict[str, Any]:
+    """The command line's engine and its budget, as :func:`fit_one` takes them."""
+    names = NUTS_DEFAULTS if args.engine == "nuts" else ("steps", "burn_in", "walkers")
+    return {"engine": args.engine, **{name: getattr(args, name) for name in names}}
 
 
 # -- the driver --------------------------------------------------------------------
@@ -599,7 +753,7 @@ def run_all(args: argparse.Namespace) -> int:
     ]
     done = 0
     for holdout, index, model in todo:
-        path = result_path(args.output, holdout, index, model)
+        path = result_path(args.output, holdout, index, model, args.engine)
         if path.exists():
             previous = json.loads(path.read_text())
             if previous.get("status") == "ok" or not args.retry_failed:
@@ -607,19 +761,11 @@ def run_all(args: argparse.Namespace) -> int:
         if args.limit is not None and done >= args.limit:
             break
         with _locked(args.lock):
-            record = fit_one(
-                holdout,
-                index,
-                model,
-                args.output,
-                steps=args.steps,
-                burn_in=args.burn_in,
-                walkers=args.walkers,
-            )
+            record = fit_one(holdout, index, model, args.output, **_budget(args))
         done += 1
         print(_line(record), flush=True)
     remaining = sum(
-        not result_path(args.output, holdout, index, model).exists()
+        not result_path(args.output, holdout, index, model, args.engine).exists()
         for holdout, index, model in todo
     )
     print(f"{done} fit(s) run now; {remaining} of {len(todo)} still to run.", flush=True)
@@ -632,7 +778,14 @@ def _line(record: Mapping[str, Any]) -> str:
         return f"{head} FAILED after {record['wall_seconds']} s: {record['error'].splitlines()[-1]}"
     zs = "  ".join(f"z({name}) {record['posterior'][name]['z']:+.2f}" for name in PARAMETERS)
     state = "converged" if record["converged"] else "NOT CONVERGED"
-    return f"{head} {record['wall_seconds']:7.1f} s  {state:13s}  {zs}"
+    line = f"{head} {record['wall_seconds']:7.1f} s  {state:13s}  {zs}"
+    if "nuts" in record:
+        nuts = record["nuts"]
+        line += (
+            f"  [nuts: {nuts['divergences']} divergences, "
+            f"{nuts['gradient_evaluations']} gradients in {nuts['sampling_seconds']} s]"
+        )
+    return line
 
 
 # -- the summary --------------------------------------------------------------------
@@ -661,17 +814,125 @@ def _table(rows: list[dict[str, Any]], baseline: Mapping[int, dict[str, Any]]) -
     return cells
 
 
+def _band(n: int) -> float:
+    """Half the memo's section 4.5 band on rms z over *n* converged fits: two standard errors."""
+    return 2.0 / float(np.sqrt(2 * n))
+
+
+def _failed_tests(rows: list[dict[str, Any]]) -> dict[str, tuple[float, bool]]:
+    """Each verdict parameter's rms z over the converged *rows*, and whether it is out of band."""
+    converged = [r for r in rows if r["converged"]]
+    tests = {}
+    for name in VERDICT_PARAMETERS if converged else ():
+        rms = float(np.sqrt(np.mean([r["posterior"][name]["z"] ** 2 for r in converged])))
+        tests[name] = (rms, abs(rms - 1.0) > _band(len(converged)))
+    return tests
+
+
+def _split(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """*rows* with and without the objects at 5100 K (the memo's section 4.5)."""
+    return {
+        "with the 5100 K objects": rows,
+        "without the 5100 K objects": [r for r in rows if r["truth"]["teff"] != COOL_EDGE],
+    }
+
+
+def _verdicts(holdout: str, here: list[dict[str, Any]]) -> list[str]:
+    """Section 4.5's reading of one hold-out, given twice: with and without 5100 K."""
+    lines: list[str] = []
+    calls: dict[str, list[str]] = {}
+    for title, subset in _split(here).items():
+        lines += [
+            "",
+            f"**{holdout} -- verdict, {title}**",
+            "",
+            "| Error model | fits | converged | band | "
+            + " | ".join(VERDICT_PARAMETERS)
+            + " | verdict |",
+            "| --- | --- | --- | --- |" + " --- |" * (len(VERDICT_PARAMETERS) + 1),
+        ]
+        for model in ERROR_MODELS + EXTRA_MODELS:
+            if not any(r["model"] == model for r in here):
+                continue
+            rows = [r for r in subset if r["model"] == model]
+            n = sum(r["converged"] for r in rows)
+            tests = _failed_tests(rows)
+            if tests:
+                half, failed = _band(n), sum(out for _, out in tests.values())
+                band = f"{max(0.0, 1.0 - half):.2f}-{1.0 + half:.2f}"
+                cells = [f"{rms:.2f} {'out' if out else 'in'}" for rms, out in tests.values()]
+                call = f"{failed} of {len(tests)} out" if failed else "calibrated"
+            else:
+                band, cells, call = "n/a", ["n/a"] * len(VERDICT_PARAMETERS), "no converged fit"
+            calls.setdefault(model, []).append(call)
+            lines.append(
+                f"| `{model}` | {len(rows)} | {n} | {band} | {' | '.join(cells)} | {call} |"
+            )
+    resting = [
+        f"`{m}`" for m, (w, wo) in calls.items() if (w == "calibrated") != (wo == "calibrated")
+    ]
+    lines += ["", f"Verdicts resting on the 5100 K objects: {', '.join(resting) or 'none'}."]
+    return lines
+
+
+def _failures_per_route(good: list[dict[str, Any]]) -> list[str]:
+    """The number of failed tests per error model over both hold-outs, with and without 5100 K."""
+    most = len(VERDICT_PARAMETERS) * len(HOLDOUTS)
+    lines = [
+        "",
+        (
+            f"**Failed tests per error model.** A route faces {most} (three parameters, two "
+            f"hold-outs) at two standard errors each, so a calibrated one fails at least one about "
+            f"{100 * (1 - 0.9545**most):.0f} % of the time, were they independent."
+        ),
+        "",
+        "| Error model | " + " | ".join(_split([])) + " |",
+        "| --- | --- | --- |",
+    ]
+    for model in ERROR_MODELS + EXTRA_MODELS:
+        rows = [r for r in good if r["model"] == model]
+        if not rows:
+            continue
+        cells = []
+        for subset in _split(rows).values():
+            tests = [
+                out
+                for holdout in HOLDOUTS
+                for _, out in _failed_tests([r for r in subset if r["holdout"] == holdout]).values()
+            ]
+            cells.append(f"{sum(tests)} of {len(tests)}")
+        lines.append(f"| `{model}` | " + " | ".join(cells) + " |")
+    return lines
+
+
 def summarise(output: Path) -> str:
-    """The memo's table, in Markdown, from whatever fits are on disk."""
+    """The memo's tables, in Markdown, from whatever fits are on disk, one engine at a time."""
     records = _records(output)
-    budget = len(HOLDOUTS) * OBJECTS_PER_HOLDOUT * len(ERROR_MODELS)
-    failures = sum(r["status"] != "ok" for r in records)
     legend = (
-        "Each cell: rms z / mean z / 68 % coverage / 95 % coverage / median posterior width "
-        "over the same object's width under `none`. The standard error of an rms z near one "
-        "over n objects is about 1/sqrt(2n): 0.125 at n = 32."
+        "Each cell of a table of fits: rms z / mean z / 68 % coverage / 95 % coverage / median "
+        "posterior width over the same object's width under `none` with the same engine. Each "
+        "verdict: rms z over the n converged fits, inside or outside 1 +/- 2/sqrt(2n)."
     )
-    lines = [f"Fits on disk: {len(records)} of {budget} ({failures} failed).", "", legend]
+    lines = [legend]
+    for engine in ENGINES:
+        chosen = [r for r in records if r["engine"] == engine]
+        if chosen or engine == "emcee":
+            lines += ["", *_summarise_engine(engine, chosen)]
+    return "\n".join(lines)
+
+
+def _summarise_engine(engine: str, records: list[dict[str, Any]]) -> list[str]:
+    models = ERROR_MODELS + EXTRA_MODELS
+    budget = len(HOLDOUTS) * OBJECTS_PER_HOLDOUT * len(models)
+    failures = sum(r["status"] != "ok" for r in records)
+    lines = [
+        f"## {engine}",
+        "",
+        (
+            f"Fits on disk: {len(records)} of {budget}, all {len(models)} error models counted "
+            f"({failures} failed)."
+        ),
+    ]
     good = [r for r in records if r["status"] == "ok"]
     for holdout in HOLDOUTS:
         here = [r for r in good if r["holdout"] == holdout]
@@ -683,21 +944,45 @@ def summarise(output: Path) -> str:
             subsets["all fits, objects at log g = 4.5 only"] = [
                 r for r in here if r["truth"]["logg"] == 4.5
             ]
-        for title, subset in subsets.items():
-            lines += [
-                "",
-                f"**{holdout} -- {title}**",
-                "",
-                "| Error model | fits | converged | " + " | ".join(PARAMETERS) + " |",
-                "| --- | --- | --- |" + " --- |" * len(PARAMETERS),
-            ]
-            for model in ERROR_MODELS + EXTRA_MODELS:
-                rows = [r for r in subset if r["model"] == model]
-                if rows:
-                    lines.append(f"| `{model}` | " + " | ".join(_table(rows, baseline)) + " |")
+        for name, chosen in subsets.items():
+            for title, subset in _split(chosen).items():
+                lines += [
+                    "",
+                    f"**{holdout} -- {name}, {title}**",
+                    "",
+                    "| Error model | fits | converged | " + " | ".join(PARAMETERS) + " |",
+                    "| --- | --- | --- |" + " --- |" * len(PARAMETERS),
+                ]
+                for model in models:
+                    rows = [r for r in subset if r["model"] == model]
+                    if rows:
+                        lines.append(f"| `{model}` | " + " | ".join(_table(rows, baseline)) + " |")
+        lines += _verdicts(holdout, here)
         walls = [r["wall_seconds"] for r in here]
         median, hours = np.median(walls), np.sum(walls) / 3600
         lines += ["", f"Wall time per fit, {holdout}: median {median:.0f} s, total {hours:.2f} h."]
+    if good:
+        lines += _failures_per_route(good)
+    sampled = [r for r in good if "nuts" in r]
+    if sampled:
+        lines += [
+            "",
+            (
+                "| Fit | wall time (start) | gradients | divergences | step size | "
+                "tree depth, median (max) | draws at the depth limit |"
+            ),
+            "| --- | --- | --- | --- | --- | --- | --- |",
+        ]
+        for r in sampled:
+            nuts = r["nuts"]
+            lines.append(
+                f"| {r['holdout']} object {r['object']:02d} `{r['model']}` | "
+                f"{r['wall_seconds']:.0f} s ({nuts['start_seconds']:.0f} s) | "
+                f"{nuts['gradient_evaluations']} | {nuts['divergences']} | "
+                f"{np.mean(nuts['step_size']):.3g} | "
+                f"{nuts['tree_depth_median']:.0f} ({nuts['tree_depth_max']}) | "
+                f"{nuts['draws_at_depth_limit']} of {r['chains'] * r['draws']} |"
+            )
     unconverged = [r for r in good if not r["converged"]]
     lines += ["", f"**Unconverged fits ({len(unconverged)}), reported and not dropped:**", ""]
     lines += [
@@ -712,7 +997,7 @@ def summarise(output: Path) -> str:
             f"{r['error'].splitlines()[-1]}"
             for r in failed
         ]
-    return "\n".join(lines)
+    return lines
 
 
 # -- the command line ---------------------------------------------------------------
@@ -734,9 +1019,18 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("summarise", help="the table, from the fits on disk")
     for name in ("fit", "run"):
         sub = commands.add_parser(name)
-        sub.add_argument("--steps", type=int, default=None, help="default: by error model")
-        sub.add_argument("--burn-in", type=int, default=None, help="default: half the steps")
-        sub.add_argument("--walkers", type=int, default=None)
+        sub.add_argument("--engine", default="emcee", choices=list(ENGINES))
+        ensemble = sub.add_argument_group("--engine emcee")
+        ensemble.add_argument("--steps", type=int, help="default: by error model")
+        ensemble.add_argument("--burn-in", type=int, help="default: half the steps")
+        ensemble.add_argument("--walkers", type=int)
+        nuts = sub.add_argument_group("--engine nuts (the jax environment)")
+        nuts.add_argument("--warmup", type=int, help="per chain")
+        nuts.add_argument("--draws", type=int, help="kept draws per chain")
+        nuts.add_argument("--chains", type=int)
+        nuts.add_argument("--max-tree-depth", type=int)
+        nuts.add_argument("--target-accept", type=float)
+        nuts.add_argument("--dense-mass", action="store_true", default=None)
         sub.add_argument("--lock", type=Path, default=None, help="flock this file per fit")
         if name == "fit":
             sub.add_argument("--holdout", required=True, choices=HOLDOUTS)
@@ -756,6 +1050,13 @@ def main(argv: list[str] | None = None) -> int:
             sub.add_argument("--limit", type=int, default=None, help="at most this many fits now")
             sub.add_argument("--retry-failed", action="store_true")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    if args.command in ("fit", "run"):
+        other = ("steps", "burn_in", "walkers") if args.engine == "nuts" else NUTS_DEFAULTS
+        stray = [f"--{name.replace('_', '-')}" for name in other if getattr(args, name) is not None]
+        if stray:
+            parser.error(f"--engine {args.engine} does not take {', '.join(stray)}")
+        if args.engine == "nuts" and importlib.util.find_spec("jax") is None:
+            parser.error("--engine nuts needs jax: run it with `pixi run --frozen -e jax`")
     args.output.mkdir(parents=True, exist_ok=True)
     if args.command == "train":
         for holdout in HOLDOUTS:
@@ -788,15 +1089,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "fit":
         with _locked(args.lock):
-            record = fit_one(
-                args.holdout,
-                args.object,
-                args.model,
-                args.output,
-                steps=args.steps,
-                burn_in=args.burn_in,
-                walkers=args.walkers,
-            )
+            record = fit_one(args.holdout, args.object, args.model, args.output, **_budget(args))
         print(_line(record))
         if record["status"] != "ok":
             print(record["error"])
