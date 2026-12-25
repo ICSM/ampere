@@ -259,6 +259,26 @@ class TestAddPredictions:
         with pytest.raises(ResultsError, match="different grid"):
             add_predictions(tree, fitting, channels=True)
 
+    def test_a_channel_unit_that_changes_is_converted_or_refused(self) -> None:
+        data = Spectrum([1.0, 2.0, 3.0] * u.micron, [1.0] * 3 * u.Jy, uncertainty=[0.1] * 3 * u.Jy)
+
+        def build(unit: u.UnitBase) -> FittingProblem:
+            return FittingProblem(
+                Switching(unit),
+                DatasetCollection({"d": Dataset(data, Instrument([], channel="data"), label="d")}),
+                seed=1,
+            )
+
+        points = [{"model.a": 0.8}, {"model.a": 1.4}]
+        fitting = build(u.mJy)
+        group = add_predictions(run(fitting, points), fitting, channels=True)[PREDICTIONS_GROUP]
+        assert group["model.aux"].attrs["units"] == "Jy"
+        np.testing.assert_allclose(group["model.aux"].values[0, 0], 1.0)
+        np.testing.assert_allclose(group["model.aux"].values[0, 1], 1e-3)
+        fitting = build(u.K)
+        with pytest.raises(ResultsError, match="'model.aux'.*cannot be converted"):
+            add_predictions(run(fitting, points), fitting, channels=True)
+
     def test_datasets_and_thin_select_and_a_second_call_replaces(self) -> None:
         fitting = problem()
         tree = add_predictions(run(fitting, POINTS), fitting)
@@ -328,6 +348,24 @@ class Wandering(Model):
             {
                 "data": Spectrum(grid * u.micron, np.ones(3) * u.Jy),
                 "aux": Spectrum(stretch * grid * u.micron, np.ones(3) * u.Jy),
+            }
+        )
+
+
+class Switching(Model):
+    """A second channel in Jy below a = 1 and in *unit* above it."""
+
+    def __init__(self, unit: u.UnitBase) -> None:
+        self.unit = unit
+        self.register_parameter(Parameter("a", st.norm(1.0, 1.0)))
+
+    def evaluate(self, **values: Any) -> ModelResult:
+        a = self.context(values)["a"]
+        grid = np.array([1.0, 2.0, 3.0]) * u.micron
+        return ModelResult(
+            {
+                "data": Spectrum(grid, a * np.ones(3) * u.Jy),
+                "aux": Spectrum(grid, np.ones(3) * (u.Jy if a < 1 else self.unit)),
             }
         )
 

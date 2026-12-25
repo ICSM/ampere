@@ -696,6 +696,7 @@ def add_predictions(
                         )
                     else:
                         _require_same_grid(name, first[name], container)
+                        values = values * _unit_factor(name, first[name], container)
                     curves[name][chain, draw] = values
     if channels and not first:
         raise ResultsError(
@@ -774,6 +775,19 @@ def _require_same_grid(name: str, first: FunctionSamples, other: FunctionSamples
             f"{PREDICTIONS_GROUP} group stores a channel's coordinates once. Call "
             f"add_predictions with channels=False."
         )
+
+
+def _unit_factor(name: str, first: FunctionSamples, other: FunctionSamples) -> float:
+    """The factor taking *other*'s values into *first*'s unit; refused if there is none."""
+    if other.unit == first.unit:
+        return 1.0
+    if other.unit is not None and first.unit is not None and other.unit.is_equivalent(first.unit):
+        return float(other.unit.to(first.unit))
+    raise ResultsError(
+        f"model channel {name!r} is in {first.unit} at one draw and {other.unit} at another, "
+        f"which cannot be converted, and the {PREDICTIONS_GROUP} group stores one unit per "
+        f"channel. Call add_predictions with channels=False."
+    )
 
 
 def _add_channel(
