@@ -155,6 +155,7 @@ class TestAddPredictions:
                 np.testing.assert_allclose(group[label].values[0, draw], expected[label])
         np.testing.assert_array_equal(group.coords["blue_spectral_axis"].values, BLUE)
         assert group["blue"].attrs["units"] == "Jy"
+        assert group.coords["blue_spectral_axis"].attrs["units"] == "micron"
 
     def test_observed_minus_predictions_is_the_unstandardised_residual(self) -> None:
         fitting = problem()

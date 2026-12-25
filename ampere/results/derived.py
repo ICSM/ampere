@@ -726,6 +726,13 @@ def add_predictions(
             variable_attrs[stored] = {"units": "rad"}
         elif unit is not None:
             variable_attrs[stored] = {"units": str(unit.to_string())}
+    for label in labels:
+        observed = problem.datasets[label].observed
+        names = _container_dims(label, observed)
+        if len(names) == len(observed.axes):
+            for axis, dim in zip(observed.axes, names, strict=True):
+                if axis.unit is not None:
+                    variable_attrs[dim] = {"units": str(axis.unit.to_string())}
     for name, container in first.items():
         _add_channel(name, container, curves[name], variables, dims, coords, variable_attrs)
         _add_channel_axes(name, container, extra_variables, variable_attrs)
