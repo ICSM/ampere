@@ -220,12 +220,17 @@ class TestTheTable:
             )
 
 
-def with_solver(solver: Any, *, value: float = -3.0, **model: Any) -> Any:
-    """A short run under *solver*, with an evidence as a nested engine records it."""
+def solver_run(solver: Any, *, draws: int = 2000, **model: Any) -> tuple[FittingProblem, Any]:
+    """A problem under *solver*, and a short run over it."""
     noise = GaussianProcessNoise(Matern32(0.3, 1.0), solver=solver)
     dataset = Dataset(observed(), label="spec", likelihood=Likelihood(GaussianFamily(), noise))
     target = FittingProblem(Line(**model), [dataset], seed=SEED)
-    return with_evidence(exact_run(target, draws=20, **model), value, 0.1)
+    return target, exact_run(target, draws=draws, **model)
+
+
+def with_solver(solver: Any, *, value: float = -3.0, **model: Any) -> Any:
+    """A short run under *solver*, with an evidence as a nested engine records it."""
+    return with_evidence(solver_run(solver, draws=20, **model)[1], value, 0.1)
 
 
 #: What the table printed before the mark existed, which a table without one still must.
@@ -293,12 +298,53 @@ class TestAnApproximateSolverIsMarked:
         with pytest.warns(ResultsWarning, match=r"'free'.*'fixed'.*same approximation"):
             evidence_table({"free": free, "fixed": finer})
 
-    def test_an_evidence_without_solver_provenance_is_not_marked(self) -> None:
-        run = with_solver(HilbertSpaceGP(basis_size=16))
-        evidence = Evidence.from_run(run)
-        attached = attach_evidence(run.copy(), evidence, overwrite=True)
-        for entry in (evidence, attached):
-            assert not evidence_table({"a": entry}).notes
+    def test_a_bridge_on_an_approximate_run_warns_and_is_marked(self, wide: Any) -> None:
+        target, run = solver_run(HilbertSpaceGP(basis_size=16))
+        with pytest.warns(ResultsWarning, match=r"approximate GP solver \(HilbertSpaceGP\).*Refit"):
+            bare = bridge_evidence(run, target, proposal_draws=500)
+        attached = attach_evidence(run.copy(), bare)
+        rigid = with_evidence(wide[1], -4.0, 0.1)
+        for entry in (bare, attached):
+            with pytest.warns(ResultsWarning, match=r"'flexible' \(HilbertSpaceGP\)") as caught:
+                table = evidence_table({"rigid": rigid, "flexible": entry})
+            assert len(caught) == 1
+            assert "bridge*" in str(table)
+            assert str(table).splitlines()[-1].startswith(self.FOOTNOTE.format("HilbertSpaceGP"))
+            assert list(table.notes) == ["flexible"]
+        fixed = with_solver(HilbertSpaceGP(basis_size=16), offset=0.0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", ResultsWarning)
+            shared = evidence_table({"free": bare, "fixed": fixed})
+        assert set(shared.notes) == {"free", "fixed"}
+
+    def test_a_bridge_on_an_exact_run_is_silent_and_unmarked(self) -> None:
+        target, run = solver_run(DenseGP())
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", ResultsWarning)
+            bare = bridge_evidence(run, target, proposal_draws=500)
+            table = evidence_table({"dense": bare})
+        assert not table.notes and "*" not in str(table)
+
+    def test_a_savage_dickey_evidence_is_marked(self) -> None:
+        target, run = solver_run(HilbertSpaceGP(basis_size=16), draws=2000)
+        narrow, _ = solver_run(HilbertSpaceGP(basis_size=16), offset=0.0)
+        with pytest.warns(ResultsWarning, match=r"HilbertSpaceGP.*Savage-Dickey ratio"):
+            ratio = savage_dickey(run, target, narrow)
+        wider = with_evidence(run, -3.0, 0.1)
+        assert list(evidence_table({"narrow": ratio.evidence(wider)}).notes) == ["narrow"]
+
+    def test_an_evidence_built_by_hand_is_not_marked(self) -> None:
+        traced = Evidence.from_run(with_solver(HilbertSpaceGP(basis_size=16)))
+        assert evidence_table({"a": traced}).notes
+        by_hand = Evidence(
+            traced.log_evidence,
+            traced.log_evidence_err,
+            traced.method,
+            traced.data_hash,
+            traced.data_hashes,
+            traced.problem_hash,
+        )
+        assert not evidence_table({"a": by_hand}).notes
 
 
 class TestAttaching:

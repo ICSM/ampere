@@ -163,6 +163,13 @@ class Evidence:
         The run's ``ampere_data_hash``, and the hash of each dataset by label.
     problem_hash
         The run's ``ampere_problem_hash``, which identifies the model.
+    approximate_solvers
+        The approximate GP solvers that evaluated the likelihood behind the
+        number, by dataset label: what the run's ``ampere_likelihoods`` records
+        of each. Read by :meth:`from_run`, :func:`bridge_evidence` and
+        :meth:`SavageDickey.evidence`, and what :func:`evidence_table` marks. An
+        ``Evidence`` constructed by hand has no run to read, so it is empty and
+        stays unmarked unless given.
     """
 
     log_evidence: float
@@ -171,6 +178,9 @@ class Evidence:
     data_hash: str
     data_hashes: Mapping[str, str]
     problem_hash: str
+    approximate_solvers: Mapping[str, Mapping[str, Any]] = dataclasses.field(
+        default_factory=lambda: types.MappingProxyType({}), kw_only=True
+    )
 
     @classmethod
     def from_run(cls, run: Any, *, name: str = "this run") -> Evidence:
@@ -193,7 +203,13 @@ class Evidence:
             raise ResultsError(
                 f"{name} records a log-evidence of {value} +/- {error}, which cannot be compared."
             )
-        return cls(value, error, str(attrs[keys[2]]), **_identity(run, name))
+        return cls(
+            value,
+            error,
+            str(attrs[keys[2]]),
+            **_identity(run, name),
+            approximate_solvers=_approximate_solvers(run),
+        )
 
 
 _TRIPLE = ("log_evidence", "log_evidence_err", "evidence_method")
@@ -398,24 +414,47 @@ def _approximate_note(solvers: Sequence[str]) -> str:
     )
 
 
-def _approximate_solvers(entry: Any) -> dict[str, dict[str, Any]]:
-    """The approximate solvers a run's own evidence was computed with, by dataset.
+def _approximate_solvers(run: Any) -> Mapping[str, Mapping[str, Any]]:
+    """The approximate solvers a run's likelihood was evaluated with, by dataset.
 
     Each solver class declares whether it is exact (``GPSolver.EXACT``), and
     ``ampere_likelihoods`` records that with the solver's name and settings.
-    ``ampere_solver_config`` holds the settings alone. An :class:`Evidence`, or a
-    run whose evidence :func:`attach_evidence` wrote, is not looked into.
+    ``ampere_solver_config`` holds the settings alone.
     """
-    attrs = getattr(entry, "attrs", {})
-    if isinstance(entry, Evidence) or f"{ATTR_PREFIX}evidence_source" in attrs:
-        return {}
+    attrs = getattr(run, "attrs", {})
     likelihoods = json.loads(attrs.get(f"{ATTR_PREFIX}likelihoods", "{}"))
     solvers = {label: described.get("solver") for label, described in likelihoods.items()}
-    return {
-        label: solver
-        for label, solver in solvers.items()
-        if solver is not None and not solver.get("exact", True)
-    }
+    return types.MappingProxyType(
+        {
+            label: solver
+            for label, solver in solvers.items()
+            if solver is not None and not solver.get("exact", True)
+        }
+    )
+
+
+def _solver_names(used: Mapping[str, Mapping[str, Any]]) -> tuple[str, ...]:
+    return tuple(sorted({solver["name"] for solver in used.values()}))
+
+
+def _warn_approximate_likelihood(used: Mapping[str, Mapping[str, Any]], what: str) -> None:
+    """Say that *what* is being computed for an approximate likelihood.
+
+    Not :func:`_require_exact`'s concern, which is whether the *draws* are from
+    the posterior: a sampler can draw exactly from the posterior that an
+    approximate GP solver defines.
+    """
+    if not used:
+        return
+    warnings.warn(
+        f"ampere: this run's likelihood was evaluated with an approximate GP solver "
+        f"({', '.join(_solver_names(used))}), so {what} is the approximation's, and comparing it "
+        f"with a model fitted with an exact or a different solver compares the approximation. "
+        f"Refit with an exact solver (DenseGP, QuasisepGP), or compare only models that use the "
+        f"same approximation.",
+        ResultsWarning,
+        stacklevel=3,
+    )
 
 
 def evidence_table(
@@ -455,9 +494,11 @@ def evidence_table(
         likelihood was evaluated with an approximate GP solver, whose evidence is
         the approximation's, unless every model used the same one with the same
         settings. Such a model is marked in the printed table and in
-        :attr:`EvidenceTable.notes` either way. Only an evidence its run's own
-        engine recorded is marked: an :class:`Evidence`, or one written by
-        :func:`attach_evidence`, does not say which solver it rests on.
+        :attr:`EvidenceTable.notes` either way. The solver is read from the run,
+        whether its engine or :func:`attach_evidence` wrote the evidence, or
+        from :attr:`Evidence.approximate_solvers`; an :class:`Evidence`
+        constructed by hand does not say which solver it rests on, and is not
+        marked.
     """
     if not runs:
         raise ResultsError("an evidence table needs at least one run.")
@@ -495,12 +536,8 @@ def evidence_table(
                 stacklevel=2,
             )
         problems.setdefault(evidence.problem_hash, name)
-    solvers = {str(name): _approximate_solvers(entry) for name, entry in runs.items()}
-    approximate = {
-        name: tuple(sorted({solver["name"] for solver in used.values()}))
-        for name, used in solvers.items()
-        if used
-    }
+    solvers = {name: evidence.approximate_solvers for name, evidence in evidences.items()}
+    approximate = {name: _solver_names(used) for name, used in solvers.items() if used}
     if approximate and any(used != solvers[names[0]] for used in solvers.values()):
         listed = ", ".join(f"{name!r} ({', '.join(used)})" for name, used in approximate.items())
         warnings.warn(
@@ -651,7 +688,11 @@ def bridge_evidence(
     Warns
     -----
     ampere.results.ResultsWarning
-        If the error exceeds :data:`BRIDGE_ERROR_WARNING`, where the
+        If the run's likelihood was evaluated with an approximate GP solver
+        (the draws may be exact samples of that posterior: this is about the
+        likelihood, not ``ampere_approximation``), and the result carries the
+        solver in :attr:`Evidence.approximate_solvers`; if the error
+        exceeds :data:`BRIDGE_ERROR_WARNING`, where the
         first-order formula is no longer to be trusted; if the posterior draws in
         the bridge are worth fewer than :data:`MIN_BRIDGE_DRAWS` independent ones;
         if more than
@@ -662,6 +703,8 @@ def bridge_evidence(
 
     _require_same_problem(run, problem)
     _require_exact(run, "bridge sampling")
+    approximate = _approximate_solvers(run)
+    _warn_approximate_likelihood(approximate, "the bridge's ln Z")
     log_q = _stored_log_density(run, "bridge sampling")
     theta, _ = _stored_thetas(run, problem, 1)
     y, log_jacobian = _unconstrained(problem, theta)
@@ -763,6 +806,7 @@ def bridge_evidence(
         log_evidence_err=error,
         method="bridge",
         **_identity(run),
+        approximate_solvers=approximate,
         n_posterior=n1,
         n_effective=n_effective,
         n_proposal=n2,
@@ -926,6 +970,9 @@ class SavageDickey:
         How many effective draws lie within the kernel's reach of the point.
     wide_problem_hash, narrow_problem_hash, data_hash, data_hashes
         What was compared.
+    approximate_solvers
+        The approximate GP solvers of the run the ratio was computed from, by
+        dataset label, as in :attr:`Evidence.approximate_solvers`.
     """
 
     log_bayes_factor: float
@@ -940,6 +987,9 @@ class SavageDickey:
     narrow_problem_hash: str
     data_hash: str
     data_hashes: Mapping[str, str]
+    approximate_solvers: Mapping[str, Mapping[str, Any]] = dataclasses.field(
+        default_factory=lambda: types.MappingProxyType({})
+    )
 
     def evidence(self, wide: Any) -> Evidence:
         """The narrower model's evidence, given the wider one's.
@@ -962,6 +1012,9 @@ class SavageDickey:
             self.data_hash,
             self.data_hashes,
             self.narrow_problem_hash,
+            approximate_solvers=types.MappingProxyType(
+                {**known.approximate_solvers, **self.approximate_solvers}
+            ),
         )
 
 
@@ -1052,7 +1105,10 @@ def savage_dickey(
     Warns
     -----
     ampere.results.ResultsWarning
-        If the draws are from an unadjusted sampler (MCLMC); or if the smoothing
+        If the run's likelihood was evaluated with an approximate GP solver,
+        whose ratio this then is (a matter of the likelihood, not of
+        ``ampere_approximation``, which is about the draws and is refused); if
+        the draws are from an unadjusted sampler (MCLMC); or if the smoothing
         part of the error exceeds the sampling part, or more than
         :data:`MAX_ONE_SIDED` of the density estimate comes from one side of the
         value, where the error may be too small.
@@ -1063,6 +1119,8 @@ def savage_dickey(
 
     _require_same_problem(run, problem)
     _require_exact(run, "a Savage-Dickey ratio")
+    approximate = _approximate_solvers(run)
+    _warn_approximate_likelihood(approximate, "the Savage-Dickey ratio")
     identity = _identity(run)
     narrow_identity = _problem_identity(narrow)
     if narrow_identity["data_hash"] != identity["data_hash"]:
@@ -1191,6 +1249,7 @@ def savage_dickey(
         narrow_problem_hash=narrow_identity["problem_hash"],
         data_hash=identity["data_hash"],
         data_hashes=identity["data_hashes"],
+        approximate_solvers=approximate,
     )
 
 

@@ -85,11 +85,15 @@ to say. Building the table also warns, unless every model used the same
 approximation with the same settings. Refit with an exact solver, or compare only
 models that share the approximation.
 
-The mark covers evidences that a run's own engine recorded. **A bridge or
-Savage–Dickey evidence is not marked**, whether passed to the table directly or
-stored with :func:`~ampere.results.attach_evidence`, and nor is a run whose
-approximate solver belongs to a :class:`~ampere.core.JointGaussianProcessNoise`,
-which the run does not record. For those, check the solver yourself.
+A bridge or Savage–Dickey evidence from such a run is marked too, whether passed
+to the table directly or stored with
+:func:`~ampere.results.attach_evidence`, and
+:func:`~ampere.results.bridge_evidence` and
+:func:`~ampere.results.savage_dickey` warn as they compute it. An
+``Evidence`` you construct by hand says nothing about a solver and is not
+marked. Nor is a run whose approximate solver belongs to a
+:class:`~ampere.core.JointGaussianProcessNoise`, which the run does not record:
+check that solver yourself.
 
 **The prior is part of the model.** Doubling the width of a uniform prior
 that the data already constrain costs :math:`\ln 2` in :math:`\ln Z` and changes

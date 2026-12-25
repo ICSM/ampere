@@ -738,9 +738,12 @@ called. The rules a reader can rely on:
   where each dataset's `solver` entry records the class's own declaration,
   `exact`, beside its name and settings; `ampere_solver_config` holds the settings
   alone. A `ResultsWarning` accompanies the mark unless every model used the same
-  approximate solver with the same settings on the same datasets. Only the engine's
-  own evidence is marked: not an `Evidence` passed in place of a run, nor a triple
-  written by `attach_evidence` (`ampere_evidence_source` present). The solver of a
+  approximate solver with the same settings on the same datasets. Any evidence
+  traceable to such a run is marked: the engine's, one written by
+  `attach_evidence`, and an `Evidence` from `bridge_evidence` or
+  `SavageDickey.evidence` (`Evidence.approximate_solvers` carries it), and those
+  two functions warn when they compute on such a run; an `Evidence` constructed
+  by hand is not. The solver of a
   `JointGaussianProcessNoise` is in no attribute of a run, so it is not marked
   either.
 - `bridge_evidence(run, problem)` needs `posterior`, `sample_stats.log_prior` and
