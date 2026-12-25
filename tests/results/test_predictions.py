@@ -222,6 +222,36 @@ class TestAddPredictions:
         # Before the instrument: no calibration scale, unlike the dataset's own.
         np.testing.assert_allclose(group["model.red"].values[0, 1], 1.5 * FINE**-0.8)
 
+    def test_each_chain_holds_its_own_draws(self) -> None:
+        fitting = problem()
+        recorder = DrawRecorder(fitting, chains=2)
+        chains = [POINTS[:2], [point(-0.5, 2.0), point(-1.6, 0.4)]]
+        for chain, points in enumerate(chains):
+            for values in points:
+                recorder.record(values, chain=chain)
+        tree = recorder.emit(engine="emcee")
+        group = add_predictions(tree, fitting, channels=True)[PREDICTIONS_GROUP]
+        for chain, points in enumerate(chains):
+            for draw, values in enumerate(points):
+                expected = fitting.predict(values)
+                curve = values["model.norm"] * FINE ** values["model.index"]
+                for label in ("blue", "red"):
+                    np.testing.assert_allclose(
+                        group[label].values[chain, draw], expected[label].values
+                    )
+                    np.testing.assert_allclose(group[f"model.{label}"].values[chain, draw], curve)
+
+    def test_a_channel_grid_that_moves_between_draws_is_refused(self) -> None:
+        data = Spectrum([1.0, 2.0, 3.0] * u.micron, [1.0] * 3 * u.Jy, uncertainty=[0.1] * 3 * u.Jy)
+        fitting = FittingProblem(
+            Wandering(),
+            DatasetCollection({"d": Dataset(data, Instrument([], channel="data"), label="d")}),
+            seed=1,
+        )
+        tree = run(fitting, [{"model.stretch": 1.0}, {"model.stretch": 1.5}])
+        with pytest.raises(ResultsError, match="different grid"):
+            add_predictions(tree, fitting, channels=True)
+
     def test_datasets_and_thin_select_and_a_second_call_replaces(self) -> None:
         fitting = problem()
         tree = add_predictions(run(fitting, POINTS), fitting)
@@ -252,6 +282,11 @@ class TestAddPredictions:
 
             assert "68% of model" not in labels(without)
             assert "68% of model" in labels(with_model)
+            (median,) = [
+                line for line in with_model.axes[0].get_lines() if line.get_linestyle() == "--"
+            ]
+            stored = tree[PREDICTIONS_GROUP]["red"].values.reshape(-1, RED.size)
+            np.testing.assert_allclose(median.get_ydata(), np.median(stored, axis=0))
         finally:
             pyplot.close("all")
 
@@ -270,6 +305,23 @@ class Sentinel(Model):
                 np.array([level, level, -999.0]) * u.Jy,
                 mask=[False, False, True],
             )
+        )
+
+
+class Wandering(Model):
+    """A fixed data channel and a second channel whose grid follows a parameter."""
+
+    def __init__(self) -> None:
+        self.register_parameter(Parameter("stretch", st.norm(1.0, 1.0)))
+
+    def evaluate(self, **values: Any) -> ModelResult:
+        stretch = self.context(values)["stretch"]
+        grid = np.array([1.0, 2.0, 3.0])
+        return ModelResult(
+            {
+                "data": Spectrum(grid * u.micron, np.ones(3) * u.Jy),
+                "aux": Spectrum(stretch * grid * u.micron, np.ones(3) * u.Jy),
+            }
         )
 
 
