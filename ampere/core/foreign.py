@@ -52,7 +52,9 @@ class ForeignDerivativeError(TransformationError):
 
     Raised for a first derivative when no ``jacobian=`` was declared, for any
     second derivative (a declared Jacobian is itself a host call), and for a
-    derivative with respect to the coordinates.
+    derivative with respect to the coordinates. Raised too by a finite
+    difference whose step is lost in the rounding of the value it is added to,
+    or whose quotient is not finite although the routine's outputs are.
     """
 
 
@@ -170,7 +172,15 @@ class ForeignFunction:
         The forward-difference step, in each argument's own unit: one number
         for every argument, or a mapping naming each. Required by
         ``"finite-difference"`` and refused otherwise. A gradient costs one call
-        per differentiated argument element.
+        per differentiated argument element. **The step is absolute**, not a
+        fraction of the value, and should be small beside the parameter's scale.
+
+        **A step too small to measure anything is not passed over.** One lost in
+        the rounding of the value (1e-5 at 1e12), or one whose difference is not
+        finite, raises :class:`ForeignDerivativeError`. One that leaves the whole
+        output bit-identical gives a slope of zero and warns, once per parameter:
+        *fn* may truly be flat there, or may work in float32 inside and never
+        have seen the step.
 
         **It can leave the prior's support**: at a value within one step of the
         upper bound, *fn* is called beyond it. A negative step differences
@@ -190,6 +200,8 @@ class ForeignFunction:
     failures
         Exception types meaning "this point cannot be computed". They become
         NaN, which the likelihood turns into ``-inf``. Anything else propagates.
+        A NaN or infinity *fn* returns itself is treated as such a point, and in
+        a finite difference makes the slope NaN.
     version
         Your own statement of the callable's identity, where its source does
         not carry it: see :func:`callable_identity`.
@@ -252,6 +264,8 @@ class ForeignFunction:
         self.step = self._steps(step)
         self.vectorised = bool(vectorised)
         self.failures: tuple[type[Exception], ...] = tuple(failures)
+        #: The arguments already warned about in :meth:`_unresponsive`: once each.
+        self._flat: set[str] = set()
         self._identity = callable_identity(fn, version=version)
         self._jacobian_identity: Any = (
             callable_identity(jacobian, version=version) if callable(jacobian) else jacobian
@@ -469,18 +483,29 @@ class ForeignFunction:
         count, shape = len(grids), base.shape[1:]
         batches: list[list[np.ndarray]] = [[] for _ in stacks]
         widths: list[np.ndarray] = []
+        labels: list[str] = []
         sizes: list[int] = []
+        # A row whose density is already lost: a diverging trajectory's, say.
+        scored = np.isfinite(base).reshape(count, -1).any(axis=1)
         for index in chosen:
-            stack = stacks[index]
+            stack, name = stacks[index], self.arguments[index]
             size = math.prod(stack.shape[1:])
             sizes.append(size)
             for element in range(size):
                 moved = stack.copy()
                 flat = moved.reshape(count, size)
                 before = flat[:, element].copy()
-                flat[:, element] += self.step[self.arguments[index]]
+                flat[:, element] += self.step[name]
+                labels.append(self._label(name, stack.shape[1:], element))
+                stuck = scored & np.isfinite(before) & (flat[:, element] == before)
+                if stuck.any():
+                    raise ForeignDerivativeError(
+                        self.step_lost(name, labels[-1], float(before[stuck][0]))
+                    )
                 # The step actually taken, which rounding makes not quite the one asked for.
-                widths.append(flat[:, element] - before)
+                taken = np.full(count, np.nan)
+                np.subtract(flat[:, element], before, out=taken, where=np.isfinite(before))
+                widths.append(taken)
                 for other, batch in enumerate(batches):
                     batch.append(moved if other == index else stacks[other])
         if not widths:
@@ -489,14 +514,58 @@ class ForeignFunction:
             list(grids) * len(widths), shared, [np.concatenate(batch) for batch in batches]
         ).reshape((len(widths), count, *shape))
         width = np.stack(widths).reshape((len(widths), count) + (1,) * len(shape))
-        with np.errstate(divide="ignore", invalid="ignore"):
-            slopes = np.moveaxis((moved_rows - base[None]) / width, 0, -1)
+        # Where the routine itself has no finite value the point has failed, and its slope
+        # is NaN, as an exception in failures= makes it. Anywhere else a slope that is not
+        # finite is the step's doing, and is raised by name below.
+        usable = np.isfinite(moved_rows) & np.isfinite(base[None]) & np.isfinite(width)
+        slopes = np.full(moved_rows.shape, np.nan)
+        with np.errstate(over="ignore"):
+            np.subtract(moved_rows, base[None], out=slopes, where=usable)
+            np.divide(slopes, width, out=slopes, where=usable)
+        broken = (usable & ~np.isfinite(slopes)).reshape(len(widths), count, -1).any(axis=2)
+        same = (moved_rows == base[None]) | (np.isnan(moved_rows) & np.isnan(base[None]))
+        still = scored & same.reshape(len(widths), count, -1).all(axis=2)
         found, start = [], 0
         for index, size in zip(chosen, sizes, strict=True):
-            part = slopes[..., start : start + size]
+            name, values = self.arguments[index], stacks[index].reshape(count, size)
+            for element, column in enumerate(range(start, start + size)):
+                if broken[column].any():
+                    value = float(values[broken[column], element][0])
+                    raise ForeignDerivativeError(self.not_finite(name, labels[column], value))
+                if still[column].any():
+                    value = float(values[still[column], element][0])
+                    self._unresponsive(name, labels[column], value)
+            part = np.moveaxis(slopes[start : start + size], 0, -1)
             found.append(part.reshape((count, *shape, *stacks[index].shape[1:])))
             start += size
         return found
+
+    @staticmethod
+    def _label(name: str, event: tuple[int, ...], element: int) -> str:
+        """``'norm'``, or ``'coefficients[1]'`` for one element of an array argument."""
+        if not event:
+            return repr(name)
+        where = ", ".join(str(int(i)) for i in np.unravel_index(element, event))
+        return repr(f"{name}[{where}]")
+
+    def _unresponsive(self, name: str, label: str, value: float) -> None:
+        """Warn, once per argument, that a step left the output exactly as it was."""
+        assert self.step is not None
+        if name in self._flat:
+            return
+        self._flat.add(name)
+        warnings.warn(
+            f"ampere: the foreign callable {self._identity['callable']!r} did not respond to the "
+            f"finite-difference step in {label}: at {value!r} a step of {self.step[name]!r} left "
+            f"every element of its output bit-identical, so the gradient there is exactly zero. "
+            f"Either the routine truly does not depend on {label} there (a clipped or saturated "
+            f"regime), or the step is below the routine's working precision (float32 internals, "
+            f"tabulated or rounded outputs), and a gradient-based fit is being misled. If it is "
+            f"the second, pass a larger step=, or a callable jacobian=. This is said once per "
+            f"parameter.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     def _supplied(
         self,
@@ -551,6 +620,25 @@ class ForeignFunction:
         return found
 
     # -- the refusals, worded once ------------------------------------------
+
+    def step_lost(self, name: str, label: str, value: float) -> str:
+        """Why a step that rounding removes altogether is refused."""
+        assert self.step is not None
+        return (
+            f"ampere: {self!r} cannot be differenced in {label}: at {value!r} the step "
+            f"{self.step[name]!r} is below the value's own float64 rounding, so value + step is "
+            f"the value itself. Pass a larger step= for {name!r}, or a callable jacobian=."
+        )
+
+    def not_finite(self, name: str, label: str, value: float) -> str:
+        """Why a difference that is not finite, between outputs that are, is refused."""
+        assert self.step is not None
+        return (
+            f"ampere: the finite difference of {self!r} in {label} is not finite at {value!r} "
+            f"with the step {self.step[name]!r}, although the routine's output is finite on both "
+            f"sides of it: the step is too small for a change of that size. Pass a larger step= "
+            f"for {name!r}, or a callable jacobian=."
+        )
 
     def no_jacobian(self) -> str:
         """Why a first derivative is refused."""

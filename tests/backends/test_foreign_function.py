@@ -11,6 +11,7 @@ import dataclasses
 import importlib
 import importlib.util
 import pickle
+import warnings
 from collections.abc import Callable
 from typing import Any
 
@@ -300,3 +301,108 @@ def test_a_step_out_of_the_support(native: Namespace) -> None:
 
     assert slope(-1e-3) == pytest.approx(GRID.sum(), rel=1e-9)
     assert np.isnan(slope(1e-3))
+
+
+def float32_inside(grid: Any, norm: float) -> Any:
+    """A float64 result computed in float32, which a step of 1e-9 cannot move."""
+    return (np.float32(norm) * grid.astype(np.float32)).astype(np.float64)
+
+
+def far_off(grid: Any, norm: float) -> Any:
+    return (norm - 1e12) * grid
+
+
+def cliff(grid: Any, norm: float) -> Any:
+    return norm * grid if norm < 0.8 else np.full(grid.shape, 1e308)
+
+
+def edge(grid: Any, norm: float) -> Any:
+    return norm * grid if norm < 0.8 else np.full(grid.shape, np.nan)
+
+
+def _differenced(native: Namespace, fn: Any, step: float) -> Any:
+    return native.module.ForeignFunction(fn, ["norm"], jacobian="finite-difference", step=step)
+
+
+def _slope(native: Namespace, call: Any, at: float) -> float:
+    total = native.grad(lambda n: call(native.asarray(GRID), {"norm": n}).sum())
+    return float(total(native.asarray(np.array(at))))
+
+
+def _raised(native: Namespace) -> Any:
+    """What reaches the user: jax wraps a callback's exception in its own, torch does not."""
+    if native.name == "torch":
+        return ForeignDerivativeError
+    import jax
+
+    return (ForeignDerivativeError, jax.errors.JaxRuntimeError)
+
+
+def _fit(native: Namespace, fn: Any, step: float, prior: Any, start: float) -> Any:
+    """A short NUTS run from *start*, on data at ``norm = 1``."""
+    model = native.module.ForeignModel(
+        fn,
+        output=GRID,
+        parameters=[Parameter("norm", prior)],
+        jacobian="finite-difference",
+        step=step,
+    )
+    observed = Spectrum(GRID * u.um, GRID * u.Jy, uncertainty=np.full(3, 0.1) * u.Jy)
+    likelihood = Likelihood(GaussianFamily(), native.module.IndependentNoise())
+    problem = FittingProblem(model, [Dataset(observed, likelihood=likelihood)], seed=1)
+    initial = np.full((2, 1), start)
+    return NUTSEngine(problem).run(draws=20, warmup=20, chains=2, initial=initial)
+
+
+def _unresponsive(caught: Any) -> list[str]:
+    return [str(w.message) for w in caught if "did not respond" in str(w.message)]
+
+
+class TestAStepTheRoutineCannotUse:
+    def test_a_silent_zero_warns_once(self, native: Namespace) -> None:
+        call = _differenced(native, float32_inside, 1e-9)
+        with pytest.warns(UserWarning, match="ampere: .*'norm'.*larger step=") as caught:
+            assert _slope(native, call, 1.5) == 0.0
+            assert _slope(native, call, 1.5) == 0.0
+        assert len(_unresponsive(caught)) == 1
+
+    def test_a_step_below_the_rounding_raises(self, native: Namespace) -> None:
+        with pytest.raises(_raised(native), match=r"'norm': at 1000000000000\.0"):
+            _slope(native, _differenced(native, far_off, 1e-5), 1e12)
+
+    def test_a_non_finite_difference_raises(self, native: Namespace) -> None:
+        with pytest.raises(_raised(native), match=r"not finite at 0\.6 with the step 0\.3"):
+            _slope(native, _differenced(native, cliff, 0.3), 0.6)
+
+    def test_a_routine_that_returns_nan_makes_the_slope_nan(self, native: Namespace) -> None:
+        call = _differenced(native, edge, 0.3)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert np.isnan(_slope(native, call, 0.6))
+            assert _slope(native, call, 0.4) == pytest.approx(GRID.sum())
+
+    def test_nuts_warns_once_and_not_once_per_leapfrog_step(self, native: Namespace) -> None:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            _fit(native, float32_inside, 1e-9, st.uniform(0.5, 1.0), 1.1)
+        assert len(_unresponsive(caught)) == 1
+
+    @pytest.mark.parametrize(
+        ("fn", "step", "prior", "start", "match"),
+        [
+            (far_off, 1e-5, st.uniform(1e12, 5.0), 1e12 + 1.0, "larger step= for 'norm'"),
+            # Sound at the start: the fault is met part way through a trajectory.
+            (cliff, 0.3, st.uniform(0.0, 0.79), 0.2, "'norm' is not finite at 0"),
+        ],
+        ids=["lost", "not-finite"],
+    )
+    def test_nuts_stops_with_the_cause(
+        self, native: Namespace, fn: Any, step: float, prior: Any, start: float, match: str
+    ) -> None:
+        """Not swallowed, and not a rejected step; the original message survives any wrapping."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(_raised(native), match=match) as caught:
+                _fit(native, fn, step, prior, start)
+        assert "ForeignFunction" in str(caught.value)
+        assert "jacobian=" in str(caught.value)
