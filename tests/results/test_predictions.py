@@ -284,6 +284,43 @@ class TestComplexAndMultiAxis:
         np.testing.assert_array_equal(group["vis_u"].values, [1.0, 2.0])
 
 
+@pytest.mark.parametrize(
+    ("component", "view", "identity"),
+    [
+        ("real", np.real, True),
+        ("imag", np.imag, True),
+        ("abs", np.abs, False),
+        ("phase", np.angle, False),
+    ],
+)
+def test_each_view_and_where_the_residual_identity_holds(
+    component: str, view: Any, identity: bool
+) -> None:
+    observed = np.array([1 + 0j, 1 + 0j])
+    data = VisibilitySet(
+        np.array([1.0, 2.0]),
+        np.array([3.0, 4.0]),
+        np.array([2.2, 2.2]) * u.micron,
+        observed,
+        uncertainty=np.array([0.1, 0.1]),
+    )
+    fitting = FittingProblem(
+        PointSource(),
+        DatasetCollection(
+            {"vis": Dataset(data, label="vis", likelihood=Likelihood(ComplexGaussianFamily()))}
+        ),
+        seed=1,
+    )
+    tree = add_predictions(run(fitting, [{"model.flux": 1.5}]), fitting, component=component)
+    tree = add_residuals(tree, fitting, component=component, standardised=False)
+    predicted = 1.5 * np.exp(0.5j) * np.ones(2)
+    stored = tree[PREDICTIONS_GROUP][f"vis_{component}"].values[0, 0]
+    np.testing.assert_allclose(stored, view(predicted))
+    if identity:
+        residual = tree["residuals"][f"vis_{component}"].values[0, 0]
+        np.testing.assert_allclose(view(observed) - stored, residual)
+
+
 class Plateau(Model):
     """A constant image on a 3 by 4 grid."""
 

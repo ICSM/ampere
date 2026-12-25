@@ -215,8 +215,10 @@ its consumer, ``arviz.loo``, treats the draws as the sample.
 **W8.19**: :func:`~ampere.results.add_predictions` stores the model's
 noise-free prediction for each retained draw in the derived group
 ``predictions``: one variable per dataset, named as ``residuals`` names them,
-at the observed coordinates and in the data's own units, so that
-``observed_data - predictions`` is the unstandardised residual. Masked samples
+at the observed coordinates and in the data's own units, so that for real data,
+and for ``component="real"`` or ``"imag"``, ``observed_data - predictions`` is
+the unstandardised residual (for ``"abs"`` and ``"phase"`` the residual is that
+view of the complex difference). Masked samples
 carry the predicted value, and a draw the forward model could not complete is a
 NaN row. With ``channels=True`` each model channel is stored too, as
 ``<model>.<channel>`` on the model's own grid with its coordinates, which is the

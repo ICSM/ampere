@@ -584,8 +584,11 @@ def add_predictions(
     For each retained draw ``theta_k`` and each dataset the group
     :data:`PREDICTIONS_GROUP` holds ``predicted_d(theta_k)``, the instrument
     chain's output (``Dataset.predict`` on the model result), at the observed
-    coordinates and in the data's own units. ``observed - predictions`` is
-    therefore ``add_residuals(..., standardised=False)``. Masked samples are
+    coordinates and in the data's own units. For real-valued data, and for
+    ``component="real"`` or ``"imag"``, ``observed - predictions`` is therefore
+    ``add_residuals(..., standardised=False)``; for ``"abs"`` and ``"phase"`` the
+    residual is that view of the complex difference, which the views of the
+    observation and of the prediction do not reproduce. Masked samples are
     **included**, not NaN: the model has a value where nobody measured one. The
     prediction comes from
     :meth:`~ampere.core.dataset.FittingProblem.simulate`, so a draw the forward

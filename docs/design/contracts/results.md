@@ -683,8 +683,11 @@ coordinate, and a NaN row for a draw the forward model cannot complete.
   observed coordinates and in the data's own units (the variable's `units`
   attribute). **Masked samples are carried with their predicted value, not
   NaN**: the mask says nobody measured them, not that the model has nothing
-  there. `observed − predictions` is the unstandardised residual wherever the
-  latter is defined. `component=` applies as for the other three, stored as
+  there. For real-valued data, and for `component="real"` or `"imag"`,
+  `observed − predictions` is the unstandardised residual wherever the latter is
+  defined; for `"abs"` and `"phase"` the residual is that view of the complex
+  difference, which the views of the observation and of the prediction do not
+  reproduce. `component=` applies as for the other three, stored as
   `<label>_<component>` (`phase` in radians).
 - With `channels=True`, one variable per model channel, `<model>.<channel>`
   (§11's naming), on the model's own grid and before any instrument step, with
