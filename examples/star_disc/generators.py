@@ -10,11 +10,9 @@
   twin's filter names.
 * :func:`rvs_grid` is the legacy RVS window (``star_disc.py`` lines 110-116):
   0.847 micron multiplied by ``1 + 1/11000`` until past 0.871.
-* :func:`read_irs` reads a CASSIS ``SPITZER-YAAAR`` file the user has fetched
-  (``--irs PATH``): the wavelength split is
-  :func:`examples.linear_sed.generators.irs_wavelength_grids`'s, imported, and
-  the repeated samples are dropped as
-  :func:`~examples.linear_sed.generators.deduplicated_grids` drops them.
+* :func:`read_irs` reads the Short-Low and Long-Low halves of
+  :data:`IRS_FILE`, the CASSIS spectrum the legacy script reads (or another
+  file of the same kind), with :func:`~ampere.spectroscopy.read_cassis`.
 * :func:`observe` pushes a model through the instruments at a truth and draws
   noise; :func:`observed_data` assembles the observation for either mode.
 """
@@ -27,16 +25,16 @@ from typing import Any
 
 import astropy.units as u
 import numpy as np
-from astropy.io import fits
 from astropy.table import Table
 
 from ampere.core import Instrument, Model, PhotometricPoints, Spectrum, negotiate
 from ampere.photometry import FilterLibrary, read_photometry
-from examples.linear_sed.generators import irs_wavelength_grids
+from ampere.spectroscopy import read_cassis
 
 __all__ = [
     "CSV",
     "DATA_DIR",
+    "IRS_FILE",
     "LIBRARY_FILTERS",
     "LIMIT_NAMES",
     "MARSHALL",
@@ -58,6 +56,8 @@ SEED = 20260930
 DATA_DIR = Path(__file__).resolve().parent
 VOTABLE = DATA_DIR / "HD105_SED.vot"
 CSV = DATA_DIR / "HD105_SED.csv"
+#: The Spitzer IRS spectrum (AOR 5295616), the file the legacy script reads.
+IRS_FILE = DATA_DIR / "cassis_yaaar_spcfw_5295616t.fits"
 
 #: The CSV's filter codes (the legacy's short names) for its two flagged rows,
 #: by the twin's names: SPIRE 500 micron is the bundled ``HERSCHEL_SPIRE_PLW``
@@ -157,31 +157,14 @@ def read_limits(path: Path | str = CSV) -> tuple[list[str], np.ndarray, np.ndarr
     )
 
 
-def read_irs(path: Path | str) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """SL and LL of a CASSIS file as ``(wavelength, flux, uncertainty)``, deduplicated.
+def read_irs(path: Path | str = IRS_FILE) -> list[Spectrum]:
+    """The Short-Low and Long-Low spectra of a CASSIS file, in that order.
 
-    The wavelength split and order are
-    :func:`examples.linear_sed.generators.irs_wavelength_grids`'s (asserted);
-    at a repeated wavelength the first sample is kept.
+    Read with :func:`~ampere.spectroscopy.read_cassis`, which keeps one sample
+    where two orders share a wavelength, with its default mask flags (``flag1``
+    does not mask).
     """
-    with fits.open(path) as hdul:
-        header = hdul[0].header
-        names = [header[f"COL{index:02d}DEF"] for index in range(1, 16)] + ["DUMMY"]
-        table = Table(hdul[0].data, names=names)
-    finite = np.logical_and.reduce([np.isfinite(column) for column in table.columns.values()])
-    table = table[finite]
-    table.sort(keys="wavelength")
-    chunks = []
-    grids = irs_wavelength_grids(path)
-    for modules, grid in zip(((0.0, 1.0), (2.0, 3.0)), grids, strict=True):
-        rows = table[np.isin(table["module"], modules)]
-        wavelength = np.asarray(rows["wavelength"], dtype=float)
-        assert np.array_equal(wavelength, grid)
-        unique, first = np.unique(wavelength, return_index=True)
-        flux = np.asarray(rows["flux"], dtype=float)[first]
-        error = np.asarray(rows["error (RMS+SYS)"], dtype=float)[first]
-        chunks.append((unique, flux, error))
-    return chunks
+    return [read_cassis(path, module=name) for name in ("SL", "LL")]
 
 
 def observe(
@@ -202,8 +185,13 @@ def observe(
     }
 
 
-def with_values(container: Any, values: np.ndarray, sigma: np.ndarray) -> Any:
-    """A copy of an observed-shape *container* carrying *values* +- *sigma*, Jy."""
+def with_values(
+    container: Any, values: np.ndarray, sigma: np.ndarray, *, mask: np.ndarray | None = None
+) -> Any:
+    """A copy of an observed-shape *container* carrying *values* +- *sigma*, Jy.
+
+    *mask* (``True`` excluded) is for a spectrum.
+    """
     if isinstance(container, PhotometricPoints):
         return PhotometricPoints(
             container.filters,
@@ -211,4 +199,9 @@ def with_values(container: Any, values: np.ndarray, sigma: np.ndarray) -> Any:
             values * u.Jy,
             uncertainty=sigma * u.Jy,
         )
-    return Spectrum(container.spectral_axis.values * u.um, values * u.Jy, uncertainty=sigma * u.Jy)
+    return Spectrum(
+        container.spectral_axis.values * u.um,
+        values * u.Jy,
+        uncertainty=sigma * u.Jy,
+        mask=mask,
+    )

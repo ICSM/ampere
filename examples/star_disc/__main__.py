@@ -1,8 +1,9 @@
 """Run the star-plus-disc example: ``python -m examples.star_disc``.
 
-    python -m examples.star_disc                # the votable + the RVS spectrum
+    python -m examples.star_disc                # votable + RVS + IRS spectrum
     python -m examples.star_disc --synthetic    # the coverage run's data
-    python -m examples.star_disc --irs PATH     # plus a fetched CASSIS file
+    python -m examples.star_disc --irs PATH     # another CASSIS file
+    python -m examples.star_disc --no-irs       # without the IRS spectrum
 
 Caps every BLAS thread pool at four threads before numpy is imported (a
 caller's own setting wins), as :mod:`examples.phoenix_star`'s ``__main__``.

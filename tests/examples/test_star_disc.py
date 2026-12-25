@@ -2,8 +2,8 @@
 
 Fast: the votable's twenty-three points (twenty-one library filters, two
 top-hats), the dust term against a hand-written reference, the photosphere's
-continuity where the emulator hands over to its extrapolation, the IRS reader
-on the tracked CASSIS file of :mod:`examples.linear_sed`, and a tiny
+continuity where the emulator hands over to its extrapolation, the IRS arm on
+the tracked CASSIS spectrum, and a tiny
 ``--synthetic`` emcee fit. The full-budget coverage run is recorded in
 :mod:`examples.star_disc.star_disc`'s docstring, not run here.
 """
@@ -15,7 +15,6 @@ import pytest
 import scipy.stats as st
 
 from ampere.backends.reference import SyntheticPhotometry
-from examples.linear_sed.generators import IRS_FILE, deduplicated_grids
 from examples.star_disc import generators
 from examples.star_disc.star_disc import (
     GRID,
@@ -29,6 +28,9 @@ from examples.star_disc.star_disc import (
     photometry_step,
     recovers_truth,
 )
+
+#: The calibration scales of the three spectra at unity.
+UNITY = {f"{label}.instrument.calibration_scale.scale": 1.0 for label in ("rvs", "sl", "ll")}
 
 TINY = {"walkers": 22, "steps": 12, "burn_in": 4}
 
@@ -92,11 +94,18 @@ class TestTheData:
         grid = generators.rvs_grid()
         assert grid[0] == 0.847 and grid[-2] < 0.871 <= grid[-1]
 
-    def test_the_irs_reader_splits_and_deduplicates(self) -> None:
-        (sl, sl_flux, sl_err), (ll, _, _) = generators.read_irs(IRS_FILE)
-        expected_sl, expected_ll = deduplicated_grids()
-        assert np.array_equal(sl, expected_sl) and np.array_equal(ll, expected_ll)
-        assert sl_flux.shape == sl_err.shape == sl.shape
+    def test_the_irs_arm_reads_the_legacy_spectrum(self) -> None:
+        sl, ll = generators.read_irs()
+        assert generators.IRS_FILE.name == "cassis_yaaar_spcfw_5295616t.fits"
+        assert (sl.n_samples, ll.n_samples) == (183, 177)
+        assert not sl.mask.any() and not ll.mask.any()
+        assert (sl.meta["aorkey"], sl.meta["n_duplicate"], ll.meta["n_duplicate"]) == (
+            "5295616",
+            17,
+            10,
+        )
+        assert sl.spectral_axis.values[[0, -1]] == pytest.approx([5.2475, 13.9874], abs=1e-4)
+        assert ll.spectral_axis.values[[0, -1]] == pytest.approx([14.0694, 37.3555], abs=1e-4)
 
 
 class TestTheModel:
@@ -109,7 +118,7 @@ class TestTheModel:
         problem = build_problem(gp=False, limits=False)
         values = {
             **QUALIFIED_TRUTH,
-            "rvs.instrument.calibration_scale.scale": 1.0,
+            **UNITY,
             "model.log_area": -3.0,
         }
         predicted = problem.simulate(values).predicted["photometry"].values
@@ -161,10 +170,46 @@ class TestTheFit:
         bare = build_problem(gp=False, limits=False)
         assert bare.datasets["photometry"].likelihood.censoring is None
 
+    def test_the_irs_arm_against_the_star_alone(self) -> None:
+        # The default problem's IRS datasets hold the real spectrum. At HD 105's
+        # published star with no dust the SL module agrees to 8 per cent in
+        # scale and LL sits 22 per cent above the star. Much of that is a level
+        # offset (the data-to-star ratio is already 1.18 at 14-20 micron, and
+        # 2.03 at 32-38 micron); only the rise with wavelength looks like dust.
+        # These are the numbers at a fixed point, so no sampler enters them.
+        problem = build_problem(gp=False)
+        values = {**QUALIFIED_TRUTH, **UNITY, "model.log_area": -3.0}
+        predicted = problem.simulate(values).predicted
+        got = {}
+        for label in ("sl", "ll"):
+            observed = problem.datasets[label].observed
+            data, sigma = np.asarray(observed.values), np.asarray(observed.uncertainty)
+            model = np.asarray(predicted[label].values)
+            got[label] = (
+                np.sum(((data - model) / sigma) ** 2),
+                np.sum(data * model / sigma**2) / np.sum(model**2 / sigma**2),
+            )
+        assert got["sl"] == pytest.approx((497.21, 1.08139), rel=1e-4)
+        assert got["ll"] == pytest.approx((373.16, 1.21605), rel=1e-4)
+        contributions = problem.evaluate(values).contributions
+        assert contributions["sl"] == pytest.approx(410.598, abs=1e-2)
+        assert contributions["ll"] == pytest.approx(528.887, abs=1e-2)
+
+    def test_the_synthetic_irs_fluxes_are_drawn_at_the_truth(self) -> None:
+        problem = build_problem(synthetic=True, gp=False)
+        predicted = problem.simulate({**QUALIFIED_TRUTH, **UNITY}).predicted
+        for label in ("sl", "ll"):
+            observed = problem.datasets[label].observed
+            residual = (observed.values - predicted[label].values) / observed.uncertainty
+            assert np.mean(residual**2) == pytest.approx(1.0, abs=0.35)
+
+    def test_the_irs_spectrum_can_be_left_out(self) -> None:
+        assert set(build_problem(gp=False, irs=None).datasets) == {"photometry", "rvs"}
+
     def test_the_limits_enter_the_likelihood_as_tobit_terms(self) -> None:
         # likelihoods.md section 9: an upper limit contributes logcdf(z) with
         # z = (recorded - predicted) / sigma, not a Gaussian density.
-        values = {**QUALIFIED_TRUTH, "rvs.instrument.calibration_scale.scale": 1.0}
+        values = {**QUALIFIED_TRUTH, **UNITY}
         with_limits = build_problem(gp=False)
         without = build_problem(gp=False, limits=False)
         dataset = with_limits.datasets["photometry"]
@@ -198,7 +243,7 @@ class TestTheFit:
         for t_dust in (35.0, 45.0, 60.0, 90.0):
             values = {
                 **QUALIFIED_TRUTH,
-                "rvs.instrument.calibration_scale.scale": 1.0,
+                **UNITY,
                 "model.t_dust": t_dust,
             }
             shift.append(

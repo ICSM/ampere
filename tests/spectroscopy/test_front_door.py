@@ -8,7 +8,7 @@ import sys
 import ampere.backends.reference as reference
 import ampere.core as core
 import ampere.spectroscopy as spectroscopy
-from ampere.spectroscopy import jwst
+from ampere.spectroscopy import cassis, jwst
 
 #: Where each re-export is defined; the door re-exports, it does not redefine.
 HOMES = {
@@ -26,6 +26,8 @@ HOMES = {
     "LineIntegration": reference,
     "read_jwst": jwst,
     "JWSTError": jwst,
+    "read_cassis": cassis,
+    "CASSISError": cassis,
 }
 
 
