@@ -81,6 +81,7 @@ not a slower answer but a different program.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -133,13 +134,13 @@ __all__ = [
 POSTERIOR_PREDICTIVE_GROUP = "posterior_predictive"
 
 #: The default ceiling on the draws a per-draw derived group re-evaluates
-#: (**W7.15**): :func:`add_posterior_predictive`, :func:`add_residuals` and
-#: :func:`gp_localisation` keep at most this many, evenly spaced along the
-#: ``draw`` dimension, when ``thin`` is left at ``None``. The replicate draw
-#: over every stored draw cost 8 s on nine points and 39 s on 360, and the
-#: conditioning 130 s on 360 (``user_journeys_memo.md`` Appendix A and B.2);
-#: a few hundred draws already resolve a band or a mean. An explicit integer
-#: ``thin`` means every ``thin``-th draw, ``thin=1`` every draw.
+#: (**W7.15**): :func:`add_posterior_predictive`, :func:`add_residuals`,
+#: :func:`gp_localisation` and :func:`add_predictions` (**W8.19**) keep at most
+#: this many, evenly spaced along the ``draw`` dimension, when ``thin`` is left
+#: at ``None``. The replicate draw over every stored draw cost 8 s on nine points
+#: and 39 s on 360, and the conditioning 130 s on 360 (``user_journeys_memo.md``
+#: Appendix A and B.2); a few hundred draws already resolve a band or a mean. An
+#: explicit integer ``thin`` means every ``thin``-th draw, ``thin=1`` every draw.
 MAX_DERIVED_DRAWS = 200
 
 #: Signed standardised residuals, one variable per dataset, dims
@@ -584,9 +585,14 @@ def add_predictions(
     For each retained draw ``theta_k`` and each dataset the group
     :data:`PREDICTIONS_GROUP` holds ``predicted_d(theta_k)``, the instrument
     chain's output (``Dataset.predict`` on the model result), at the observed
-    coordinates and in the data's own units. ``observed - predictions`` is
-    therefore ``add_residuals(..., standardised=False)``. Masked samples are
-    **included**, not NaN: the model has a value where nobody measured one. The
+    coordinates and in the data's own units. For real-valued data, and for
+    ``component="real"`` or ``"imag"``, ``observed - predictions`` is therefore
+    ``add_residuals(..., standardised=False)``; for ``"abs"`` and ``"phase"`` the
+    residual is that view of the complex difference, which the views of the
+    observation and of the prediction do not reproduce. A sample masked only on
+    the observed side is **included**, not NaN: the model has a value where nobody
+    measured one. A sample masked in the predicted container's own mask (by the
+    model or an instrument step), or in a channel's own mask, is NaN. The
     prediction comes from
     :meth:`~ampere.core.dataset.FittingProblem.simulate`, so a draw the forward
     model cannot complete is a NaN row, as in the other derived groups.
@@ -631,7 +637,8 @@ def add_predictions(
     ampere.core.exceptions.ResultsError
         If the problem is not the one the run was over, if a requested dataset
         is not in it, if ``component`` does not match the datasets' types, if
-        a channel's grid moves between draws, or if ``channels=True`` and no
+        a channel's grid moves between draws or its unit changes to one that
+        cannot be converted to the first successful draw's, or if ``channels=True`` and no
         draw could be evaluated (the grids are then unknown).
     """
     _require_same_problem(tree, problem)
@@ -662,25 +669,25 @@ def add_predictions(
     # from it. A model's grid is only known once it has been run.
     first: dict[str, FunctionSamples] = {}
     curves: dict[str, np.ndarray] = {}
+    evaluated = False
     for chain in range(chains):
         for draw in range(draws):
             simulation = problem.simulate(thetas[chain, draw])
             if simulation.failed:
                 continue
+            evaluated = True
             for label in labels:
                 predicted = simulation.predicted.get(label)
                 if predicted is None:  # pragma: no cover - a failure short-circuits above
                     continue
-                variables[label][chain, draw] = np.asarray(
-                    predicted.values, dtype=complex if complex_valued[label] else float
-                )
+                variables[label][chain, draw] = _masked_as_nan(predicted, complex_valued[label])
             if not channels:
                 continue
             for model, result in simulation.results.items():
                 for channel in result:
                     name = f"{model}.{channel}"
                     container = result[channel]
-                    values = np.asarray(container.values)
+                    values = _masked_as_nan(container, np.iscomplexobj(container.values))
                     if name not in first:
                         first[name] = container
                         curves[name] = np.full(
@@ -690,11 +697,21 @@ def add_predictions(
                         )
                     else:
                         _require_same_grid(name, first[name], container)
+                        values = values * _unit_factor(name, first[name], container)
                     curves[name][chain, draw] = values
     if channels and not first:
         raise ResultsError(
             "no retained draw could be evaluated, so the model channels' grids are unknown; "
             "call add_predictions with channels=False to store the all-NaN dataset rows."
+        )
+    if not evaluated:
+        from .plots import ResultsWarning  # plots imports this module
+
+        warnings.warn(
+            "add_predictions: every retained draw failed, so the predictions group is all NaN; "
+            "see problem.failure_counts for the reasons.",
+            ResultsWarning,
+            stacklevel=2,
         )
     for label in labels:
         if complex_valued[label]:
@@ -710,6 +727,13 @@ def add_predictions(
             variable_attrs[stored] = {"units": "rad"}
         elif unit is not None:
             variable_attrs[stored] = {"units": str(unit.to_string())}
+    for label in labels:
+        observed = problem.datasets[label].observed
+        names = _container_dims(label, observed)
+        if len(names) == len(observed.axes):
+            for axis, dim in zip(observed.axes, names, strict=True):
+                if axis.unit is not None:
+                    variable_attrs[dim] = {"units": str(axis.unit.to_string())}
     for name, container in first.items():
         _add_channel(name, container, curves[name], variables, dims, coords, variable_attrs)
         _add_channel_axes(name, container, extra_variables, variable_attrs)
@@ -723,14 +747,28 @@ def add_predictions(
         {
             f"{ATTR_PREFIX}derivation": (
                 "predicted(theta) per retained draw, noise-free, in the data's own units; "
-                "masked samples are included, and a draw that could not be evaluated is NaN "
-                "(results.md §7)."
+                "samples masked only on the observed side are included; a sample masked in "
+                "the prediction's or channel's own mask, and a draw that could not be "
+                "evaluated, are NaN (results.md §7)."
             ),
             **extra_attrs,
         },
         variable_attrs,
         extra_variables,
     )
+
+
+def _masked_as_nan(container: FunctionSamples, complex_valued: bool) -> np.ndarray:
+    """The container's values, NaN where its **own** mask excludes a sample.
+
+    A model or an instrument step that masks a sample is saying it has no value
+    there, whatever number sits in the array.
+    """
+    values = np.array(container.values, dtype=complex if complex_valued else float)
+    if container.mask is not None:
+        nan = complex(np.nan, np.nan) if complex_valued else np.nan
+        values[np.asarray(container.mask, dtype=bool)] = nan
+    return values
 
 
 def _require_same_grid(name: str, first: FunctionSamples, other: FunctionSamples) -> None:
@@ -745,6 +783,19 @@ def _require_same_grid(name: str, first: FunctionSamples, other: FunctionSamples
             f"{PREDICTIONS_GROUP} group stores a channel's coordinates once. Call "
             f"add_predictions with channels=False."
         )
+
+
+def _unit_factor(name: str, first: FunctionSamples, other: FunctionSamples) -> float:
+    """The factor taking *other*'s values into *first*'s unit; refused if there is none."""
+    if other.unit == first.unit:
+        return 1.0
+    if other.unit is not None and first.unit is not None and other.unit.is_equivalent(first.unit):
+        return float(other.unit.to(first.unit))
+    raise ResultsError(
+        f"model channel {name!r} is in {first.unit} at one draw and {other.unit} at another, "
+        f"which cannot be converted, and the {PREDICTIONS_GROUP} group stores one unit per "
+        f"channel. Call add_predictions with channels=False."
+    )
 
 
 def _add_channel(
