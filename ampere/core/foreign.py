@@ -636,8 +636,8 @@ class ForeignFunction:
         return (
             f"ampere: the finite difference of {self!r} in {label} is not finite at {value!r} "
             f"with the step {self.step[name]!r}, although the routine's output is finite on both "
-            f"sides of it: the step is too small to divide by. Pass a larger step= for {name!r}, "
-            f"or a callable jacobian=."
+            f"sides of it: the step is too small for a change of that size. Pass a larger step= "
+            f"for {name!r}, or a callable jacobian=."
         )
 
     def no_jacobian(self) -> str:
