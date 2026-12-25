@@ -82,6 +82,7 @@ import astropy.units as u
 import numpy as np
 
 from ampere.core.dataset import Dataset, FittingProblem
+from ampere.core.foreign import foreign_callables
 from ampere.core.likelihood import Likelihood
 from ampere.core.parameter import HierarchicalPrior, describe_prior
 from ampere.core.results_schema import FunctionSamples
@@ -618,16 +619,25 @@ def model_fingerprint(model: object) -> dict[str, Any]:
     buffer, so without the hook two such fits share a cache key while scoring
     differently. :meth:`~ampere.core.Parameterised.describe` is opt-in and
     returns ``None`` unless a model overrides it.
+
+    ``foreign`` (W8.0) is present only for a model holding a
+    :class:`~ampere.core.ForeignFunction`: the host callables it runs, by
+    qualified name and source hash. Conditional, so every fingerprint taken
+    before it existed is unchanged.
     """
     parameters = getattr(model, "parameters", None)
     describe = getattr(model, "describe", None)
-    return {
+    foreign = foreign_callables(model)
+    fingerprint: dict[str, Any] = {
         "class": type(model).__name__,
         "module": type(model).__module__,
         "parameters": None if parameters is None else parameters.to_spec(),
         "buffers": buffer_fingerprint(model),
         "describe": None if describe is None else describe(),
     }
+    if foreign:
+        fingerprint["foreign"] = foreign
+    return fingerprint
 
 
 def neutral_model_identity(model: object) -> dict[str, Any]:
@@ -1089,6 +1099,15 @@ def provenance_attrs(
     foreign = problem.foreign_part_names
     if foreign:
         attrs["foreign_parts"] = canonical_json(list(foreign))
+    # W8.0, conditional for the same reason: the host callables a native model
+    # runs, readable here as well as hashed into model_hash above.
+    callables = {
+        label: found
+        for label, model in problem.models.items()
+        if (found := foreign_callables(model))
+    }
+    if callables:
+        attrs["foreign_callables"] = canonical_json(callables)
     if problem.seed is None:
         attrs["seed_source"] = "entropy"
     else:

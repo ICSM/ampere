@@ -123,7 +123,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 
-from ampere.core.dataset import Evaluation, FittingProblem
+from ampere.core.dataset import Evaluation, FittingProblem, part_name
 from ampere.core.exceptions import LoweringError
 from ampere.core.simulate import Executor
 from ampere.core.realisation import (
@@ -1166,6 +1166,15 @@ def _refuse_foreign_parts(engine: str, problem: FittingProblem) -> None:
         f"Python; it cannot make one differentiable. Build those pieces from "
         f"{problem.backend}'s own classes, or sample with emcee, dynesty or zeus."
     )
+
+
+def _non_differentiable_parts(problem: FittingProblem) -> str:
+    """The pieces declaring ``DIFFERENTIABLE = False``, for a refusal to name (W8.0)."""
+    parts = (*problem.models.values(), *problem.datasets.capability_parts)
+    named = sorted(
+        {part_name(part) for part in parts if not getattr(part, "DIFFERENTIABLE", False)}
+    )
+    return ", ".join(named) or "none by their own flags; capabilities= was passed explicitly"
 
 
 def _start_kind_of(start: Any) -> str:

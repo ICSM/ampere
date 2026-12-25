@@ -122,6 +122,7 @@ from .engine import (
     _JITTER_SPREAD,
     DEFAULT_CACHE_SIZE,
     Engine,
+    _non_differentiable_parts,
     _refuse_foreign_parts,
     unconstrained_jacobian_correction,
 )
@@ -280,8 +281,8 @@ class BlackjaxEngine(Engine):
                 f"{self.NAME} needs a differentiable problem, and this one declares "
                 f"differentiable=False. That flag is aggregated from what the models, instrument "
                 f"steps, noise models and GP solvers themselves declare, so one "
-                f"non-differentiable piece is enough — problem.capabilities says which pieces "
-                f"were consulted."
+                f"non-differentiable piece is enough. The piece(s) declaring it here: "
+                f"{_non_differentiable_parts(problem)}."
             )
         #: The library, imported at construction so that a missing extra is
         #: reported when the engine is asked for rather than when it is run.

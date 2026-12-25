@@ -1025,6 +1025,17 @@ Neither is an input to `problem_fingerprint` — they describe how the run
 began, not what problem it was over — but the schema constant is, so
 `ampere_problem_hash` moves at this bump as at every previous one.
 
+**One conditional attribute, and the constant does not move** *(Added W8.0,
+2026-12-24; decision-log row "A host callable on the native path")*.
+**`ampere_foreign_callables`** is written only when a model holds a
+`ForeignFunction` (`lowering.md` §8.1): canonical JSON, per model label and
+attribute, of the callable's qualified name, source hash and `version=`, its
+declared arguments, shape and dtype, and where its derivative comes from. The
+same record joins that model's fingerprint, so an edited routine moves
+`ampere_model_hash` and `ampere_problem_hash`. No run an earlier ampere could
+make carries one, so nothing that exists changes, as with
+`ampere_foreign_parts`.
+
 **The start's kind, and the constant is now 11** *(Amended W7.12,
 2026-10-07; decision-log row "The ensembles' default start")*. Since W7.12
 `EmceeEngine` and `ZeusEngine` start from the optimiser's mode by default

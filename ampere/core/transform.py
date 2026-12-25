@@ -69,6 +69,7 @@ import astropy.units as u
 import numpy as np
 
 from .exceptions import CompositionError, TransformationError
+from .foreign import ForeignFunction
 from .kernels import ArrayOps, NumpyOps
 from .parameter import Parameter, ParameterMapping, ParameterSet, Parameterised, Value
 from .results_schema import (
@@ -1386,6 +1387,22 @@ class Model(Parameterised, abc.ABC):
     #: the reference path.
     BACKEND: ClassVar[str] = "reference"
 
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Set *name*; a foreign function with no Jacobian also clears ``DIFFERENTIABLE`` (W8.0).
+
+        A native base class declares ``DIFFERENTIABLE = True``, which a model
+        holding a :class:`~ampere.core.ForeignFunction` without a ``jacobian=``
+        cannot honour, so assigning one sets the flag to ``False`` on the
+        instance and the gradient engines refuse the model by name. The flag is
+        still the author's: a later ``self.DIFFERENTIABLE = ...`` stands, for a
+        routine whose arguments are all held fixed. **Direct attributes only**:
+        a function inside a list, a mapping or a helper object is not seen, and
+        a model holding one that way states the flag itself.
+        """
+        super().__setattr__(name, value)
+        if isinstance(value, ForeignFunction) and value.gradient == "none":
+            super().__setattr__("DIFFERENTIABLE", False)
+
     @abc.abstractmethod
     def evaluate(self, **values: Value) -> Any:
         """Compute this model's output for a complete set of parameter values.
@@ -1677,6 +1694,12 @@ class PortableModel(Model):
     #: The array namespace :meth:`_flux` is written against. A twin base
     #: replaces it; nothing else changes.
     OPS: ClassVar[ArrayOps] = NumpyOps()
+    #: The foreign-function class of this backend (W8.0), so that a portable
+    #: model wraps a host callable once, as ``self.FOREIGN(fn, [...])``, and its
+    #: twins cross to the host their own way. Held as a direct attribute, one
+    #: with no Jacobian makes the model non-differentiable; held any other way,
+    #: the model must say ``self.DIFFERENTIABLE = False`` itself.
+    FOREIGN: ClassVar[type[ForeignFunction]] = ForeignFunction
 
     def __init__(self, wavelength: Any, *, channels: str | Sequence[str] = "default") -> None:
         grid = _as_micron(wavelength)

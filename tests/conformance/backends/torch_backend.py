@@ -541,6 +541,7 @@ class TorchBackend:
         solvers=frozenset({SolverKind.DENSE, SolverKind.QUASISEP, SolverKind.HILBERT}),
         # **W7.9**: the inheriting line-integration twin.
         line_fluxes=True,
+        foreign=True,  # W8.0
     )
 
     def model(self, spec: ModelSpec) -> Model:
@@ -613,14 +614,29 @@ class TorchBackend:
         # W7.9 -- appended.
         return TORCH_LINE_FLUXES
 
+    def foreign(self) -> ForeignPieces:
+        # W8.0 -- appended.
+        return TORCH_FOREIGN
+
 
 # W7.9 -- appended at the end so a neighbouring item's edits merge cleanly.
 from ampere.backends.torch import LineIntegration as _LineIntegration  # noqa: E402
 
-from ..protocol import LineFluxPieces  # noqa: E402
+from ..protocol import ForeignPieces, LineFluxPieces  # noqa: E402
 
 #: This backend's line-flux vocabulary, as one record (*W7.9*). The shipped
 #: class, unmodified: it declares ``BACKEND = "torch"`` and inherits the
 #: reference step's window geometry, so the composed problems in
 #: ``test_line_fluxes.py`` are single-backend ones.
 TORCH_LINE_FLUXES = LineFluxPieces(line_integration=_LineIntegration)
+
+# W8.0 -- appended at the end so a neighbouring item's edits merge cleanly.
+from ampere.backends.torch import BlackBody as _BlackBody  # noqa: E402
+from ampere.backends.torch import ForeignModel as _ForeignModel  # noqa: E402
+
+#: This backend's foreign model and the shipped blackbody it is held to (*W8.0*).
+TORCH_FOREIGN = ForeignPieces(
+    foreign_model=_ForeignModel,
+    black_body=_BlackBody,
+    gradient=lambda fn, point: to_numpy(torch.func.grad(fn)(as_tensor(point))),
+)
