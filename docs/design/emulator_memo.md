@@ -6,10 +6,15 @@ which reviews this draft) as work item W8.3 (`WORK_ITEMS.md:4440`), on branch
 repaired PHOENIX twin every probe here measures against. It follows the form
 of `amortised_evidence_memo.md` and `design_intake_memo.md`: the answer first,
 claims checked against the code with file and line, options with costs, a
-numbered decision list, and a section saying what was not done. Nothing here
-changes a ruled item, `WORK_ITEMS.md`, `DEVELOPMENT_PLAN.md` or a frozen
-contract: the memo proposes and Peter rules. The code behind it is
+numbered decision list, and a section saying what was not done. As drafted it
+changed no ruled item and proposed only. The code behind it is
 example-level, under `examples/emulator_probes/`; there is no package code.*
+
+*Revised 2026-12-25. Peter ruled §9's decisions that day, and a Fable
+adversarial review of §2 and §4 (two blockers, fifteen should-fix) was applied
+in the same revision with his agreement: "the review" below is that one.
+`WORK_ITEMS.md`'s W8.4 was amended from §10. No frozen contract is changed;
+what would need one is listed in §9.1.*
 
 *Evidence classes, used throughout and never mixed: **[code]** read in this
 repository at the line cited; **[run]** run here on this branch, with the
@@ -17,12 +22,12 @@ command in the appendix; **[toy]** a result of the October and December
 prototypes as reported in `design_intake_memo.md` §2 — three to five
 parameters, MAP-plus-Laplace posteriors, 6 to 16 stars, not ampere code;
 **[lit]** a paper as quoted in `sbi_state_of_the_art_2026.md`, not read for
-this memo; **[proposal]** a design choice made here, for ruling.*
+this memo; **[proposal]** a design choice made here — ruled where §9 says so.*
 
 *One thing is pending and is stated wherever it matters: the error-model
-probe's 256 fits are **prepared and smoke-tested, not run** (§8). The default
-error model (D7) is therefore a provisional recommendation with the rule for
-reading the result written down in advance.*
+probe's fits — 256, and 64 more for the fifth row — are **prepared and
+smoke-tested, not run** (§8). The default error model (D7) is therefore
+chosen after them, by a reading rule that is ruled in advance (§4.5).*
 
 ## 0. The short answer
 
@@ -34,24 +39,27 @@ artefact's arithmetic written once against `ArrayOps`), and a *model*
 names, one channel per trained channel, the trained arrays as buffers).
 `train_emulator` takes a bank — a problem and a budget, or one or several
 `results.md` §11 training sets, or `(θ, ModelResult)` pairs from a library
-ampere did not simulate — and returns the model with a report. The PHOENIX
-prototype fits this contract: rebuilt over a sketch of it, the twin's problem
-has the same `log_prob` to the last digit on the reference backend and on jax
-(§A.1) **[run]**, and a §11 training set goes through to a trained model
-(§A.2) **[run]**.
+ampere did not simulate — and returns the model with a report. The artefact is
+saved as arrays plus JSON to a file the user names, which records its own
+ingredients; the artefact store is left out of W8.4, with the door open (D4).
+The PHOENIX prototype fits this contract: rebuilt over a sketch of it, the
+twin's problem has the same `log_prob` to the last digit on the reference
+backend and on jax (§A.1) **[run]**, and a §11 training set goes through to a
+trained model (§A.2) **[run]**.
 
-**Four things the prototype taught that the item text does not say.**
+**Four things the prototype taught that the item text did not say.**
 (1) The prototype uses its emulator as a *stage inside* a hand-written model —
 luminosity, distance and extinction are analytic and are not emulated — so
-the contract needs that use as well as the whole-model one (D1). (2) The
+the contract has that use as well as the whole-model one (D1). (2) The
 prototype's trained arrays are plain attributes, not buffers, so **its model
 hash does not move when the weights do** (§A.1, check 4) **[run]**; as
 buffers they are in the model hash with no new machinery (D3). (3) "The spec
-hash invalidates a stale emulator" (W8.4's text) names the wrong hash: the
+hash invalidates a stale emulator" (W8.4's text) named the wrong hash: the
 spec hash is the *problem's* merged parameter declaration, instrument and
 noise parameters included, and an emulator is trained once and used in many
-problems; the key is the simulator's model fingerprint, which
-`ampere/results/provenance.py:606` already computes (D3). (4)
+problems; what is compared is the simulator's model fingerprint
+(`ampere/results/provenance.py:606`) without its priors, plus the parameter
+names and units, when an artefact is loaded beside its simulator (D3). (4)
 `train_emulator(model, prior, budget)` cannot be the signature as written:
 `simulate_many` and the training-set writer are the *problem's*
 (`ampere/core/dataset.py:3424`, `ampere/results/training.py:376`), and the
@@ -64,27 +72,30 @@ resolving power: a fixed-grid basis with interpolation has it (§A.1, check 3,
 including the two refusals) and so does a coordinate decoder. What selects
 between them is the *bank's* sampling — whether it resolves the narrowest
 feature any instrument will see, and whether its samples share a grid.
-Recommendation: W8.4 ships the PCA basis with GP and MLP heads and the
+As ruled, W8.4 ships the PCA basis with GP and MLP heads and the
 baseline row; a coordinate basis waits for a library that fails one of the
 two tests (D5, D6).
 
 **The error model.** Five routes are assessed (§4). The one that needs no
 contract change and is correlated across datasets by construction is the
 shared coefficients on the model's native output; with a basis-plus-head
-emulator the modes are the basis and the scale is the head's predictive
-standard deviation. It runs today — 18 free parameters on the twin, a
-gradient through the coefficients on jax (§A.1) **[run]**. But measured here,
-before any fit, **the GP head's own variance is too small to be the error
-model as it stands**: on the two retrained emulators the held-out weight
-errors are 2.2 and 2.5 predictive standard deviations rms (up to 3.7 and 5.3
-on single components), and 10 % and 8 % of the held-out residual variance
-lies outside the basis altogether (§8.2) **[run]**. So the recommended form
-calibrates the head's scales on held-out nodes and adds residual modes for
-what the basis cannot reach (D8). Which route is the *default* waits for the
-256 fits (D7).
+emulator the modes are the basis and the scale comes from the head's
+predictive standard deviation. It runs today — 18 free parameters on the twin,
+a gradient through the coefficients on jax (§A.1) **[run]**. But measured here,
+before any fit, **the GP head's own variance is not calibrated as it comes**:
+on the two retrained emulators the held-out weight errors are 2.2 and 2.5
+predictive standard deviations rms, the failure is concentrated in one region
+of the box on one of them (8.7 at 5100 K, below 0.8 from 5900 K upwards), the
+errors are correlated across components, and 10 % and 8 % of the held-out
+residual variance lies outside the basis altogether (§4.4) **[run]**. So the
+variance is not used raw: it is calibrated on held-out nodes and residual
+modes are added for what the basis cannot reach (D8, ruled); the shape of the
+calibration is left to W8.4's study, because a factor per component would not
+repair what was measured. Which route is the *default* waits for the fits
+(D7).
 
-**Acceptance is two quantities** (§5): the posterior shift the emulator
-induces with no error model (proposed: a median under 0.25σ of the exact
+**Acceptance is two quantities** (§5), as ruled (D9): the posterior shift the
+emulator induces with no error model (a median under 0.25σ of the exact
 fit, from converged fits on at least 32 objects), and, under an error model,
 calibration within the band 32 objects can resolve with a median widening
 no larger than 1.5 (above which the report says retrain).
@@ -96,9 +107,14 @@ has a resumable driver and a summariser. A smoke test of four fits ran
 (§8.4). It found that the ensemble's default start fails outright on the
 sixteen-parameter coefficients problem (repaired in the script), that none
 of the four fits converged in 3000 steps, and that the full 256 at a budget
-likely to converge are **about 57 hours run serially, 14 as four drivers** —
-more than the item assumed. They are the orchestrator's to run; the command
-is in §8.5 and the question of the engine is in D15.
+likely to converge are **about 57 hours run serially, 14 as four drivers**,
+with about 26 serial hours more for the fifth row — more than the item
+assumed. As ruled (D15), a single NUTS trial comes first, then the first
+quarter with two drivers; the plan is in §8.5.
+
+**What is still open** after the rulings and the review is in §9.1: whether a
+run names its emulator readably (O1), and two sentences of `results.md` §11 (O2,
+O3).
 
 ## 1. What is true today
 
@@ -124,7 +140,7 @@ commits).
 | `SBIEngine(training_set=…)` writes a set and does not read one | **[code]** `ampere/inference/_sbi.py:1498–1502` ("Write the simulated pairs to this netCDF path"), `:3009–3010` (every chunk of every round), `:3067–3074` (written, then appended to); nothing under `ampere/inference` calls `read_training_set` |
 | Capability flags are read off the class; there is no lowering of a model | **[code]** `dataset.py:5028` (`getattr(type(model), "BATCHABLE", False)`); `ampere/core/lowering.py` registers prior families (`:296`) and bijections (`:368`) only |
 | `FractionalModelNoise` is diagonal; `GaussianProcessNoise` and `JointGaussianProcessNoise` are the correlated components | **[code]** `ampere/backends/reference/noise.py:109` (a subclass of `IndependentNoise`; torch `:314`, jax `:146`); `ampere/core/likelihood.py:2156`, `:2807`; `FractionalModelGPNoise` composes the two (`reference/noise.py:164`) |
-| `FixedCovarianceNoise` with `family="student_t"` is W8.16, not yet landed | **[code]** `WORK_ITEMS.md:4837–4866` |
+| `FixedCovarianceNoise` with `family="student_t"` is W8.16, not yet landed | **[code]** `WORK_ITEMS.md:4876–4905` |
 | The ensembles start from the optimiser's mode by default, and a run carries a convergence verdict | **[code]** `ampere/inference/_emcee.py:123–136`; `ampere/results/diagnostics.py:1069` (`check_convergence`: R-hat below 1.1 and bulk ESS at least 100 on every variable) |
 | The twin's own torch NUTS run took five hours and did not converge | **[code]** `phoenix_star.py:111–120` — recorded with the *previous* emulator and flux constant, and not re-run (`:81–86`) |
 | The 157 PHOENIX files are in this machine's astropy cache | **[run]** `is_url_in_cache` true for all 157 (949 MB); the probe's `train` refuses to start otherwise |
@@ -1271,38 +1287,56 @@ objects, and over-covering, if anything, at the hotter ones;
 `coefficients-scaled` close to it, since one amplitude cannot be right in both
 places; `gp` unknown, and the row the default turns on.
 
-## 9. Decisions for Peter
+## 9. Decisions — ruled 2026-12-25
 
 - **D1 — the shape of the contract.** An artefact, a stage and a model
   (§2.1), with `EmulatedModel` usable both as a whole model and as a stage
   inside a hand-written one, because the PHOENIX prototype is the second kind
   and W8.4's carbon star will be too. **Recommended: yes, both uses in
   W8.4.**
+  **Ruled 2026-12-25 (Peter): as recommended.**
 
 - **D2 — `train_emulator`'s signature.** The item's `(model, prior, budget)`
   becomes `train_emulator(source, *, model=…, budget=…, proposal=…,
-  architecture=…, channels=…, store=…)` with three routes in — a problem and
+  architecture=…, channels=…, …)` with three routes in — a problem and
   a budget (the bank written first, then trained from the file), one or
   several training sets, or `(θ, ModelResult)` pairs for a library ampere did
   not simulate — and an `EmulatedModel` with its report out (§2.3).
   **Recommended: as drafted.** The alternative, a bank written from a bare
   model with no problem, is a `results.md` §11 amendment and is not needed
   by any ruled customer.
+  **Ruled 2026-12-25 (Peter): as recommended.** With D4's ruling the draft's
+  `store=` is gone and `bank=` names the file the training set is written to; the
+  review added `basis_groups=` (§6.3).
 
 - **D3 — staleness and provenance.** The trained arrays are buffers, so they
   are in the model hash (the prototype's are not, and its hash does not move
   with its weights — §A.1). The staleness comparison is the simulator's
-  `model_fingerprint`, not the problem's spec hash as W8.4's text has it; the
+  `model_fingerprint`, not the problem's spec hash as W8.4's text had it; the
   bank's spec and model hashes are recorded; across backends the neutral
   identity offers and never serves (§2.5). **Recommended: yes, and W8.4's
   sentence amended (§10).**
+  **Ruled 2026-12-25 (Peter): as recommended.** The review then found that the
+  fingerprint includes the priors, so the comparison is made without its
+  `parameters` entry and with the parameter names and units, by a named check
+  that fires at load (§2.5).
 
-- **D4 — storage.** Through `ArtefactStore.train_or_load` with a key of the
-  emulator's own beside `artefact_key` (the existing key hashes observed
-  data, a layout and an SBI method); arrays and JSON, no pickle; a schema
-  integer and named, versioned architectures (§2.4). **Recommended: yes;
-  W8.4 states whether the key is a `results.md` amendment and brings the
-  decision-log row if so.**
+- **D4 — storage.** As drafted this went through `ArtefactStore.train_or_load`
+  with a key of the emulator's own, *and* asked for arrays and JSON with no
+  pickle. The review showed that the store as it exists cannot do both: it
+  pickles its payload and takes only SBI's key, and a netCDF bank is not
+  something it can hold (§1, §2.4). Two options followed. (a) The artefact is
+  its own `.npz` plus JSON, and the store gains an entry kind that is not a
+  pickle and a protocol for keys: a `results.md` amendment with a decision-log
+  row, inside W8.4. (b) The store is left out of W8.4, and the emulator is a
+  file the user names.
+  **Ruled 2026-12-25 (Peter): (b).** `EmulatorArtefact.save` and a load on the model;
+  arrays plus JSON, no pickle; the file records its own ingredients, so a
+  mismatch is found at load; the bank is a path in the sidecar. A schema
+  integer and named, versioned architectures stay as drafted. The door is kept
+  open for other options later, **emulators in the artefact store among
+  them** — a named possible follow-on (§10), which would be a `results.md`
+  amendment with a decision-log row.
 
 - **D5 — "any sampling" as a property.** A declared native range and
   resolving power per channel; any grid inside adopted by interpolation; a
@@ -1310,6 +1344,8 @@ places; `gp` unknown, and the row the default turns on.
   `compile_for`'s existing rule (§3.2). **Recommended: yes.** It satisfies
   the plan's requirement — the emulator takes part in negotiation — without
   committing W8.4 to a coordinate decoder.
+  **Ruled 2026-12-25 (Peter): as recommended.** "A finer requirement" is a
+  `min_resolving_power`; how a `max_step` is read is stated in §3.2.
 
 - **D6 — what W8.4 ships of the table.** The PCA basis; the GP head (in
   `dev`, the default below a few thousand samples and about eight inputs) and
@@ -1320,27 +1356,42 @@ places; `gp` unknown, and the row the default turns on.
   architecture whose only measurements are toys, one of them at ten times the
   error the error-model toy found too large, with no ruled customer that
   needs it.
+  **Ruled 2026-12-25 (Peter): as recommended.** Two limits from the review: the
+  GP head keeps its variance to about a thousand samples (§3.1), and the MLP's
+  activation is one `ArrayOps` already expresses (§2.4).
 
-- **D7 — the default error model.** *Conditional on the 256 fits.*
+- **D7 — the default error model.** *Conditional on the fits.*
   Provisionally: none when §5.1 is met; otherwise the shared coefficients
-  with calibrated scales; a GP component per dataset as the documented
+  on a calibrated head; a GP component per dataset as the documented
   alternative and the fallback default if the probe shows it calibrated where
   the coefficients are not; `FractionalModelNoise` not recommended for
   emulator error; W8.16's Student-t covariance for one dataset with a fixed
   chain (§4.5). **Recommended: rule the *reading rule* of §4.5 now, and the
   default when the table is filled.** Nothing in W8.4's build order depends
   on the choice: both routes are needed for its study either way.
+  **Ruled 2026-12-25 (Peter): the reading rule is ruled now; the default route is
+  chosen after the fits.** The rule as it stands in §4.5 carries the review's
+  three qualifications (the band scales with n; with and without the 5100 K
+  objects; the family-wise rate stated).
 
 - **D8 — the head's variance is not used raw.** Measured here: 2.2 and 2.5
   predictive standard deviations rms on held-out weights, and a tenth of the
-  residual outside the basis (§4.4). W8.4's coefficients take per-component
-  inflation factors from held-out nodes and a few residual modes for the
-  remainder, with one fitted amplitude as the conservative option; the
-  artefact stores the factor the variance needs. And for this item: **run the
-  fifth row `coefficients-scaled` with the 256 (64 more fits)?**
+  residual outside the basis (§4.4). As drafted, W8.4's coefficients took
+  per-component inflation factors from held-out nodes and a few residual modes
+  for the remainder; the artefact stores the factor the variance needs. And for
+  this item: run the fifth row `coefficients-scaled` (64 more fits)?
   **Recommended: yes to the form, and yes to the fifth row** — the fourth is
   predicted to under-cover, and without the fifth the probe would show that
-  the raw variance fails without showing whether the repair works.
+  the raw variance fails without showing whether a repair works.
+  **Ruled 2026-12-25 (Peter): the head's variance is not used raw — calibrated
+  variance plus residual modes — and the probe gains the fifth row
+  `coefficients-scaled` (+64 fits).** The ruling stands after the review; **the
+  shape of the calibration is left to W8.4's study**, because the review
+  (finding B1, numbers re-run in §4.4) showed that a factor per component would
+  over-cover most of the box, still under-cover the bad region, and miss the
+  correlations. The study chooses among per-component factors, a full K × K
+  held-out factor and an input-dependent correction, and reports calibration
+  by region.
 
 - **D9 — the acceptance thresholds.** The induced shift with no error model:
   a median of at most 0.25σ and a 95th percentile of at most 0.5σ of the
@@ -1349,8 +1400,9 @@ places; `gp` unknown, and the row the default turns on.
   error model: rms z inside 0.75–1.25 and 68 % coverage inside 52–84 % at 32
   objects, and a median widening of at most 1.5, above which the report says
   retrain (§5). **Recommended: as proposed**, as W8.4's two acceptance rows.
+  **Ruled 2026-12-25 (Peter): as proposed.**
 
-- **D10 — banks.** Several sets must share the spec hash and the channel
+- **D10 — banks.** As drafted: several sets share the spec hash and the channel
   names and may differ in model hash; the fidelity column is the fidelity
   parameter's column of `theta` where the simulator has one, and a set per
   fidelity with a label at the call otherwise; NaN-masked samples are dropped
@@ -1358,24 +1410,36 @@ places; `gp` unknown, and the row the default turns on.
   the prior-drawn budget stays a clean set for SBI and anything drawn
   otherwise is a set of its own (§6.1, §6.2). **Recommended: yes to all
   four.**
+  **Ruled 2026-12-25 (Peter): as recommended.** The review corrected the first
+  point: what must agree is the emulated model's own parameter names, units
+  and channel names, not the spec hash (§6.2). It narrowed the second: the
+  label is recorded and is not a head input. And it found that no engine reads
+  a stored set yet, so "for SBI" waits for a follow-on (§6.1, §10).
 
 - **D11 — state channels.** Emulated by default, each in a basis group of its
   own on the same head inputs, never evaluated by a likelihood that does not
   bind them; `channels=` restricts (§6.3). **Recommended: yes.**
+  **Ruled 2026-12-25 (Peter): as recommended.** The groups are an explicit argument
+  (§6.3).
 
 - **D12 — the training proposal.** The prior by default; `proposal=` opts
   into padding or tails, in a set of their own; the report gives the edge
   error apart from the interior's so the user can see when padding is worth
   it (§6.4). **Recommended: yes — tails are never the default.**
+  **Ruled 2026-12-25 (Peter): as recommended.**
 
 - **D13 — acquisition.** W8.4 trains in one round; the Bayesian-optimisation
   loop over the head's (calibrated) variance is a follow-on item, the
   contract leaving room for it through `simulate_many(values=…)` and several
   sets (§6.5). **Recommended: defer; draft the item when W8.4 has landed.**
+  **Ruled 2026-12-25 (Peter): as recommended.**
 
 - **D14 — `BATCHABLE`.** The package class declares `BATCHABLE = True` and
   W8.4's acceptance has a row for it (the prototype declares `False`).
   **Recommended: yes.**
+  **Ruled 2026-12-25 (Peter): as recommended.** That is all three classes, the
+  reference one implementing `evaluate_batch`, without which the flag does
+  nothing there (§2.2).
 
 - **D15 — the probe as built.** The choices of §8.3: `teff-alternate`'s 24
   objects at log g = 4.5 plus 8 on the prior's bounds, reported together and
@@ -1383,62 +1447,150 @@ places; `gp` unknown, and the row the default turns on.
   the kept grid; Teff, luminosity and A_V as the verdict with R_V and log g
   reported; the eight-start optimum as the walkers' start. **And the cost:**
   about 57 hours serial (14 as four drivers) at 6000 and 12 000 steps, on an
-  extrapolation from four unconverged fits (§8.4). The options are to run it
-  as built; to run a quarter first (`--objects 0-7`, about 14 hours serial
-  and under 4 as four drivers) and decide on its convergence; or to move the `gp` and `coefficients` rows to
+  extrapolation from four unconverged fits (§8.4). The options were to run it
+  as built; to run a quarter first (`--objects 0-7`) and decide on its
+  convergence; or to move the `gp` and `coefficients` rows to
   NUTS on jax, which is the engine's own advice at sixteen parameters and is
   untested here. **Recommended: confirm the choices as built, run the quarter
   first as four drivers, and decide the engine for the rest on what it
   shows.**
+  **Ruled 2026-12-25 (Peter): a single NUTS trial first, then the first quarter
+  (`--objects 0-7`) with two drivers, on this machine or the cluster depending
+  on when it is reached.** The plan is in §8.5. The ruling is about the run; it
+  says nothing against §8.3's choices, and the plan takes them as built.
 
 - **D16 — the marginalised coefficients.** A low-rank joint covariance
   `J S Jᵀ` across datasets would carry route 3 without K extra dimensions,
   and is not expressible today (§4.2). **Recommended: record it for Phase 9's
   drafting beside W9.y; nothing in Phase 8.**
+  **Ruled 2026-12-25 (Peter): as recommended.**
 
-## 10. Amendments to W8.4's text, drafted for lifting once ruled
+### 9.1 Open after the review
 
-W8.4 (`WORK_ITEMS.md:4528`) stands as written except for five sentences.
-Nothing below has been applied.
+Three points the review raised, or that applying it raised, which this memo
+does not decide: each touches a frozen contract's text. **None is ruled.**
 
-> **(D2)** for "`train_emulator` over the training-set writer and the
+- **O1 — should a run name its emulator readably?** A run stores digests of
+  its models and no description (§2.5), so a results file cannot say which
+  artefact it used or that no error model was declared. (a) *A conditional
+  attribute*, say `ampere_emulators`: per emulated model the artefact's
+  fingerprint, schema, architecture, error mode and the bank's hashes, written
+  only when a problem holds one. The precedent is `ampere_foreign_parts`, which
+  by the rule in its own comment — a key that cannot appear on any run an
+  existing reader has seen — "rides no `PROVENANCE_SCHEMA_VERSION` bump"
+  (`provenance.py:1072–1091`). Cost: a small addition to W8.4, a `results.md`
+  amendment and its decision-log row; no schema bump on that precedent. (b)
+  *Nothing*: the user keeps the artefact file, and the docs say so. Costs no
+  code; an archived run whose artefact is lost cannot be explained, only
+  compared. **Recommended: (a)** — the record costs little, and "no error model
+  was declared" is exactly what a reader of an old fit needs to be told.
+- **O2 — `ampere_proposal` on a training set.** The writer already takes such an
+  attribute with no code change and no version moves (§6.1), but `results.md`
+  §11 lists a set's root attributes and has recorded earlier additions as
+  amendments. (a) Write the attribute and amend §11 in W8.4's own decision-log
+  row. (b) Keep the proposal in the emulator's sidecar only: free of the
+  contract, and of no use to an SBI read route, which sees the set and not the
+  sidecar. **Recommended: (a).**
+- **O3 — §11's closing sentence.** `results.md` §11 ends by saying that an
+  emulator is "validated against the spec hash", which D3's ruling supersedes.
+  (a) Amend the sentence in W8.4's decision-log row. (b) Leave it, and let the
+  contract and the package disagree. **Recommended: (a);** it is a correction
+  of the text and changes no format.
+
+## 10. Amendments to W8.4's text
+
+**Lifted into `WORK_ITEMS.md` on 2026-12-25**, on this branch: the item's
+description and Accept lines (`WORK_ITEMS.md:4528`); the status table is
+untouched. The item's text was as this section assumed. The record of what
+changed, by decision and review finding:
+
+> **(D1, D14; S2, S4, S15)** for "present on the three backends (the trained
+> weights a buffer, the decoder's arithmetic through `ArrayOps` so one
+> definition serves all three)" read "present on the three backends, one class
+> per backend under the one name (a `Model` subclass of its own, not a
+> `PortableModel`; every trained array a buffer and the configuration in
+> `describe()`; the arithmetic through `ArrayOps` so one definition serves all
+> three), usable as a whole model and as a stage a hand-written model adopts in
+> one call, `BATCHABLE` on all three, the reference class implementing
+> `evaluate_batch`".
+
+> **(D2, D4; B2, S13)** for "`train_emulator` over the training-set writer and the
 > artefact store with the memo's architecture table" read "`train_emulator`
-> taking a problem and a budget (the training set written first), one or
-> several training sets, or `(θ, ModelResult)` pairs, and returning the
-> `EmulatedModel` with its report — held-out error beside the
-> local-surrogate baseline's, the head's held-out calibration, the share of
-> residual inside the basis — over the artefact store under a key of the
-> emulator's own".
+> with the memo's architecture table, taking a problem and a budget (the
+> training set written first, to a path the user names, the proposal recorded
+> with it), one or several training sets, or `(θ, ModelResult)` pairs, with the
+> basis groups an explicit argument, and returning the `EmulatedModel` with its
+> report — held-out error beside the local-surrogate baseline's, the head's
+> held-out calibration pooled and by region of the box, the share of residual
+> inside the basis; the artefact saved to a file the user names as arrays plus
+> JSON, no pickle, recording its own ingredients so that a mismatch is found at
+> load (the artefact store is left out, a possible follow-on)".
 
-> **(D1, D14)** after "so one definition serves all three" add ", usable as
-> a whole model and as a stage inside a hand-written one, `BATCHABLE` on the
-> native backends".
-
-> **(D7, D8)** for "the error model as a noise component the user declares
+> **(D7, D8; B1)** for "the error model as a noise component the user declares
 > in one line" read "the error model declared in one line — `error=` on the
-> model for the shared coefficients (the head's predictive standard
-> deviations with held-out inflation factors, residual modes for what the
-> basis does not span), a noise component on the dataset for the per-dataset
-> routes".
+> model for the shared coefficients (the head's predictive covariance over the
+> weights calibrated on held-out nodes — the study below chooses among
+> per-component factors, a full K × K held-out factor and an input-dependent
+> correction, and reports calibration by region of the box as well as pooled —
+> plus residual modes for what the basis does not span), a noise component on
+> the dataset for the per-dataset routes".
 
-> **(D3)** for "the spec hash in provenance invalidating a stale emulator
-> loudly (the W5.32 (j) rule)" read "the trained arrays as buffers, the
-> training sets' spec and model hashes and the simulator's model fingerprint
-> in the artefact's record, a simulator whose fingerprint has moved
-> invalidating the emulator loudly (the W5.32 (j) rule) and a prior reaching
-> outside the trained box warned of by name".
+> **(D3; S3)** for "the spec hash in provenance invalidating a stale emulator
+> loudly (the W5.32 (j) rule)" read "the training sets' spec and model hashes
+> and the simulator's model fingerprint in the artefact's record, a simulator
+> whose fingerprint without its priors, or whose parameter names or units, have
+> moved flagging the emulator as stale loudly when the two are loaded together
+> (the W5.32 (j) rule), and a prior reaching outside the trained box warned of
+> by name".
 
-> **(D5, D9, D10, D11)** add to **Accept**: "a requirement above a channel's
-> declared native resolving power and a grid beyond its range refused by
-> name; two training sets with one spec hash and two model hashes trained
-> together, and a set with NaN-masked samples trained with the dropped count
-> reported; the thresholds of the emulator memo's §5".
+> **(D7; S8)** for "the M2 row measuring that the error component absorbed the
+> emulation error (coverage with and without it)" read the same with "the
+> default error model, or each error model the study carries if the memo's fits
+> leave no default, absorbed the emulation error"; and to the study's list of
+> error models add "a row with both the coefficients and a GP noise component,
+> which are not separately identifiable, and the shapes of the head's
+> calibration".
+
+> **(D7; S8, S10)** in **Accept**, for "a deliberately coarse one (the default
+> error model calibrated where no error model is not)" read "a deliberately
+> coarse one (**if D7's fits have chosen a default error model**, that model
+> calibrated where no error model is not; if they have not, the calibration of
+> every error model in the study reported and the default chosen from it, or
+> its absence stated)", and after "no error model)" add ", read by the memo's
+> §4.5 rule (the band 1 ± 2/√(2n) at the n converged fits, by region of the box
+> as well as pooled, the family-wise rate stated) and §5 thresholds, with one
+> row carrying both the coefficients and a GP noise component".
+
+> **(D5, D10, D11, D14; S6, S7, S12)** add to **Accept**: "a `min_resolving_power`
+> above a channel's declared native resolving power and a grid beyond its
+> range refused by name, and the PHOENIX twin's RVS request — a `max_step` —
+> accepted; two training sets of one model with two model hashes trained
+> together, sets on different grids refused by name, and a set with NaN-masked
+> samples trained with the dropped count reported; a batched evaluation on
+> every backend; an artefact saved on one backend and loaded on the others, and
+> a moved simulator flagged at load while a narrowed prior is not".
+
+S10's split "with and without the 5100 K objects" belongs to the probe's own
+fits (§4.5) and has no counterpart in the analytic study; its general form,
+calibration by region of the box, is what the Accept line carries. O1–O3
+(§9.1) are not in the lifted text.
+
+**Follow-on items named by this memo** — named, not designed, and not in
+`WORK_ITEMS.md`'s tables; the sizes are guesses:
+
+- **An SBI read route for a stored training set** (S1): `SBIEngine` training from
+  a §11 set instead of simulating, with the hash and proposal checks — M.
+- **Multi-fidelity and mixed-grid training** (S12): fidelity as a head input
+  with a stated prediction fidelity, and sets on different grids — M–L.
+- **Emulators in the artefact store** (D4): an entry kind that is not a pickle
+  and a key protocol, a `results.md` amendment with a decision-log row — S–M.
 
 ## 11. What was not done
 
-- **The 256 fits were not run.** Four smoke fits were (§8.4), none of which
+- **The 256 fits were not run, nor the 64 of the fifth row.** Four smoke fits
+  were (§8.4), none of which
   converged. Every statement about which error model calibrates on the twin
-  is therefore a prediction or a toy result, and D7 is provisional. The
+  is therefore a prediction or a toy result, and D7's default is not chosen. The
   `fractional` row, the `teff-alternate` hold-out and the fifth row were
   composed and evaluated and never fitted; the script's default budgets were
   never run.
@@ -1451,15 +1603,20 @@ Nothing below has been applied.
 - **The shipped emulator's own error between its nodes is unmeasured**, here
   and anywhere: PHOENIX has no truth there. §5.1's shift needs W8.4's
   analytic study.
-- **The calibrated form of D8 was not built** — only its one-parameter
+- **No calibration of D8's kind was built** — only the one-amplitude
   version (`coefficients-scaled`), which itself was composed and not fitted.
-  No inflation factors were cross-validated and no residual modes were
-  appended.
+  §4.4's per-component factors were fitted and scored on the same nodes;
+  nothing was cross-validated, neither the K × K factor nor an input-dependent
+  correction was tried, and no residual modes were appended.
+- **The review's other findings were checked against the code and not run**:
+  the package behaviour they lead to (`check_against`, `basis_groups=`, the
+  reading of `max_step`, the ceiling on the stored factor) exists in this text
+  only.
 - **The marginalised coefficients were not built** (§4.2).
 - **No MLP head, coordinate basis, spline basis or local-surrogate baseline
   was trained.** The architecture table's rows for them rest on the toys and
   on argument; the baseline row is a proposal with no number on the twin.
-- **`train_emulator`'s problem-and-budget route and the store were not
+- **`train_emulator`'s problem-and-budget route and the saved file were not
   exercised**; probe 2 writes the bank by hand and trains from the file. The
   sketch's GP fit is the prototype's and takes three inputs only.
 - **The sketch drops NaN-masked samples and refuses sets on different

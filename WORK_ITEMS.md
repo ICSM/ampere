@@ -4526,16 +4526,39 @@ unconverged fits are reported, not dropped; the full set is run (the item
 is M–L for it — ruled 2026-12-24). No package code.
 
 ### W8.4 — `EmulatedModel` and `train_emulator` [L; Opus] (after W8.3; D2)
-The memo executed: `ampere.core.EmulatedModel` present on the three
-backends (the trained weights a buffer, the decoder's arithmetic through
-`ArrayOps` so one definition serves all three), `train_emulator` over the
-training-set writer and the artefact store with the memo's architecture
-table, the error model as a noise component the user declares in one
-line, the spec hash in provenance invalidating a stale emulator loudly
-(the W5.32 (j) rule). The worked example: Hyperion's carbon star
+The memo executed (text amended 2026-12-25 from the memo's §10, as ruled):
+`ampere.core.EmulatedModel` present on the three backends, one class per
+backend under the one name (a `Model` subclass of its own, not a
+`PortableModel`; every trained array a buffer and the configuration in
+`describe()`; the arithmetic through `ArrayOps` so one definition serves all
+three), usable as a whole model and as a stage a hand-written model adopts
+in one call, `BATCHABLE` on all three, the reference class implementing
+`evaluate_batch`; `train_emulator` with the memo's architecture table, taking
+a problem and a budget (the training set written first, to a path the user
+names, the proposal recorded with it), one or several training sets, or
+`(θ, ModelResult)` pairs, with the basis groups an explicit argument, and
+returning the `EmulatedModel` with its report — held-out error beside the
+local-surrogate baseline's, the head's held-out calibration pooled and by
+region of the box, the share of residual inside the basis; the artefact
+saved to a file the user names as arrays plus JSON, no pickle, recording
+its own ingredients so that a mismatch is found at load (the artefact store
+is left out, a possible follow-on); the error model declared in one line —
+`error=` on the model for the shared coefficients (the head's predictive
+covariance over the weights calibrated on held-out nodes — the study below
+chooses among per-component factors, a full K × K held-out factor and an
+input-dependent correction, and reports calibration by region of the box as
+well as pooled — plus residual modes for what the basis does not span), a
+noise component on the dataset for the per-dataset routes; the training
+sets' spec and model hashes and the simulator's model fingerprint in the
+artefact's record, a simulator whose fingerprint without its priors, or
+whose parameter names or units, have moved flagging the emulator as stale
+loudly when the two are loaded together (the W5.32 (j) rule), and a prior
+reaching outside the trained box warned of by name. The worked example:
+Hyperion's carbon star
 (`examples/cstar`) emulated and fitted with NUTS beside the existing SBI
 fit of the same model, the two routes compared on one problem — the
-figure a paper wants; the M2 row measuring that the error component
+figure a paper wants; the M2 row measuring that the default error model, or
+each error model the study carries if the memo's fits leave no default,
 absorbed the emulation error (coverage with and without it). The PHOENIX
 example rewritten over the package class, its hand-built emulator
 retired. **Hooks (design-intake memo, D2 and D7 ruled 2026-12-24):** the
@@ -4543,7 +4566,9 @@ error-model study with an exact reference (D2, option B) — a cheap
 analytic model emulated through the package class and fitted with the
 exact model, with the emulator alone, and with the emulator under each
 error model W8.3 keeps (a GP noise component per dataset and the shared
-coefficients at least), reporting the shift from the exact-model fit in
+coefficients at least, a row with both the coefficients and a GP noise
+component, which are not separately identifiable, and the shapes of the
+head's calibration), reporting the shift from the exact-model fit in
 its σ, the rms z against truth and the width ratio, from converged fits
 on at least thirty-two synthetic objects; and the "Very slow models"
 section carries the recipe for physical state — a model returns the
@@ -4551,9 +4576,23 @@ quantities a later stage would need as extra channels that no dataset
 binds, written to the training set beside the observed ones and read back
 by `TrainingSet.result`. **Depends:** W8.3 ruled. **Accept:** the
 error-model study's table pinned as rows on two emulators of the analytic
-model — a deliberately coarse one (the default error model calibrated
-where no error model is not) and one trained to the shipped standard (the
-induced shift under W8.3's threshold with no error model); one row per backend showing an unobserved channel surviving
+model — a deliberately coarse one (if the memo's D7 fits have chosen a
+default error model, that model calibrated where no error model is not; if
+they have not, the calibration of every error model in the study reported
+and the default chosen from it, or its absence stated) and one trained to
+the shipped standard (the
+induced shift under W8.3's threshold with no error model), read by the
+memo's §4.5 rule (the band 1 ± 2/√(2n) at the n converged fits, by region of
+the box as well as pooled, the family-wise rate stated) and §5 thresholds,
+with one row carrying both the coefficients and a GP noise component; a
+`min_resolving_power` above a channel's declared native resolving power and a
+grid beyond its range refused by name, and the PHOENIX twin's RVS request — a
+`max_step` — accepted; two training sets of one model with two model hashes
+trained together, sets on different grids refused by name, and a set with
+NaN-masked samples trained with the dropped count reported; a batched
+evaluation on every backend; an artefact saved on one backend and loaded on
+the others, and a moved simulator flagged at load while a narrowed prior is
+not; one row per backend showing an unobserved channel surviving
 lowering and the batched path; the conformance rows (the
 emulated blackbody against the native one inside the declared error on
 every backend); the carbon-star example's two routes agreeing at the
