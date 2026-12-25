@@ -946,6 +946,8 @@ def _summarise_engine(engine: str, records: list[dict[str, Any]]) -> list[str]:
             ]
         for name, chosen in subsets.items():
             for title, subset in _split(chosen).items():
+                if not subset:
+                    continue
                 lines += [
                     "",
                     f"**{holdout} -- {name}, {title}**",

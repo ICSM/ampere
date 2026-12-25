@@ -46,7 +46,23 @@ fits. `--objects 0-7`, `--holdouts`, `--models` and `--limit` narrow a run;
 `--retry-failed` re-runs a fit whose record says it raised. A fit that does
 not converge is recorded with the engine's verdict and stays in the table.
 
-`summarise` prints the memo's table in Markdown from whatever records exist.
+`summarise` prints the memo's tables in Markdown from whatever records exist,
+one engine at a time, and reads each hold-out by the memo's §4.5 rule twice:
+with and without the objects at 5100 K.
+
+`--engine nuts` fits with NUTS on jax instead of the ensemble (the memo's §8.5),
+from the same start, in the `jax` environment. Its records are kept beside the
+ensemble's as `<object>_<model>_nuts.json`. The single trial that comes before
+any longer run:
+
+```
+pixi run --frozen -e jax python -m examples.emulator_probes.error_probe run --engine nuts \
+  --holdouts logg45 --objects 0 --models none fractional coefficients coefficients-scaled gp
+```
+
+`--warmup`, `--draws`, `--chains`, `--max-tree-depth`, `--target-accept` and
+`--dense-mass` set its budget; `--steps`, `--burn-in` and `--walkers` are the
+ensemble's, and each engine refuses the other's.
 
 The full set is long (the memo's §8.4 estimates about 57 hours one fit at a
 time). Records are per fit, so several drivers on disjoint object ranges can

@@ -1050,7 +1050,8 @@ specifies it, with the choices the text left open stated in §8.3.
   by the head's predictive standard deviation, `IndependentNoise` on both
   datasets). All four compose and evaluate today with no package code
   **[run]**: 6, 8, 10 and 16 free parameters.
-- **The engine:** emcee on the reference backend, at its default four
+- **The engine:** by default (NUTS on jax was added after D15's ruling, §8.5)
+  emcee on the reference backend, at its default four
   walkers per dimension, started at the optimiser's mode — the route the item
   expects — with `check_convergence`'s verdict (R-hat below 1.1, bulk ESS at
   least 100, every variable) recorded per fit. Unconverged fits are kept in
@@ -1219,8 +1220,9 @@ part of D15 (ruled 2026-12-25; the plan is in §8.5). The lever that would
 change the order of
 magnitude is the engine, not the budget: the `gp` and `coefficients` rows on
 the jax backend under NUTS, which §A.1 shows compose and differentiate. That
-was **not tried** — the twin's only NUTS record is the pre-repair run that
-did not converge in five hours — and a quarter-run on emcee (`--objects 0-7`:
+was **not tried** before D15's ruling (§8.5 has the route added since) — the
+twin's only NUTS record is the pre-repair run that did not converge in five
+hours — and a quarter-run on emcee (`--objects 0-7`:
 eight objects on each hold-out, about 14 hours serial and under 4 as four
 drivers) would say whether the default budget converges before the rest is
 committed.
@@ -1231,13 +1233,10 @@ committed.
 `coefficients-scaled`, so the full table is 320 fits. D15's ruling (2026-12-25)
 sets the order:
 
-1. **A single NUTS trial first.** One object under one error model on a native
-   backend, to learn whether the engine the sixteen-parameter rows are advised
-   to use converges on them and at what cost. The script has **no NUTS route**
-   today: its engine is emcee on the reference backend (§8.1), and what is
-   shown is that the coefficients compose and differentiate on jax (§A.1). The
-   trial therefore needs a small addition to the probe script, which this
-   revision does not make.
+1. **A single NUTS trial first.** One object, one hold-out, each error-model
+   row, fitted with NUTS, to learn whether it converges where the ensemble
+   needs thousands of steps and what a fit costs. The script now has the route
+   (`--engine nuts`, below); **the trial has not been run**.
 2. **Then the first quarter, `--objects 0-7`, with two drivers**: eight objects
    on each hold-out under the five error models, 80 fits. On this machine or
    on the cluster, depending on when it is reached; nothing here has been
@@ -1245,11 +1244,24 @@ sets the order:
 3. **The rest is decided on what those show**: the budget, and the engine for
    the `gp` and coefficient rows.
 
+**The trial**, in the `jax` environment, on `logg45` object 0 because §8.4's
+ensemble fits are on it (a hard star, at 5100 K). The `gp` row is last because
+it is much the dearest:
+
 ```
 cd <the worktree>
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
-pixi run --frozen -e dev python -m examples.emulator_probes.error_probe train
-# after the NUTS trial: the first quarter, two drivers on disjoint objects
+pixi run --frozen -e dev python -m examples.emulator_probes.error_probe train    # if its outputs are not there
+pixi run --frozen -e jax python -m examples.emulator_probes.error_probe run --engine nuts \
+  --holdouts logg45 --objects 0 --models none fractional coefficients coefficients-scaled gp
+pixi run --frozen -e dev python -m examples.emulator_probes.error_probe summarise
+```
+
+**The quarter**, two drivers on disjoint objects, after the trial. As written
+it is the ensemble; for NUTS, `-e jax` in place of `-e dev` and `--engine nuts`
+after `run`:
+
+```
 for r in 0-3 4-7; do
   nohup setsid pixi run --frozen -e dev python -m examples.emulator_probes.error_probe run --objects $r \
     --models none fractional gp coefficients coefficients-scaled \
@@ -1257,6 +1269,55 @@ for r in 0-3 4-7; do
 done
 pixi run --frozen -e dev python -m examples.emulator_probes.error_probe summarise
 ```
+
+**The NUTS route.** The same object, data, priors and start as the ensemble's,
+with `NUTSEngine` on a problem composed on jax. Jax and not torch because the
+sketch's classes already run there with nothing ported (`native_twin`, §A.1),
+because the engine's numpyro route reports the tree sizes a cost needs and its
+pyro route does not, and because the twin's torch NUTS run is the one that took
+five hours. The five problems have the reference backend's `log_prob` at the
+priors' reference point to a relative 1e-10 or better **[run]**. The chains
+start from the first of the ensemble's own walker positions, so all of them
+start near one mode, and R-hat cannot reveal another. The default budget is
+four chains of 500 warm-up and 500 kept draws at a maximum tree depth of 10;
+`--warmup`, `--draws`, `--chains`, `--max-tree-depth`, `--target-accept` and
+`--dense-mass` change it. A record has the ensemble's quantities and a `nuts`
+block: divergences, step size per chain, tree depths, draws at the depth limit,
+gradient evaluations (warm-up included) and the start's and the sampler's
+seconds. It is written beside the ensemble's as `00_none_nuts.json`, so neither
+engine's `run` skips the other's fits.
+
+**One smoke fit** **[run]**: `coefficients` on `logg45` object 0, two chains of
+150 warm-up and 100 kept draws, depth limit 8 (`fit --engine nuts --holdout
+logg45 --object 0 --model coefficients --warmup 150 --draws 100 --chains 2
+--max-tree-depth 8`). 93.7 s: 50.7 s for the eight-start optimum and 43.0 s to
+compile and sample, 114 227 gradients. No divergences; step sizes 0.025 and
+0.028; **all 200 kept draws at the depth limit**. **Not converged**, as expected
+at that budget (R-hat up to 2.18, ESS 3 to 27). Teff 5129 ± 18 K, z of +1.58,
++0.77 and +0.48 in Teff, log L and A_V, near §8.4's fit 3 (+1.23, +0.60,
++0.30). It shows that the route works. It says nothing about convergence at a
+real budget, but the saturated trees are a warning: the trajectories want to be
+longer than 255 steps with a diagonal mass matrix. If the trial's draws sit at
+depth 10 too, `--dense-mass` is the first thing to try. That was not tried, and
+`fit` overwrites the record of the same fit.
+
+**What the trial can cost.** The cost is the gradients', timed single-threaded
+one at a time **[run]**, against a ceiling in which every one of the 4000
+iterations takes the full 1023 steps:
+
+| Error model | Per gradient | Ceiling at the default budget | If the trees stop at depth 8 |
+| --- | --- | --- | --- |
+| `none` | 0.38 ms | 26 min | 6 min |
+| `fractional` | 0.38 ms | 26 min | 6 min |
+| `coefficients` | 0.55 ms (0.38 ms in the smoke fit) | 38 min | 9 min |
+| `coefficients-scaled` | 0.55 ms | 38 min | 9 min |
+| `gp` | 8.4 ms (a dense Cholesky of the spectrum) | 9.5 h | 2.4 h |
+
+and about a minute per fit for the start. So the four cheap rows are at most
+about two hours together and the `gp` row decides the trial's length: between
+about 3 and 12 hours in all on these two columns, less if the trees are
+shorter. Whether NUTS is cheaper than the ensemble *per converged fit* is what
+the trial measures.
 
 From §8.4's per-fit estimates the quarter is about 20 hours serial and about
 10 with two drivers, with that section's uncertainty (a factor of 1.5 or
@@ -1273,10 +1334,12 @@ no longer uses.
 **The quarter ranks nothing by itself.** At eight objects the band of §4.5 is
 0.5–1.5; the quarter tests convergence and cost.
 
-The table the full run fills, per hold-out (the summariser prints it for all
-fits, for converged fits, and for `teff-alternate`'s 24 objects at log g = 4.5;
-the split without the 5100 K objects that §4.5 asks for is not in the
-summariser and is to be taken from the per-fit records):
+The table the full run fills, per hold-out and per engine (the summariser prints
+it for all fits, for converged fits, and for `teff-alternate`'s 24 objects at
+log g = 4.5, each with and without the 5100 K objects). Beside it the summariser
+now prints §4.5's verdict, also twice, on both hold-outs: rms z over the n
+converged fits against 1 ± 2/√(2n), any verdict that rests on the 5100 K objects
+named, and the number of failed tests per route with the family-wise rate:
 
 | Error model | fits | converged | Teff | log L | A_V | R_V | log g |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1625,10 +1688,10 @@ calibration by region of the box, is what the Accept line carries.
   `fractional` row, the `teff-alternate` hold-out and the fifth row were
   composed and evaluated and never fitted; the script's default budgets were
   never run.
-- **No fit was run on a native backend.** The shared coefficients were shown
-  to compose and differentiate on jax (§A.1); NUTS on the probe's problems
-  was not tried, and the twin's recorded non-convergence under torch NUTS
-  predates the repair and was not revisited.
+- **One fit was run on a native backend**, a smoke test of the NUTS route at a
+  budget that could not converge (§8.5). D15's trial was not run, a dense mass
+  matrix was not tried, and the twin's recorded non-convergence under torch
+  NUTS predates the repair and was not revisited.
 - **The torch backend was not run** for probe 1; jax was the native backend
   chosen. The sketch's `native_twin` has a torch branch that is untested.
 - **The shipped emulator's own error between its nodes is unmeasured**, here
