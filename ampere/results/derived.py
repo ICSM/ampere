@@ -134,8 +134,8 @@ __all__ = [
 POSTERIOR_PREDICTIVE_GROUP = "posterior_predictive"
 
 #: The default ceiling on the draws a per-draw derived group re-evaluates
-#: (**W7.15**): :func:`add_posterior_predictive`, :func:`add_residuals` and
-#: :func:`gp_localisation` keep at most this many, evenly spaced along the
+#: (**W7.15**): :func:`add_posterior_predictive`, :func:`add_residuals`,
+#: :func:`gp_localisation` and :func:`add_predictions` (**W8.19**) keep at most this many, evenly spaced along the
 #: ``draw`` dimension, when ``thin`` is left at ``None``. The replicate draw
 #: over every stored draw cost 8 s on nine points and 39 s on 360, and the
 #: conditioning 130 s on 360 (``user_journeys_memo.md`` Appendix A and B.2);

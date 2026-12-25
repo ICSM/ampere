@@ -139,7 +139,7 @@ observed containers with different coordinates and different units.
 | `canonical_json`, `hash_of`, `hash_container`, `problem_fingerprint` | The hashing recipe (§9) |
 | `describe_likelihood` | Family + noise + solver + kernel + censoring, which no other spec serialises (§12, Q8) |
 | `container_to_dict` / `model_result_to_dict` and their inverses | `results_schema.md` §17.6's unclaimed serialisation (§11) |
-| `add_posterior_predictive`, `add_residuals`, `gp_localisation`, `add_pointwise_log_likelihood` | Groups computed on demand, never stored by default (§7; the last of the four is §6's, added W2.8) |
+| `add_posterior_predictive`, `add_residuals`, `gp_localisation`, `add_pointwise_log_likelihood`, `add_predictions` | Groups computed on demand, never stored by default (§7; the fourth is §6's, added W2.8; `add_predictions` added W8.19) |
 | `write_training_set` / `append_training_set` / `read_training_set` | §11 layer 2's on-disk training set (added W2.8) |
 | `plot_*` | The plotting surface (§8) |
 | `ResultsError` | This contract's error; a `ContractError`, hence a `ValueError` |
