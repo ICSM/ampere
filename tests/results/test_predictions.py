@@ -36,6 +36,7 @@ from ampere.results import (
     PREDICTIONS_GROUP,
     DrawRecorder,
     ResultsError,
+    ResultsWarning,
     add_posterior_predictive,
     add_predictions,
     add_residuals,
@@ -210,7 +211,13 @@ class TestAddPredictions:
         tree = run(fitting, [point(0.5, 1.0)])
         with pytest.raises(ResultsError, match="grids are unknown"):
             add_predictions(tree, fitting, channels=True)
-        assert np.all(np.isnan(add_predictions(tree, fitting)[PREDICTIONS_GROUP]["red"].values))
+        with pytest.warns(
+            ResultsWarning, match=r"add_predictions: every retained draw failed"
+        ) as w:
+            group = add_predictions(tree, fitting)[PREDICTIONS_GROUP]
+        assert len([x for x in w if issubclass(x.category, ResultsWarning)]) == 1
+        assert "failure_counts" in str(w[0].message)
+        assert np.all(np.isnan(group["red"].values))
 
     def test_channels_are_on_the_models_grid_not_the_datas(self) -> None:
         fitting = problem()

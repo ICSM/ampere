@@ -81,6 +81,7 @@ not a slower answer but a different program.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -667,11 +668,13 @@ def add_predictions(
     # from it. A model's grid is only known once it has been run.
     first: dict[str, FunctionSamples] = {}
     curves: dict[str, np.ndarray] = {}
+    evaluated = False
     for chain in range(chains):
         for draw in range(draws):
             simulation = problem.simulate(thetas[chain, draw])
             if simulation.failed:
                 continue
+            evaluated = True
             for label in labels:
                 predicted = simulation.predicted.get(label)
                 if predicted is None:  # pragma: no cover - a failure short-circuits above
@@ -698,6 +701,15 @@ def add_predictions(
         raise ResultsError(
             "no retained draw could be evaluated, so the model channels' grids are unknown; "
             "call add_predictions with channels=False to store the all-NaN dataset rows."
+        )
+    if not evaluated:
+        from .plots import ResultsWarning  # plots imports this module
+
+        warnings.warn(
+            "add_predictions: every retained draw failed, so the predictions group is all NaN; "
+            "see problem.failure_counts for the reasons.",
+            ResultsWarning,
+            stacklevel=2,
         )
     for label in labels:
         if complex_valued[label]:
