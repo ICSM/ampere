@@ -381,6 +381,10 @@ def saturated(grid: Any, norm: float) -> Any:
     return min(norm, 1.0) * grid
 
 
+def jump(grid: Any, norm: float) -> Any:
+    return np.full(grid.shape, 1.0 if norm > 0.0 else 0.0)
+
+
 def differenced(fn: Any, step: float, **kwargs: Any) -> ForeignFunction:
     return ForeignFunction(fn, ["norm"], jacobian="finite-difference", step=step, **kwargs)
 
@@ -447,6 +451,25 @@ class TestAStepTheRoutineCannotUse:
             slope(differenced(times, 1e-5), value)
         text = str(caught.value)
         assert "'norm'" in text and "1000000000000.0" in text and "1e-05" in text
+
+    def test_a_non_finite_difference_of_finite_outputs_raises(self) -> None:
+        """A step so small that the quotient overflows."""
+        with pytest.raises(ForeignDerivativeError, match="not finite") as caught:
+            slope(differenced(jump, 1e-310), 0.0)
+        assert "'norm'" in str(caught.value) and "1e-310" in str(caught.value)
+
+    @pytest.mark.parametrize("bad", [np.nan, np.inf])
+    def test_a_routine_that_returns_a_non_finite_value_is_a_failed_point(self, bad: float) -> None:
+        """As an exception in failures= is: that gradient is NaN, and nothing raises or warns."""
+
+        def edge(grid: Any, norm: float) -> Any:
+            return norm * grid if norm <= 4.0 else np.full(grid.shape, bad)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            found = slope(differenced(edge, 1e-3, version="t"), [1.0, 4.0, 5.0])
+        np.testing.assert_allclose(found[0], GRID)
+        assert np.isnan(found[1:]).all()
 
     def test_a_point_that_has_already_failed_is_not_blamed_on_the_step(self) -> None:
         """A diverging trajectory scores -inf; its step has nothing left to destroy."""
