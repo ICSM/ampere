@@ -4,6 +4,18 @@ Changelog
 This page is maintained by hand, one section per release. It says what you
 can do with each release, not which pull requests made it.
 
+Unreleased
+----------
+
+* **Your own routine in a native problem.** ``ForeignModel`` and
+  ``ForeignFunction``, on torch and jax, put a numpy, C or Fortran routine
+  inside a model that NUTS and VI can fit, given a ``jacobian=``: your own, or
+  ``"finite-difference"`` with an explicit ``step=``. A step too small to
+  measure anything is not passed over: one that rounding removes, or whose
+  difference is not finite, stops the run with an error naming the parameter,
+  and one that leaves the routine's output bit-identical (float32 internals, a
+  table) warns. See :doc:`advanced`.
+
 1.0.0b2 — the second beta
 -------------------------
 

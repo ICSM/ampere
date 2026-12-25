@@ -1054,15 +1054,24 @@ A callable may be wrapped that way when all of the following hold:
    `value + step`, which **can lie outside the prior's support**: a callable
    valid only on that support fails within one step of its upper bound. A
    negative step is accepted and differences backwards, which moves this to the
-   lower bound; rule 6 says what the failure does.
+   lower bound; rule 6 says what the failure does. The step is absolute. **One
+   that carries no information is not passed over**: a step lost in the rounding
+   of the value it is added to, or a non-finite quotient of finite outputs,
+   raises `ForeignDerivativeError` naming the parameter, its value and the step;
+   an output left bit-identical in every element gives the zero slope it implies
+   and warns, once per parameter per `ForeignFunction`, because a routine may
+   truly be flat there. Neither is raised at a point whose own output has no
+   finite element, which has already failed.
 5. **Its batching is honest about cost.** Under `vmap` the whole stack crosses
    to the host once. `vectorised=True` hands it to the callable in one call;
    otherwise the host loops, and only the rest of the density is batched.
    `BATCHABLE` is `True` either way: it says the density can be mapped, not
    that the callable is fast.
 6. **Its failures are named.** Only the exception types listed in `failures=`
-   become NaN, and so `-inf`; anything else propagates. In a finite difference
-   the same rule makes the gradient NaN, while the density stays finite.
+   become NaN, and so `-inf`; anything else propagates. A non-finite value the
+   callable returns itself is the same thing said without raising. In a finite
+   difference the same rule makes the gradient NaN, while the density stays
+   finite.
 
 Where nothing foreign is being differentiated (the callable's arguments are all
 held fixed) no Jacobian is needed, and the native pieces around it carry their

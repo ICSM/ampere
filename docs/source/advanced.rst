@@ -183,8 +183,16 @@ Anything else is refused by name. Set ``fixed_grid=True`` on the output if it on
 You can declare one.
 ``jacobian="finite-difference"`` needs an explicit ``step=``, in each parameter's own unit (``{"temperature": 1e-3, "scale": 1e-5}``), and costs **one extra call per parameter per gradient**: a good trade for a millisecond routine with five parameters, and a bad one for a radiative-transfer code.
 If you have the derivatives, pass a function returning them by parameter name instead.
+The step is absolute, not a fraction of the value, and should be small beside the parameter's scale.
 A step that is too large biases the gradient and one that is too small drowns it in rounding, or in the routine's own convergence noise, so check it against a second step before trusting a NUTS run.
 A routine that works in float32 needs a larger step than you might expect: about 2e-5 of the parameter's own size is the smallest that is safe.
+
+**A step the routine cannot see.**
+Two faults stop the run, with an error naming the parameter, its value and the step: a step so small that adding it does not change the value (1e-5 on a value of 1e12), and a difference that is not finite although the routine's output is.
+A third gives a warning, once per parameter: the step left the whole output bit-identical, so the gradient there is exactly zero.
+That is right for a routine that is flat there, because it clips or saturates, and wrong for one that computes in float32, or reads a table or rounds its output, and never saw the step.
+If you were not expecting a flat routine, give a larger ``step=`` or a callable ``jacobian=`` before using the fit.
+On jax the error arrives as a ``JaxRuntimeError`` with a long traceback inside it: the line that begins ``ForeignDerivativeError`` is the one to read.
 
 **The step can leave your prior.**
 A table valid on ``[0, 4]`` under a ``U(0, 4)`` prior is called at ``a + step``, so with ``step=1e-3`` a NUTS run stops with the table's own error once it reaches ``a = 3.9997``.
@@ -223,6 +231,7 @@ On the CPU it is the routine's own running time that matters.
 A batched density hands the whole stack of parameter vectors over in one crossing and loops over your routine there; pass ``vectorised=True`` if the routine takes the stack itself, in which case every value arrives with a leading axis, of length one for a single evaluation, and the result must have one too.
 
 **When it fails.** List the exceptions that mean "this point cannot be computed" in ``failures=``: they score as ``-inf``. Any other exception stops the run, because it is probably a bug.
+A routine that returns NaN or infinity without raising is treated as having failed at that point too. If only the stepped point of a finite difference fails, the density there stands and the gradient is NaN.
 
 **What the run records.** The routine's qualified name and a hash of its Python source, in ``ampere_foreign_callables``, and both enter the model hash a cached artefact is keyed on.
 A hash of a wrapper cannot see the compiled library behind it, so say which version it is with ``version=``.
