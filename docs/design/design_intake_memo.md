@@ -619,7 +619,7 @@ one into the other would reopen a ruled item for no saving. Kept apart.
 
 ## 5. Draft texts
 
-Kept here as drafted. **Lifted 2026-12-24 on Peter's rulings:** H1–H5 into W8.3's text (as one hooks block, with D2's option A in its acceptance), §5.2 as W8.18, §5.3 and D2's option B into W8.4, §5.7 into W8.11, D15's sentence into W8.13, the twin's repair into the waves paragraph. §5.6 as W8.19 (D12). §5.4–5.5 stay here for Phase 9's drafting (D9–D11 open); `horizon_beyond_phase7.md` §9 points at them.
+Kept here as drafted. **Lifted 2026-12-24 on Peter's rulings:** H1–H5 into W8.3's text (as one hooks block, with D2's option A in its acceptance), §5.2 as W8.18, §5.3 and D2's option B into W8.4, §5.7 into W8.11, D15's sentence into W8.13, the twin's repair into the waves paragraph. §5.6 as W8.19 (D12). §5.4–5.5 stay here for Phase 9's drafting (D9–D11 ruled: D10 on 2026-12-24, D9 and D11 on 2026-12-25); `horizon_beyond_phase7.md` §9 points at them.
 
 ### 5.1 Hooks for W8.3 (the emulator memo)
 
@@ -890,6 +890,7 @@ on acquisition):
   Phase 8 as a filler. And its form: a declared `channel_scale=`
   (recommended; the only form consistent with `route`'s exactness rule) or
   detected proportionality. **Recommended: Phase 9, declared.**
+  **Ruled 2026-12-25 (Peter): as recommended — the two joint-noise items open Phase 9, with a declared `channel_scale=`.**
 - **D10 — the semiseparable route as the cross-dataset model-error term.**
   If D2's probe finds a per-dataset GP component insufficient for emulator
   error, the semiseparable route is the noise-side remedy and the shared
@@ -903,6 +904,7 @@ on acquisition):
   `KroneckerGP`, not the SKI slot; written in-house, `luas` cited and not
   adopted (jax only, no missing values, three backends required here).
   **Recommended: as drafted.**
+  **Ruled 2026-12-25 (Peter): as recommended — with the cube in Phase 9, after the probe of how separable real variance maps are, as an in-house `KroneckerGP` (`luas` cited, not adopted).**
 - **D12 — the prediction group (§5.6).** Phase 9's housekeeping
   (recommended — the viewer's reconstruction works meanwhile), or a Phase 8
   filler if the viewer is wanted for collaborators on the U Ant paper.
