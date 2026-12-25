@@ -120,7 +120,9 @@ commits).
 | An appended batch must come from the same model as well as the same prior | **[code]** `training.py:518–529` (the model-hash check, W3.12). **[run]** §A.2, check 6: a batch from the same simulator on another grid is refused *on the model hash*, before the grid is looked at |
 | `simulate_many` simulates at given θ as well as at prior draws | **[code]** `ampere/core/dataset.py:3428` (`values=`), `:3461–3464` |
 | A problem needs at least one dataset | **[code]** `dataset.py:1785` ("a DatasetCollection needs at least one dataset") |
-| The artefact store's key is built for SBI | **[code]** `ampere/results/artefacts.py:156–182`: `ArtefactKey` has `prior_hash`, `model_hash`, `data_hash`, `layout`, `method` ("npe", "nle" or "nre"); `train_or_load` (`:660`) is the seam |
+| The artefact store is built for SBI | **[code]** `ampere/results/artefacts.py:156–182`: `ArtefactKey` has `prior_hash`, `model_hash`, `data_hash`, `layout`, `method` ("npe", "nle" or "nre"); an entry is one object pickled to `<digest>.pkl` with a JSON sidecar (`:441`, `:500`, `put` from `:510`), and `get`, `put` and `train_or_load` (`:660`) take an `ArtefactKey` |
+| `SBIEngine(training_set=…)` writes a set and does not read one | **[code]** `ampere/inference/_sbi.py:1498–1502` ("Write the simulated pairs to this netCDF path"), `:3009–3010` (every chunk of every round), `:3067–3074` (written, then appended to); nothing under `ampere/inference` calls `read_training_set` |
+| Capability flags are read off the class; there is no lowering of a model | **[code]** `dataset.py:5028` (`getattr(type(model), "BATCHABLE", False)`); `ampere/core/lowering.py` registers prior families (`:296`) and bijections (`:368`) only |
 | `FractionalModelNoise` is diagonal; `GaussianProcessNoise` and `JointGaussianProcessNoise` are the correlated components | **[code]** `ampere/backends/reference/noise.py:109` (a subclass of `IndependentNoise`; torch `:314`, jax `:146`); `ampere/core/likelihood.py:2156`, `:2807`; `FractionalModelGPNoise` composes the two (`reference/noise.py:164`) |
 | `FixedCovarianceNoise` with `family="student_t"` is W8.16, not yet landed | **[code]** `WORK_ITEMS.md:4837–4866` |
 | The ensembles start from the optimiser's mode by default, and a run carries a convergence verdict | **[code]** `ampere/inference/_emcee.py:123–136`; `ampere/results/diagnostics.py:1069` (`check_convergence`: R-hat below 1.1 and bulk ESS at least 100 on every variable) |
@@ -131,8 +133,13 @@ commits).
 
 `examples/emulator_probes/contract.py` is this section written down far
 enough to run. W8.4 builds the package class; the sketch is not its
-implementation and several of its choices (a three-input GP fit borrowed from
-the prototype, NaN samples dropped) are the sketch's limits, not proposals.
+implementation and several of its choices are the sketch's limits, not
+proposals: a three-input GP fit borrowed from the prototype; NaN samples
+dropped; an input's default prior uniform over the box and not the training
+proposal's (`contract.py:337`); the box taken as the minimum and maximum of the
+draws; the inputs sorted by name; an even power standing in for the protocol's
+`absolute` in the variance (`:264–265`); the head evaluated once per bound
+channel instead of once per θ (`:418`).
 
 ### 2.1 Three objects
 
@@ -141,16 +148,29 @@ the prototype, NaN samples dropped) are the sketch's limits, not proposals.
   channel table (name, container kind, native grid with its unit, value unit,
   the transform applied before the basis was fitted, the declared native
   resolving power, the channel's slice of the output vector); the basis; the
-  head; the report (§2.5). No pickled object: the prototype's `.npz` plus a
-  JSON string (`emulator.py:156–162`) is the template, and
-  `EmulatorArtefact.from_phoenix` reads the committed file into the proposed
-  layout unchanged.
+  head; the report (§2.5). No pickled object: arrays in an `.npz` and a JSON
+  sidecar, on the pattern of the prototype's `.npz` with a JSON string inside
+  (`emulator.py:156–162`), and `EmulatorArtefact.from_phoenix` reads the
+  committed file into the proposed layout unchanged.
 - **The stage** — the artefact's arithmetic on one array namespace: the
   head's prediction of the basis weights at the inputs, then the basis. One
   definition serves the three backends, as W8.4's text asks and as the
   prototype already does. The stage is what a hand-written model calls.
 - **The model** — `EmulatedModel(artefact, priors=…, error=…)`, a
   `ampere.core.Model`.
+
+**How the three backends' classes arise.** `EmulatedModel` is a `Model` subclass
+of its own, with the stage in `ampere.core` and one class per backend under the
+one name (`ampere.core`, `ampere.backends.torch`, `ampere.backends.jax`), the
+capability flags class attributes as the engines read them (§1).
+`train_emulator` returns the reference class; each backend's class is built
+from the artefact. `device=` and `dtype=` are per instance on torch and jax,
+with the head's variance arithmetic in float64 whatever the dtype. It is
+*not* a `PortableModel` (`ampere/core/transform.py:1611`), which fits neither
+the channels nor the placement: that base takes one `wavelength` grid for all
+its channels, emits spectra in Jy, calls `_flux(grid, context)` without saying
+which channel it is for, and "carries no per-instance dtype: `DEVICE` stays
+`"cpu"`" (`:1666`). Nothing here changes a §4 contract.
 
 ### 2.2 What `EmulatedModel` presents
 
@@ -160,20 +180,42 @@ the prototype, NaN samples dropped) are the sketch's limits, not proposals.
   `DEVELOPMENT_PLAN.md:1085`). A prior not given defaults to the training
   proposal's; a prior whose support leaves the trained box draws a loud,
   package-named warning that names the fix (the W5.32 (j) rule — a silent
-  extrapolation is a silent fallback). An input can be held fixed or kept as a
+  extrapolation is a silent fallback). The warning covers the prior's support
+  and nothing else: outside the box a GP head's mean reverts to the training
+  mean and its slope vanishes, so a sampler that gets there meets a flat
+  surface and no error. An input can be held fixed or kept as a
   buffer and promoted later, as the twin's `feh` is (`phoenix_star.py:286`).
 - **Channels.** One per trained channel, under the simulator's channel names,
   on the native grid until `compile_for` adopts a negotiated one (§3.2).
   Channels no dataset observes are emulated too (§6.3).
-- **Buffers.** Every trained array. This is what puts the emulator in the
-  model hash (§1) and what moves with device and dtype.
-- **Flags.** `BACKEND` by array namespace; `DIFFERENTIABLE = True` on torch
-  and jax, which is the point of the exercise; `DEVICE` as any native model.
-  `BATCHABLE` is `False` on the prototype and should be `True` on the package
-  class: an emulator is the one model whose batched evaluation is certain to
-  be whole-array arithmetic, and the batched native path
-  (`simulate_many(native=True)`, the amortised routes) is where its speed is
-  collected (D14).
+- **Buffers.** Every array the output depends on: the basis, the head's
+  arrays (with the variance's factor when `error=` asks for it), each channel's
+  native grid, the calibration of §4.4 (factors or matrix) and the residual
+  modes. This is what puts the emulator in the model hash (§1) and what moves
+  with device and dtype.
+- **`describe()`.** Everything else that changes the output and is not an
+  array: the artefact's schema, the architecture's name and version, each
+  channel's transform and units and its slice of the output vector, the input
+  order, the box, the error mode. The sketch has no `describe()` and applies
+  `10**` whatever the artefact's transform says (`contract.py:423`), so there a
+  changed transform would change neither the output nor the hash; the package
+  class applies the declared transform and hashes it.
+- **Flags.** `BACKEND` on each backend's class; `DIFFERENTIABLE = True` on
+  torch and jax, which is the point of the exercise, and `False` on the
+  reference class; `DEVICE` as any native model.
+  `BATCHABLE` is `False` on the prototype and is `True` on all three package
+  classes: an emulator is the one model whose batched evaluation is certain to
+  be whole-array arithmetic, and the batched path (`simulate_many`, the
+  amortised routes) is where its speed is collected (D14). On torch and jax the
+  flag is honoured through `vmap`; on the reference backend it has an effect
+  only where `evaluate_batch` is implemented too (`dataset.py:5028–5030`), so
+  the reference class implements it.
+- **Gradients.** On torch and jax the gradient is the exact derivative of the
+  emulator's own arithmetic (the head's mean, and with `error=` the term
+  `s_k(θ) e_k`) by automatic differentiation; it is not the simulator's
+  derivative, and nothing checks it against one. The reference class declares
+  `DIFFERENTIABLE = False`. An emulator of a foreign model (W8.0) is
+  differentiable whatever that model declared.
 - **The error model**, when it is carried on the model: `error=` adds the
   coefficients as parameters (§4.3).
 - **As a stage.** The same object exposes the stage, so a hand-written model
@@ -184,7 +226,14 @@ the prototype, NaN samples dropped) are the sketch's limits, not proposals.
   too would turn a three-input emulator into a seven-input one for nothing.
   The rule for the docs: *emulate the expensive stage, keep the analytic
   ones*. W8.4's carbon star has the same split (the Hyperion run against the
-  luminosity and distance scaling).
+  luminosity and distance scaling). **A hand-written model adopts a stage
+  through one call that registers its buffers and its error parameters and
+  contributes its `describe()` entry; the stage computes from the model's
+  buffers.** The sketch does neither: its star registers both by hand
+  (`contract.py:456–464`), which is how the prototype came to have weights
+  outside its hash, and its arithmetic reads a second copy of the arrays
+  (`self.stage.arrays`), which can diverge from the buffers and, closed over in
+  a jitted function, is the plan's §7 trap for large constants.
 
 ### 2.3 `train_emulator`: what it takes and returns
 
@@ -203,25 +252,31 @@ emulated = train_emulator(
     proposal=None,          # default: the prior (§6.4)
     architecture=Architecture(basis="pca", head="gp"),
     channels=None,          # default: every channel in the bank, observed or not
+    basis_groups=None,      # which channels share a basis (§6.3)
     transform=None,         # per channel; default log10 for a positive channel
     native_resolution=None, # per channel; default from the grid (§3.2)
     holdout=0.2,            # the share of the bank kept for the report
-    store=None,             # an ArtefactStore: the bank and the artefact both go through it
+    bank=None,              # with a problem: the path the training set is written to
     seed=None,
-)
+)                           # -> the reference backend's EmulatedModel
 emulated.artefact           # the arrays and the record
 emulated.report             # held-out error per channel, against the baseline row;
-                            # the head's calibration; the share of residual in the basis
+                            # the head's calibration, pooled and by region;
+                            # the share of residual in the basis
+emulated.artefact.save(path)                 # arrays and a JSON sidecar, no pickle
+EmulatedModel.load(path, simulator=None, …)  # on any backend's class (§2.4, §2.5)
 ```
 
 Three routes in, one object out:
 
 1. **A problem and a budget.** `train_emulator` calls `simulate_many`, writes
-   the §11 set *first* (through the store when one is given) and trains from
-   the file. The bank therefore always exists on disk before anything is
-   trained on it, which is what lets `SBIEngine(training_set=…)`
-   (`ampere/inference/_sbi.py:1638`) and Phase 9's evidence engine read the
-   same simulations (the D6 hook, §6.1).
+   the §11 set *first*, to the path the user names (`bank=`, required on this
+   route), and trains from the file. The bank therefore always exists on disk
+   before anything is trained on it, which is what a second customer needs —
+   Phase 9's evidence engine, and SBI once it can read a stored set, which it
+   cannot today (§6.1). `train_emulator` stamps the set with how θ was drawn, a
+   root attribute `ampere_proposal` (`"prior"`, or a description of the
+   proposal); nothing in a training set says so today.
 2. **One or several training sets.** What §A.2 runs. Only the named model's
    own parameters are inputs: the bank's `theta` also holds the instruments'
    and the noise models' parameters (in the probe,
@@ -233,7 +288,7 @@ Three routes in, one object out:
    `(θ, ModelResult)` pair, `results.md:1350–1375`) is the entry for such a
    library. This route has no spec hash to record; the record carries a
    user-given source instead, as the committed file's does (file list,
-   PHOENIX version, date).
+   PHOENIX version, date), and a digest of the pairs' content.
 
 A practical consequence of route 1 that the docs must state: the bank is on
 the grid *that problem* negotiated, so the emulator's native grid is that
@@ -243,51 +298,91 @@ on its own native grid — not from the first problem to hand.
 
 ### 2.4 Storage and versioning
 
-- **Through the artefact store**, by `train_or_load`. `ArtefactKey` as it
-  stands is SBI's (§1): it hashes the observed data, an encoding layout and
-  an inference method, none of which an emulator depends on. The emulator
-  needs a key of its own — the simulator's model fingerprint, the proposal,
-  the budget and seed, the architecture, the channel table and transforms —
-  beside `artefact_key`, not bent out of it (D4). Whether that is an
-  amendment to `results.md` is W8.4's to state, with a decision-log row if it
-  is.
-- **Arrays and JSON, no pickle**, for every head: an MLP's weights are arrays
-  and its shape is a record, so the reference backend loads what torch
-  trained.
+- **A file the user names** (D4, ruled 2026-12-25). `EmulatorArtefact.save`
+  writes the arrays to an `.npz` and everything else to a JSON sidecar beside
+  it; `EmulatedModel.load` reads the pair back on any backend. No pickle, for
+  any head: an MLP's weights are arrays and its shape is a record, so the
+  reference backend loads what torch trained.
+- **The file records its own ingredients** (§2.5) and a digest of its arrays,
+  so a mismatch is found at load: arrays that are not the ones the sidecar
+  describes, a newer schema, an unknown architecture — each refused by name —
+  and a simulator that has moved (§2.5, Staleness).
+- **The bank is a path recorded in the sidecar**, with the set's hashes. It is
+  the user's file, in §11's format, and is not copied into the artefact.
+- **The artefact store is left out of W8.4.** As it stands it cannot hold an
+  emulator without a pickle: an entry is one pickled object under an
+  `ArtefactKey` that hashes observed data, an encoding layout and an SBI method,
+  none of which an emulator depends on (§1), and it has no entry for a netCDF
+  bank at all. **The door stays open.** Emulators in the store are a named
+  possible follow-on (§10): an entry kind that is not a pickle and a protocol
+  for keys (`digest()`, `ingredients()`) of which the emulator's would be a
+  second, which is a `results.md` amendment with a decision-log row. Nothing in
+  the file format above has to change for it.
+- **Nothing retrains silently.** With no store there is no key and no miss:
+  training happens when `train_emulator` is called and at no other time. On
+  route 1 it announces the budget before it simulates.
 - **A schema integer** on the artefact (`EMULATOR_SCHEMA_VERSION`) and a name
-  and version per architecture; a reader meeting a newer schema or an unknown
-  architecture refuses by name.
+  and version per architecture.
+- **The MLP head's activation is one the protocol expresses.** `ArrayOps` has
+  `exp`, `clip`, `log1p`, `where`, `sqrt` and `absolute` and neither `tanh` nor a
+  matrix product (`ampere/core/kernels.py:194–343`), and it is a §4 protocol.
+  So W8.4's MLP uses SiLU (through `exp`, its argument clipped) or ReLU
+  (through `clip`), SiLU the default because its gradient is continuous; its
+  matrix products are written with `sum`, or with the arrays' own `@` as the
+  sketch does. `tanh` would be an amendment to the protocol and is not asked
+  for.
 
 ### 2.5 What provenance carries
 
-- **In the artefact's record:** the bank — each training set's
+- **In the artefact's record:** the bank — each training set's path,
   `ampere_spec_hash` and `ampere_model_hash`, the number of samples used,
-  failed and dropped, the proposal, the seed, or the user-given source on
-  route 3; the simulator's `model_fingerprint` hash and its backend-neutral
-  `model_identity_hash`; the architecture and its settings; the channel
-  table; the **report** — held-out error per channel (rms and maximum, in
+  failed and dropped, the proposal, the budget, the seed and `holdout`, or the
+  user-given source and the content digest on route 3; the simulator's
+  `model_fingerprint` and its backend-neutral
+  `model_identity_hash`, and the label (`model=`) it had in its problem; the
+  architecture, its version and its settings; the library versions, which
+  §7 of the plan asks of any trained artefact and `ArtefactKey` already
+  carries; the channel table with the declared native resolutions; the
+  **report** — held-out error per channel (rms and maximum, in
   the transform's units and as a fraction), the same for the baseline row,
   the share of held-out residual variance inside the basis, the head's
-  held-out calibration (§8.2's two numbers), and the acceptance quantities
-  when they have been measured (§5); and which error model the report
-  recommends.
-- **On a run:** nothing new is needed. The trained arrays are buffers, so
-  they are in `ampere_model_hash`; the record's summary goes through the
-  model's `describe()` hook, which `model_fingerprint` already reads
-  (`provenance.py:615–630`). No schema bump.
-- **Staleness.** W8.4's text says "the spec hash in provenance invalidating a
+  held-out calibration pooled and by region of the box (§4.4), and the
+  acceptance quantities when they have been measured (§5); and which error
+  model the report recommends.
+- **On a run:** the hash moves with the emulator and nothing new is needed for
+  that. The trained arrays are buffers and the configuration is `describe()`
+  (§2.2), and `model_fingerprint` reads both (`provenance.py:606–631`). But a
+  run stores *digests*: `ampere_model_hash` and `ampere_model_identity_hashes`
+  and no readable description of a model. A results file can therefore be
+  compared with an artefact in hand and cannot say which artefact it used, on
+  what it was trained, or that no error model was declared. Whether it should
+  is open (§9.1, O1); until it is ruled, the artefact file is the record and
+  the user must keep it.
+- **Staleness.** W8.4's text said "the spec hash in provenance invalidating a
   stale emulator loudly". The comparison that means something is between the
-  simulator *as it is now* and the simulator the bank was drawn from:
-  `model_fingerprint` — class, module, buffers, `describe()` and the
-  parameter declaration. With a store, a changed simulator is a key miss and
-  a retrain. Loading an artefact beside a simulator whose fingerprint
-  differs is the loud case. Across backends the neutral identity licenses
+  simulator *as it is now* and the simulator the bank was drawn from, and not
+  on the whole of `model_fingerprint`: that includes the parameters' `to_spec()`,
+  hence every prior, value and `fixed` flag (`provenance.py:628`,
+  `ampere/core/parameter.py:3146–3159`), so narrowing a prior on the simulator
+  would read as a stale emulator — the objection to the spec hash again, and
+  the reason `model_hash_fingerprint` strips the same entry
+  (`provenance.py:726–762`). So: **the fingerprint without its `parameters`
+  entry, plus the parameter names and units**; the proposal is recorded and
+  compared separately.
+- **Where it fires.** `emulated.check_against(simulator)`, called by
+  `EmulatedModel.load(path, simulator=…)` when a simulator is given and
+  available to the user at any time. A mismatch is a loud, package-named
+  warning that says which entry moved — the class, a buffer (a different grid
+  is one), the configuration, a parameter — and names the fix, retraining.
+  Across backends the comparison is on the neutral identity, stripped the same
+  way, and licenses
   *offering* the artefact, never serving it silently, which is the ruling
   already attached to that function (§1). Where the simulator is not to hand
   — a shipped PHOENIX emulator — there is nothing to compare, and the record
-  is what the user has. The fingerprint does not hash source code; a foreign
-  simulator's source hash is W8.0's, and the record takes it where W8.0
-  provides one.
+  is what the user has. The fingerprint does not hash a native simulator's
+  source; for a foreign one W8.0's branch folds the callable's name and source
+  hash into it (`provenance.py:630–639` on `w8.0-foreign-model`), so the check
+  covers it with nothing added here.
 
 ### 2.6 The three points the horizon memo left undecided
 
@@ -298,10 +393,10 @@ what provenance carries". Read as three open points and the record:
 
 | Point | Settled where | In one line |
 | --- | --- | --- |
-| `train_emulator` over the training-set writer and the artefact store | §2.3, §2.4; D2, D4 | A problem, sets or pairs in; a model and a report out; the bank written first; a key of the emulator's own |
+| `train_emulator` over the training-set writer and the artefact store | §2.3, §2.4; D2, D4 | A problem, sets or pairs in; a model and a report out; the bank written first; the artefact a file the user names, the store left out |
 | Coordinate-conditioned output, so the emulator takes part in negotiation | §3; D5, D6 | A property with a declared native range and resolving power; fixed grid plus interpolation ships, the coordinate basis waits for a library that needs it |
-| The emulator's error in the likelihood | §4, §5, §8; D7–D9 | Shared coefficients with calibrated scales is the provisional default; the 256 fits decide |
-| What provenance carries | §2.5; D3 | The bank's hashes, the simulator's fingerprint, the architecture, the report; arrays as buffers |
+| The emulator's error in the likelihood | §4, §5, §8; D7–D9 | Shared coefficients on a calibrated head is the provisional default; the fits decide |
+| What provenance carries | §2.5; D3 | The bank's hashes, the simulator's fingerprint without its priors, the architecture, the report; arrays as buffers |
 
 ## 3. The architecture table
 
