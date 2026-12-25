@@ -4973,6 +4973,525 @@ data's; a file with the group opened by xarray and h5netcdf alone with no
 ampere import; `results.md` §7 and §8's plot table and the results page
 amended; a changelog line; gates dev.
 
+### W8.20 — Foreign functions I: provenance and the gradient flag, wherever a routine is held [M; Opus] (drafted 2026-12-26 from Peter's ruling of 2026-12-24 on PR #91; the first half of the foreign-function follow-up, W8.21 the second)
+W8.0 records a `ForeignFunction` in `ampere_foreign_callables` and in the
+model hash only where it is a direct attribute of a model, or an item of a
+list, tuple or mapping that is; the review of PR #91 found that one inside
+an instrument step, a noise model or a helper object is in no hash, so
+swapping the routine changes the density and a cached artefact is served for
+the wrong one (`lowering.md` §8.1, "What provenance does not see"). The same
+holds for the gradient flag: only a model's direct attribute clears its
+holder's `DIFFERENTIABLE`. Peter ruled that both should reach a foreign
+function wherever it is held, provenance *if that is possible*. The two are
+one item because both are one walk over a problem's parts.
+
+(1) **Feasibility first, before any package change**: tests that walk a
+problem's models, instrument steps, noise models (joint groups included) and
+the objects they hold, and record what can be found and identified — cycles,
+containers, `__slots__` objects, a closure, `functools.partial`, a bound
+method, a compiled handle — and what cannot. (2) **Provenance** then
+extended to foreign functions inside steps, noise models and helper objects
+as far as those tests support, in the hashes and in
+`ampere_foreign_callables`; the remainder documented, with the
+numeric-buffer route kept as its remedy. (3) **The flag**, per piece and not
+per parameter (ruled 2026-12-25): a foreign function with no Jacobian
+anywhere in a piece makes that piece non-differentiable, and so the problem,
+checked before a gradient engine starts. `problem.capabilities` already
+aggregates the flags of the models and of `datasets.capability_parts`, so
+the gap is in what sets a piece's flag. The item first records what a
+gradient engine does today with a no-Jacobian function on a step: a loud
+failure, or silent zeros (Peter's reason for the ruling is a step that drops
+gradient information and corrupts a fit in progress).
+
+**Questions the record does not settle:** how an author says "all this
+routine's arguments are held fixed, so the piece is differentiable" once the
+flag propagates (today the flag is set back by hand after the assignment);
+whether the walk also reports the argument names, which the survey suggests
+for a later block sampler; and where a hash that now covers more has to
+move, whether that needs a `PROVENANCE_SCHEMA_VERSION` bump or stays
+conditional as `ampere_foreign_callables` is. **Not in scope:** the slopes
+themselves (W8.21), a per-parameter flag. **Depends:** W8.0 (PR #91).
+**Accept:** the feasibility tests committed, with a table in `lowering.md`
+§8.1 of what is and is not seen, replacing its present paragraph; for every
+holding the table says is seen, swapping the routine moves the hash a cached
+artefact is keyed on and `ampere_foreign_callables` names the routine and
+its holder; the hashes of problems with no foreign function byte-identical
+before and after; on torch and jax, NUTS and VI refuse by name, before the
+first draw, a problem whose no-Jacobian function sits on a step, on a noise
+model and in a helper object, and accept each once a Jacobian is declared;
+the walk terminates on a cycle; `results.md` §4 and the "What the run
+records" paragraphs of `advanced.rst` amended; the decision-log row; an
+adversarial review before the merge (a §4 contract); a changelog line; gates
+dev, torch and jax.
+
+### W8.21 — Foreign functions II: steps, the Jacobian check, and the approximate Jacobian [M; Opus] (drafted 2026-12-26 from Peter's rulings of 2026-12-25 on the first gradient survey and on PR #91's fault fixes)
+The quality of a foreign function's slope, and what an engine does with an
+inexact one. Split from W8.20 because it changes no hash and no capability
+rule: that item is a walk over the problem, this one is arithmetic in
+`ampere/core/foreign.py`, warnings in the engines and a docs section, and
+one PR holding both would mix a contract review with a numerical one.
+
+(1) **Steps.** Forward differences stay the default, with an explicit
+`step=`; `jacobian="central-difference"` and relative steps are options. On
+`ForeignModel` a step respects the bounds of the parameter's prior, turning
+the other way where it would cross one (today a table valid on `[0, 4]`
+under a `U(0, 4)` prior stops a NUTS run at `a = 3.9997`). The rule depends
+on position alone, so NUTS stays exact. An absolute step was measured 94 per
+cent wrong for `sqrt(a)` at `a = 1e-8`, the case a relative step is for. (2)
+**`check_jacobian`**, a helper that compares two steps, or a user's Jacobian
+with a difference, at given values, and reports a zero, unstable or
+disagreeing slope by parameter. (3) **A step that moves only some outputs**
+(a routine working in float32 inside): the wrong slope is not detected at
+run time — PR #91 warns only when every element is bit-identical — and Peter
+left it to relative steps and `check_jacobian` (2026-12-26), so the helper
+reports it. (4) **An "approximate" declaration** on a Jacobian: engines with
+no accept step — variational inference, the optimiser, unadjusted MCLMC —
+warn loudly, by name, that the answer inherits the slope's error (W5.32
+(j)'s rule); NUTS does not. (5) **The optimiser's silent fall-back**:
+`ampere/inference/_optimise.py` catches `ForeignDerivativeError` round the
+Hessian and uses finite differences of the density without saying so; it
+gets a loud warning (ruled 2026-12-26).
+
+(6) **The surrogate slope, documented**: a callable `jacobian=` may return a
+fitted approximation to the slope while the routine supplies every value,
+and the page gives a worked example with the caveats as measured (numpyro's
+NUTS; `~/.cache/ampere-gates/survey-gradient-verification/REPORT.md`,
+outside the repository, so the page states the numbers itself). *Exactness
+holds* if the routine is deterministic and the fit frozen before the first
+kept draw: the worst shift of a mean was 0.011 sd at eight arguments, where
+a deliberately wrong target showed 0.85 sd. *It can pay*: 13 routine calls
+per effective sample against 52 for forward differences at three arguments,
+118 against 472 with 24 native parameters beside them, both posteriors near
+Gaussian. *A wrong slope caps the acceptance rate however small the step*
+(1.00 at three arguments, 0.91 at eight, 0.74 on an optical-depth
+degeneracy), and where the cap is below the sampler's target the step size
+collapses: 138,000 calls per effective sample against 4,230 for differences
+and 146 for emcee on that degeneracy, 576,000 against 318 and 89 on a sharp
+moving edge. Raising `target_accept_prob` to 0.95, the usual answer to
+divergences, collapsed six of seven runs at eight arguments. *When to use
+emcee from the mode instead*: when the whole model is the routine and the
+posterior is curved, bounded or multimodal, or has about eight arguments.
+
+**Considered and dropped: `jacobian="learned"` as a built-in** (Peter,
+2026-12-25), the package fitting that slope itself from a small design round
+the mode. The report's verdict is not to adopt it as specified: exact, and
+four times cheaper on near-Gaussian posteriors, but the failures above are
+on ordinary three-argument problems the first study had not tried; no single
+tolerance or design width repaired both the optical-depth and the
+eight-argument cases; and the held-out slope check passes when the design
+saw one of several modes. Documenting the callable route is the cheapest
+useful step and needs no engine code. Not measured, and said on the page:
+pyro and torch, ampere's default diagonal mass matrix, noisy routines, and
+few foreign arguments among many native parameters with a *curved*
+posterior.
+
+**Questions the record does not settle:** the spelling of the relative step
+and of the approximate declaration; whether a bare `ForeignFunction`, which
+has no priors, takes an explicit `bounds=` (the survey recommends it; the
+ruling names `ForeignModel`); what bounds are read from a hierarchical, tied
+or `Derived` parameter, and what a central difference does within a step of
+one; whether a finite difference counts as approximate for engines with no
+accept step, always or until `check_jacobian` passes; whether blackjax's
+Pathfinder, which the ruling does not name, warns with them; whether the
+Jacobian gets a `jacobian_version=` of its own (one `version=` covers both
+callables today); and whether W8.4's text gains a sentence on surrogate
+slopes (the survey's sixth question, for which no ruling is recorded). **Not
+in scope:** `executor=` (W8.22), a learned or adaptive slope, `vjp=`, a
+complex step. **Depends:** W8.0 (PR #91); after W8.20, which edits the same
+file. **Accept:** on the three backends, a bounded table differentiated at
+and within one step of each bound without a call outside it, the slope
+against the closed form; forward differences bit-identical to today's where
+no bound is in reach; central differences at least a hundred times closer
+than forward ones on the opacity routine at a step of 1e-4 (the survey
+measured 2.4e-7 against 4.9e-3); the `sqrt` case at `a = 1e-8` within a
+stated tolerance with a relative step; `check_jacobian` flags a float32
+routine whose step moves some outputs, a wrong user Jacobian and a flat
+routine, and passes the opacity routine; one test per engine without an
+accept step that it warns on an approximate Jacobian, and one that NUTS does
+not; the optimiser's warning tested on a problem with a foreign Jacobian,
+its result unchanged; the worked example run by the docs build or the
+examples leg, its posterior agreeing with emcee's; `lowering.md` §8.1 rule 4
+amended with the decision-log row; a changelog line; gates dev, torch and
+jax.
+
+### W8.22 — `executor=` for foreign functions: the finite-difference calls in parallel [M; Opus] (drafted 2026-12-26 from Peter's ruling of 2026-12-25: an item of its own)
+With `vectorised=False` a gradient makes k + 1 routine calls in series.
+`ForeignFunction(executor=)` maps those rows, and the rows of a batched
+density, over a pool through the `Executor` protocol and the serial, thread
+and process executors `ampere/core/simulate.py` already has, bringing the
+wall time of a gradient towards that of one or two calls. It is off by
+default. The danger is the user's own routine: `ctypes.CDLL` releases the
+interpreter lock, so threads do run it concurrently, and Fortran `COMMON` or
+`SAVE` data then gives wrong numbers with no error. The docs say so before
+they say how to turn it on, and recommend processes where thread safety is
+not known.
+
+**Questions the record does not settle:** how a lost or timed-out worker is
+reported (`simulate_many` records an `ExecutionFailure` per draw; here a
+missing row is a missing slope, and `failures=` lists only exceptions the
+routine raises); whether `executor=` with `vectorised=True` is refused or
+ignored with a warning; and whether a problem holding a pool can itself be
+sent to a process pool, or the pool is dropped on pickling. **Not in
+scope:** batched ensemble engines, which the survey lists as a later item
+and nobody has ruled on. **Depends:** W8.0 (PR #91); after W8.21, which
+rewrites the difference loop. **Accept:** values and slopes bit-identical to
+the serial loop under thread and process executors on the three backends; a
+wall-clock row, not a CI gate, on a sleeping routine showing the k + 1 calls
+overlapping; an exception in `failures=` raised in a worker behaves as it
+does in series, and any other propagates by name; a lost worker never yields
+a finite wrong slope; provenance and the hashes unchanged by the executor;
+the thread-safety warning in the docstring and `advanced.rst`; a changelog
+line; gates dev, torch and jax.
+
+### W8.23 — The `harmonic` extra: the learnt harmonic mean in `compare` [S; Sonnet] (drafted 2026-12-26 from Peter's ruling of 2026-12-24 on PR #101; a filler; D8)
+W8.6 was accepted without its fifth estimator: `harmonic_evidence` always
+refuses, saying it is later work for a `compare` extra. This item adds the
+extra and the estimator — the evidence of a run from its posterior draws
+alone, for runs whose engine gives none — recorded as
+`ampere_evidence_method = "harmonic"`, a word `results.md` §9 already
+reserves.
+
+**Before any code, a report on the dependency, and a stop if it does not
+fit.** `harmonic`'s second licence file (`LICENSE_EXT.txt`) is read and its
+terms put to Peter. And the package's metadata, read on PyPI at drafting for
+1.3.1, does not sit easily beside ampere's: GPL-3 (as ampere is), but Python
+below 3.14 where ampere's CI runs 3.12 to 3.14, exact pins on `setuptools`
+and `wheel`, `jupyter` and `ipython` as run-time requirements, and jax and
+flax, which the `dev` environment deliberately lacks. **Questions the record
+does not settle:** whether Peter accepts those terms; what the extra does on
+Python 3.14; which environment tests it; and `pixi.lock`, which adding an
+extra changes and which pixi 0.82.0 also reformats — the same question Peter
+holds under (A) below, so the item cannot land before it is answered. **Not
+in scope:** `harmonic`'s flow-based Savage–Dickey. **Depends:** W8.6 (PR
+#101); Peter's word on the licence and the lock. **Accept:** the conjugate
+Gaussian line's exact ln Z (−18.1275) within the stated error, and the rms
+of (estimate − exact)/error over 40 seeds reported; the M2 pair's ln Bayes
+factor agreeing with the bridge's (4.405 ± 0.005) within the errors; a run
+whose draws are not from the posterior refused, as `bridge_evidence` refuses
+it; without the extra, `OptionalDependencyError` naming the install command
+and `import ampere` unaffected; `compare.rst`'s "when each estimator is
+trustworthy" row, ranked by what was measured; `results.md` amended with its
+decision-log row; a changelog line; gates dev and the extra's leg.
+
+### W8.24 — Savage–Dickey at a prior's edge [S; Opus] (drafted 2026-12-26 from Peter's ruling of 2026-12-24 on PR #101)
+`savage_dickey` refuses a value on the edge of its prior's support, where a
+kernel estimate loses half its mass; the case is a common one, an amplitude
+of zero under a half-normal, which is the question "is this component
+needed?". The item derives and implements a one-sided estimate of the
+marginal density at the edge. It starts with the conditions under which the
+ratio exists there: the prior's density at the edge finite and not zero (a
+half-normal's is; a log-normal's is zero, and a prior unbounded at its edge
+has no ratio), and the narrower model's likelihood equal to the wider one's
+at the edge itself. **Questions the record does not settle:** which
+one-sided estimator (reflection, a boundary kernel, a local polynomial) —
+chosen on measured pulls, not in advance; whether W8.6's Richardson
+correction and its two warnings carry over, since the one-sided warning
+would fire by construction; and whether several parameters at their edges at
+once are admitted. Savage–Dickey stays ranked below nested sampling and the
+bridge, as ruled. **Depends:** W8.6 (PR #101). **Accept:** a conjugate
+Gaussian problem with a half-normal amplitude, whose Bayes factor at zero is
+known by quadrature, reproduced within the stated error, with the rms of
+(estimate − exact)/error over 40 seeds between 0.7 and 1.4 where the
+marginal is flat at the edge and where it falls steeply; an M2 row fixing a
+component's amplitude at zero against dynesty and the bridge, within the
+errors; a prior with zero or unbounded density at the edge refused by name;
+interior values bit-identical to today's; `compare.rst`'s "later work"
+sentence replaced and `results.md` amended if its text names the refusal; a
+changelog line; gates dev.
+
+### W8.25 — Calibrating the predictive check's `excess` [M; Opus] (drafted 2026-12-26 from Peter's ruling of 2026-12-24 on PR #100)
+W8.17's verdict does not catch the case it was written for: one direction
+too wide by r lowers the p-value only as 1/r, and at r = 23 about 90 per
+cent of data sets still read `ok`. `PredictiveCheck.excess`, the mean of
+`D_obs` over the draws less its minimum, does separate it (429 to 575 at r =
+23 with one parameter, where an exact posterior gives 0.81 to 1.09), but it
+is a number with no verdict, and Peter ruled that it stays one until it is
+calibrated against simulated reference values for the problem's own counts
+of parameters and draws. The need is measured: with 500 draws an exact
+posterior averages 4.8 for 5 parameters but 12 for 16 and 25 for 50, so no
+fixed multiple of `n_free` serves.
+
+The item simulates the reference distribution of the excess for an exact
+posterior with the problem's `n_free` and number of usable draws, gives the
+observed value's position in it, and measures the false-alarm and detection
+rates. Only then, and only where those rates support it, does it become a
+verdict. **Questions the record does not settle:** the verdict's word (the
+diagnostics' vocabulary has none for "broader than the data allow"); whether
+the measured table goes to Peter before the verdict is switched on
+(recommended); what is used for draws from a Markov chain, whose effective
+number is smaller; whether a dataset's own entry, whose yardstick is not
+`n_free`, ever gets a verdict; and what separates a too-wide posterior from
+a narrow, displaced one, which raises the excess too. **Not in scope:** SBC,
+TARP, the p-value's own rule. **Depends:** W8.17 (PR #100). **Accept:** a
+table of the reference distribution against a Monte Carlo of exact
+posteriors at 1, 5, 16 and 50 parameters and 100, 500 and 2000 draws; the
+false-alarm rate at the chosen level within its binomial error of nominal
+over at least 200 seeds; the detection rate at r = 6 and 23; at least one
+curved, non-Gaussian exact posterior, since all the evidence so far is
+linear and Gaussian; W8.17's under-trained and well-trained NPE rows told
+apart; `inapplicable`, by name, for a latent Gaussian process or a
+population, where `n_free` is not the effective number; if the rates do not
+support a verdict, the number stays a number, the page says why, and the
+item is still done; `diagnostics.md` §11 and `results.md` amended with the
+decision-log row; a changelog line; gates dev and sbi.
+
+### W8.26 — The four examples whose model grids cut their filters [S; Sonnet] (drafted 2026-12-26 from Peter's ruling of 2026-12-24 on PR #93: an item of its own, because it changes published example numbers)
+W8.5 warns when more than one per cent of a filter's response lies outside
+the model grid, and it fires on four of the repository's own examples, whose
+photometry has been biased since they were written: `sed_composition`
+(`HERSCHEL_PACS_100`, 45.6 per cent covered by a tabulation ending at 100
+µm); `linear_sed` and `portable_model`, and so the quickstart notebook
+(`SPITZER_MIPS_70`, 80 per cent, ending at 79 µm); and `photometry_spectra`
+(`HERSCHEL_PACS_160`, 90 per cent, ending at 200 µm). Each grid is extended
+until every filter it uses is covered to 99 per cent — the photometry
+tabulation, and the model's own grid where that ends too soon as well — at
+no coarser a sampling than now, and the numbers quoted from these examples
+are re-derived. `linear_sed` keeps the legacy script's grid on purpose; its
+docstring and `migrating.rst`, where it compares the two, say what differs
+once it does not. **Question the record does not settle:** whether the
+synthetic data are regenerated on the extended grids with the same seeds
+(assumed here, since the generators tabulate on them) or the old data kept.
+**Not in scope:** `photometry_spectra.rst`'s WISE example and the star-disc
+twin's PACS names, both held (A below). **Depends:** W8.5 (PR #93).
+**Accept:** the four examples and the quickstart and portable-model
+notebooks run with the cut-off warning raised as an error; every number
+quoted from them in `docs/source`, the notebooks and the docstrings
+re-derived, with a before-and-after table in the PR; the pinned rows of
+`tests/examples` re-pinned with their reasons and no tolerance loosened; a
+changelog line that the examples' numbers moved and why; gates: the examples
+leg in dev, torch and jax, and the docs build.
+
+### W8.27 — A joint noise model's solver in provenance [S; Sonnet] (drafted 2026-12-26 from Peter's ruling of 2026-12-25 on PR #101)
+`solver_configs` and the `likelihoods` record in
+`ampere/results/provenance.py` go over a problem's datasets, so the solver
+of a `JointGaussianProcessNoise` group, which belongs to the collection and
+to no dataset, is in no attribute of a run: a reader cannot tell which
+solver scored it, and W8.6's evidence table cannot mark an approximate one.
+The groups are recorded beside the datasets, solver, exactness, settings and
+configuration. **Questions the record does not settle, and the item's first
+check:** whether swapping a joint group's solver or kernel moves any hash
+today (if not, that is a stale-cache fault to report to Peter before it is
+fixed, because the hashes of existing joint runs would move); and whether
+the group's entry joins `ampere_likelihoods` and `ampere_solver_config`
+under its own label, which a reader looping over dataset labels may not
+expect, or takes a conditional attribute of its own with no schema bump.
+**Depends:** W5.9 (merged) for the record; W8.6 (PR #101) for the mark, so
+it lands after that. **Accept:** a joint run on each backend records the
+group's label, members, solver name, `exact` flag and settings, read back
+from the file; attributes and hashes of a run with no joint group
+byte-identical before and after; the evidence table, `bridge_evidence` and
+`savage_dickey` mark and warn on a joint run with an approximate solver as
+they do for a dataset's, and stay quiet on an exact one; the sentence in
+`results.md` that such a solver "is in no attribute of a run" replaced, with
+a decision-log row; a changelog line; gates dev, torch and jax.
+
+### W8.28 — An estimated covariance's Student-t with a GP: the derivation, then the quadrature [M; Opus] (drafted 2026-12-26 from Peter's ruling of 2026-12-25 on PR #95)
+`FixedCovarianceNoise(family="student_t")` refuses to be summed with a
+Gaussian process. `likelihoods.md` §5 says why: the density exists only as
+an integral over the Gamma variable of the scale mixture, one factorisation
+per node, and the moment-matched stand-in would move its error with the
+kernel's hyperparameters. **The item starts with the derivation and stops
+there if it fails**: is that quadrature the exact marginal once another
+noise term is added — for the GP alone, for the GP with independent errors,
+and for a matrix given in several blocks, each with its own mixture
+variable, where the integral would have one dimension per block? The
+derivation is reviewed before any code. Then the reference implementation,
+and the two native ones: a fixed rule in the mixture variable, its nodes
+chosen by a measured error, with the gradient taken through it. **Questions
+the record does not settle:** the number of nodes and whether it is fixed or
+a setting; whether more than one block is taken or refused; and whether the
+same quadrature then replaces the moment-matched form used with independent
+errors alone, whose level is off by up to about 0.35 at ν = 5 — which would
+leave W8.29 nothing to mark.
+
+**A separate idea, recorded and not part of this item:** a T-process as a
+robust noise model, Peter's question at the review. It is a different model,
+one global scale mixture on the whole covariance, and not a route to this
+marginal. The per-point `student_t` *family* with a GP stays refused as it
+is; it is a latent-variable model and is not what this item lifts.
+**Depends:** W8.16 (PR #95). **Accept:** the derivation in `likelihoods.md`
+§5, reviewed adversarially before the implementation starts; then, if it
+stands, the density against a brute-force integral to 1e-8 for a handful of
+samples, over ν from 5 to 50 and Mahalanobis distances from 0 to 6; its
+limits (no GP: today's exact Student-t to 1e-12; many realisations: the
+Gaussian form; a vanishing matrix: the GP alone); draws from the sum tested
+against that density; torch and jax against the reference with gradients
+against finite differences; the kernel's hyperparameters recovered over at
+least 50 synthetic data sets with coverage reported; the cost per evaluation
+against the Gaussian form's stated; the refusal kept by name wherever the
+derivation does not reach; the decision-log row; a changelog line; gates
+dev, torch and jax. If the derivation fails, the refusal's text and §5 say
+so and the item closes there.
+
+### W8.29 — The matched Student-t's level marked approximate in the evidence table [S; Sonnet] (drafted 2026-12-26 from Peter's ruling of 2026-12-25 on PR #95)
+With independent errors beside it,
+`FixedCovarianceNoise(family="student_t")` is scored by a moment-matched
+Student-t. Its shape is right enough for parameters (its 68 and 95 per cent
+regions hold 0.66 to 0.69 and 0.95 to 0.96 of the exact sum's draws) but its
+level is not: about 0.2, and up to about 0.35 of either sign, in log-density
+at ν = 5. An evidence is a level. The evidence table marks such a run as it
+marks an approximate GP solver's, with an asterisk, one footnote line in its
+own words, an entry in `EvidenceTable.notes` and a `ResultsWarning` when the
+table is built, and `bridge_evidence` and `savage_dickey` warn on it. A
+matrix with nothing added to it is scored exactly and gets no mark.
+**Questions the record does not settle:** whether what a run stores (the
+matrix's family, blocks and number of realisations) is enough to tell the
+matched form from the exact one, since that depends on whether other errors
+were present — if not, what is added, conditionally; and whether the warning
+is quiet when every model shares the approximation, as the solver's is,
+although this level error depends on ν and need not cancel (recommended: not
+quiet). **Depends:** W8.16 (PR #95) and W8.6 (PR #101), both merged.
+**Accept:** a table with a matched run marked, one with the exact form not,
+and one with a matched run and an approximate solver carrying both notes,
+told apart; the table's text byte-identical where neither applies; both
+estimators' warnings tested; `compare.rst` and `results.md` §7 amended with
+the decision-log row; a changelog line; gates dev.
+
+### W8.30 — The star-disc twin's IRS noise model, and its stale runs [M; Opus] (drafted 2026-12-26 from Peter's rulings of 2026-12-25 on PRs #99 and #90; one part HELD)
+W8.10 puts HD 105's real IRS spectrum into the star-disc twin, but not as
+legacy fits it: legacy gives each chunk a scale with a `norm(0, 0.01)` prior
+on its base-10 logarithm (about 2.3 per cent), the weight of a correlated
+component with a `halfnorm(0.2)` prior and its length scale with a
+`halfnorm(0.1)` prior in micron; the twin gives a scale 4.3 times looser and
+independent noise. (1) Both IRS arms (`"sl"`, `"ll"`) get legacy's 2.3 per
+cent scale prior and a GP. (2) The recorded runs that describe an older
+emulator, flux constant and dataset are re-run and their tables replaced:
+the coverage runs in `examples/phoenix_star/phoenix_star.py` (SBI and NUTS)
+and `examples/star_disc/star_disc.py`, and the real data's upper-limit table
+in the latter. (3) At most a note in `legacy.rst` that the legacy
+`examples/star_disc.py` appears to apply the luminosity twice to its
+synthetic RVS spectrum, confirmed by reading it first; the legacy file is
+not touched. (4) The twin's docstring and `migrating.rst` say what is now
+the same as legacy and what still differs.
+
+**Facts to plan with:** the old star-disc coverage run had not converged at
+the legacy budget (R-hat 1.44 to 2.14 on the physical parameters), and the
+old NUTS run took five hours to an R-hat of 1.12 to 1.61, so "re-run" does
+not mean "the same command". With the star held fixed χ² is about 52 for the
+183 SL samples and 22 for the 177 LL ones, so the quoted errors already
+exceed the scatter, and a GP added on top of them can only widen them. And
+legacy's width put T_dust on its 100 K bound in the reviewer's fit of the
+spectrum with the star fixed, until the mid- and far-infrared photometry was
+in. **Questions the record does not settle:** the GP's kernel and amplitude
+prior (legacy's is a squared exponential weighted relative to the quoted
+errors, the twin's RVS arm a `Matern32` in Jy, and the exact quasiseparable
+solver takes only the second); the budgets, the engine and the machine for
+the re-runs; and what the tables record if a run still does not converge —
+the present tables say so beside the numbers, and this item does the same
+unless told otherwise. **Not in scope:** the `phoenix_star` GP amplitude
+prior (0.07 per cent of the continuum) and the "9 %/5 %" figure that does
+not reproduce, both recorded on PR #90 with no action ruled; the PACS filter
+names (held, A below).
+
+**HELD BY PETER — NOT TO BE STARTED WITHOUT HIS WORD: the diagnosis of HD
+105's optical photometry.** `STROMGREN_U` lies 134σ, `GROUND_JOHNSON_B` 22σ
+and `STROMGREN_V` 8σ from the model at the published star, and a quick
+optimiser run of the real-data fit put the star on its prior bounds because
+of it. The diagnosis is agreed as belonging here; nothing is implemented on
+it, and no point is dropped, reweighted or re-zeroed, until Peter says so.
+The other parts do not wait for it, but until it is done the default
+real-data fit stays described as not validated.
+
+**Depends:** the PHOENIX twin's repair (PR #90) and W8.10 (PR #99, which is
+stacked on W8.5's #93). **Accept:** the two arms' scale priors equal to
+legacy's, checked against `ampere/legacy/data/spectrum.py`'s default, and a
+GP on each, on the three backends; the synthetic coverage runs' tables
+replaced with the date, command, budget, R-hat and effective sample size,
+every truth's coverage stated and claimed only where R-hat is below 1.05 and
+the effective size above 400; the upper-limit table re-run with and without
+the declaration on the present votable; no docstring still marked as
+recorded with the previous emulator; the pinned rows of `tests/examples` for
+the two twins that move re-pinned with their reasons; `migrating.rst` and,
+if the reading confirms it, one `legacy.rst` note; a changelog line; gates:
+the examples leg in dev, torch and jax, and the docs build.
+
+### W8.31 — `reading_the_diagnostics.rst`: the wide-GP example re-run to convergence [S; Sonnet] (drafted 2026-12-26 from Peter's ruling of 2026-12-25 on PR #94)
+The page's gross case quotes a power law with a permissive GP from the
+user-journeys memo's Appendix B.2: an index of 0.9 ± 1.0 and a GP of 0.033
+Jy at 9.4 µm from the optimiser, 0.022 Jy at 7.1 µm from the prior start
+with R-hat 1.4. The first pair comes from a run stuck on the normalisation's
+bound, which today's code does not reproduce: it gives an index of about
+0.74 and a GP of about 0.017 Jy, from chains not converged at 24 walkers and
+1500 steps. The fit is run until it converges and every figure the page
+quotes from it replaced, with the sentences that lean on them ("about a
+third of the flux", "loses two orders of magnitude of precision", "the
+walkers sat on `model.norm`'s lower bound") re-derived or removed; the
+lesson, that a GP this large is the model and not a correction to it, is
+kept only as far as the new numbers support it. The memo's appendix is a
+dated record and stays; the page stops citing it for these numbers and names
+the script and budget that made them. **Question the record does not
+settle:** which engine to use if emcee will not converge on this posterior
+at an affordable budget (NUTS on a native backend is the obvious one).
+**Depends:** W8.18 (PR #94), which corrects the page's statement about the
+bound. **Accept:** R-hat below 1.05 and an effective size above 400 on every
+parameter, reported; each number on the page about this fit traceable to a
+committed script and its stated budget; the docstring of
+`docs/source/plots/gross_localisation.py` and the figure's caption and
+alternative text agreeing with what the figure shows; no other section's
+numbers changed; gates: the docs build.
+
+### W8.32 — The derived groups on an image dataset [S; Sonnet] (drafted 2026-12-26 from Peter's ruling of 2026-12-25 on PR #96)
+`add_residuals` raises on an `Image` dataset, whose row is flat while its
+stored axes are two, and `add_posterior_predictive` allocates in the same
+way and raises too; W8.19's `add_predictions` handles the case and has an
+image row. Both are fixed on that pattern, in the layout `results.md` §4
+gives the observed image, and every derived group gets an image test, so
+that `gp_localisation` and `add_pointwise_log_likelihood`, for which no
+image result is recorded, are known to work or are reported. **Question the
+record does not settle:** whether a fault found in either of those two is
+fixed here or reported (recommended: fixed if it is the same allocation,
+reported otherwise). **Depends:** W8.19 (PR #96). **Accept:** on an image
+that is not square, so a transposed axis cannot pass, with a masked pixel:
+residuals equal to (observed − predicted)/σ computed directly at three
+draws; posterior-predictive draws with the image's own dimensions and
+coordinates and the per-pixel mean and variance the noise implies; one image
+row for each remaining derived group; the plots that read these groups
+either draw an image or refuse it by name; one-dimensional results
+byte-identical before and after; a changelog line; gates dev.
+
+### W8.33 — `component=` applied to the complex datasets only [S; Sonnet] (drafted 2026-12-26 from Peter's ruling of 2026-12-25 on the review of PR #96, N2)
+A joint fit of visibilities and a real dataset cannot have a derived group
+covering both: without `component=` the complex dataset is refused, with it
+the real one is, and two calls replace each other's group. `component=` is
+applied to the complex datasets of a call and the real ones are stored as
+they are, across all the derived groups that take it
+(`add_posterior_predictive`, `add_residuals`, `add_predictions`,
+`gp_localisation`), so that one call covers the fit. A complex dataset with
+no `component=` stays refused, and so does a `component=` with no complex
+dataset to apply to. **Question the record does not settle:** whether the
+readers and plots that take `component=` (which undo the
+`<label>_<component>` name) follow the same rule for a real dataset beside a
+complex one, without which the group is stored and cannot be drawn in one
+call (assumed yes). **Observation, not ruled and not an Accept line:** since
+PR #96's fixes `add_predictions` warns when every draw fails; its sibling
+functions still say nothing in that case. **Depends:** W8.19 (PR #96); after
+W8.32, which edits the same functions. **Accept:** on a problem with a
+visibility dataset and a real one, one call to each function stores both,
+the complex one under `<label>_<component>` and the real one under its bare
+label, equal to what separate calls give; the two refusals tested by name;
+`base_label` recovering both labels, including a real dataset whose own
+label ends in `_real`; single-kind problems byte-identical before and after;
+`results.md` §7 amended with the decision-log row; a changelog line; gates
+dev.
+
+### W8.34 — A custom install command on `OptionalDependencyError` [S; Sonnet] (drafted 2026-12-26 from Peter's ruling of 2026-12-25 on PR #97)
+The core `OptionalDependencyError` ends with either an ampere extra or
+`pip install <package>`. For numpyro's `nested` method both are wrong (no
+extra provides it, and a bare `pip install jaxns` installs a version
+numpyro's wrapper cannot use), so `_numpyro.py` cuts the last line off the
+message and writes its own, overwriting `msg` and `args`. The exception
+takes the command as an optional argument, kept as an attribute like its
+siblings, and the engine passes it. The class's shape was ratified at the
+freeze (its docstring; `architecture.md` §9), so this is an addition to a
+contract and takes a decision-log row. **Questions the record does not
+settle:** the argument's name, and whether giving both an extra and a
+command is refused or prints both. **Depends:** W8.1 (PR #97). **Accept:**
+the messages of every existing call byte-identical; `nested`'s refusal
+unchanged to the reader (`pip install "jaxns<3" tfp-nightly`) with the
+overwriting removed from `_numpyro.py`; the attribute asserted without
+parsing the message; the exception survives pickling with it; the docstring
+example run; the decision-log row; a changelog line; gates dev and jax.
+
 **Ordering and waves** (two agents at a time; Fable's memo between
 waves). **Before wave 1 (design-intake memo D4, ruled 2026-12-24): the
 PHOENIX twin's repair**, the housekeeping ruled 2026-12-07, on a branch of
