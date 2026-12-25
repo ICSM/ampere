@@ -4973,7 +4973,7 @@ data's; a file with the group opened by xarray and h5netcdf alone with no
 ampere import; `results.md` §7 and §8's plot table and the results page
 amended; a changelog line; gates dev.
 
-### W8.20 — Foreign functions I: provenance and the gradient flag, wherever a routine is held [M; Opus] (drafted 2026-12-26 from Peter's ruling of 2026-12-24 on PR #91; the first half of the foreign-function follow-up, W8.21 the second)
+### W8.20 — Foreign functions I: provenance and the gradient flag, wherever a routine is held [M; Opus] (drafted 2026-12-25 from Peter's ruling of 2026-12-24 on PR #91; the first half of the foreign-function follow-up, W8.21 the second)
 W8.0 records a `ForeignFunction` in `ampere_foreign_callables` and in the
 model hash only where it is a direct attribute of a model, or an item of a
 list, tuple or mapping that is; the review of PR #91 found that one inside
@@ -5024,7 +5024,7 @@ records" paragraphs of `advanced.rst` amended; the decision-log row; an
 adversarial review before the merge (a §4 contract); a changelog line; gates
 dev, torch and jax.
 
-### W8.21 — Foreign functions II: steps, the Jacobian check, and the approximate Jacobian [M; Opus] (drafted 2026-12-26 from Peter's rulings of 2026-12-25 on the first gradient survey and on PR #91's fault fixes)
+### W8.21 — Foreign functions II: steps, the Jacobian check, and the approximate Jacobian [M; Opus] (drafted 2026-12-25 from Peter's rulings of 2026-12-25 on the first gradient survey and on PR #91's fault fixes)
 The quality of a foreign function's slope, and what an engine does with an
 inexact one. Split from W8.20 because it changes no hash and no capability
 rule: that item is a walk over the problem, this one is arithmetic in
@@ -5043,14 +5043,14 @@ with a difference, at given values, and reports a zero, unstable or
 disagreeing slope by parameter. (3) **A step that moves only some outputs**
 (a routine working in float32 inside): the wrong slope is not detected at
 run time — PR #91 warns only when every element is bit-identical — and Peter
-left it to relative steps and `check_jacobian` (2026-12-26), so the helper
+left it to relative steps and `check_jacobian` (2026-12-25), so the helper
 reports it. (4) **An "approximate" declaration** on a Jacobian: engines with
 no accept step — variational inference, the optimiser, unadjusted MCLMC —
 warn loudly, by name, that the answer inherits the slope's error (W5.32
 (j)'s rule); NUTS does not. (5) **The optimiser's silent fall-back**:
 `ampere/inference/_optimise.py` catches `ForeignDerivativeError` round the
 Hessian and uses finite differences of the density without saying so; it
-gets a loud warning (ruled 2026-12-26).
+gets a loud warning (ruled 2026-12-25).
 
 (6) **The surrogate slope, documented**: a callable `jacobian=` may return a
 fitted approximation to the slope while the routine supplies every value,
@@ -5114,7 +5114,7 @@ examples leg, its posterior agreeing with emcee's; `lowering.md` §8.1 rule 4
 amended with the decision-log row; a changelog line; gates dev, torch and
 jax.
 
-### W8.22 — `executor=` for foreign functions: the finite-difference calls in parallel [M; Opus] (drafted 2026-12-26 from Peter's ruling of 2026-12-25: an item of its own)
+### W8.22 — `executor=` for foreign functions: the finite-difference calls in parallel [M; Opus] (drafted 2026-12-25 from Peter's ruling of 2026-12-25: an item of its own)
 With `vectorised=False` a gradient makes k + 1 routine calls in series.
 `ForeignFunction(executor=)` maps those rows, and the rows of a batched
 density, over a pool through the `Executor` protocol and the serial, thread
@@ -5143,7 +5143,7 @@ a finite wrong slope; provenance and the hashes unchanged by the executor;
 the thread-safety warning in the docstring and `advanced.rst`; a changelog
 line; gates dev, torch and jax.
 
-### W8.23 — The `harmonic` extra: the learnt harmonic mean in `compare` [S; Sonnet] (drafted 2026-12-26 from Peter's ruling of 2026-12-24 on PR #101; a filler; D8)
+### W8.23 — The `harmonic` extra: the learnt harmonic mean in `compare` [S; Sonnet] (drafted 2026-12-25 from Peter's ruling of 2026-12-24 on PR #101; a filler; D8)
 W8.6 was accepted without its fifth estimator: `harmonic_evidence` always
 refuses, saying it is later work for a `compare` extra. This item adds the
 extra and the estimator — the evidence of a run from its posterior draws
@@ -5173,7 +5173,7 @@ and `import ampere` unaffected; `compare.rst`'s "when each estimator is
 trustworthy" row, ranked by what was measured; `results.md` amended with its
 decision-log row; a changelog line; gates dev and the extra's leg.
 
-### W8.24 — Savage–Dickey at a prior's edge [S; Opus] (drafted 2026-12-26 from Peter's ruling of 2026-12-24 on PR #101)
+### W8.24 — Savage–Dickey at a prior's edge [S; Opus] (drafted 2026-12-25 from Peter's ruling of 2026-12-24 on PR #101)
 `savage_dickey` refuses a value on the edge of its prior's support, where a
 kernel estimate loses half its mass; the case is a common one, an amplitude
 of zero under a half-normal, which is the question "is this component
@@ -5199,7 +5199,7 @@ interior values bit-identical to today's; `compare.rst`'s "later work"
 sentence replaced and `results.md` amended if its text names the refusal; a
 changelog line; gates dev.
 
-### W8.25 — Calibrating the predictive check's `excess` [M; Opus] (drafted 2026-12-26 from Peter's ruling of 2026-12-24 on PR #100)
+### W8.25 — Calibrating the predictive check's `excess` [M; Opus] (drafted 2026-12-25 from Peter's ruling of 2026-12-24 on PR #100)
 W8.17's verdict does not catch the case it was written for: one direction
 too wide by r lowers the p-value only as 1/r, and at r = 23 about 90 per
 cent of data sets still read `ok`. `PredictiveCheck.excess`, the mean of
@@ -5235,7 +5235,7 @@ support a verdict, the number stays a number, the page says why, and the
 item is still done; `diagnostics.md` §11 and `results.md` amended with the
 decision-log row; a changelog line; gates dev and sbi.
 
-### W8.26 — The four examples whose model grids cut their filters [S; Sonnet] (drafted 2026-12-26 from Peter's ruling of 2026-12-24 on PR #93: an item of its own, because it changes published example numbers)
+### W8.26 — The four examples whose model grids cut their filters [S; Sonnet] (drafted 2026-12-25 from Peter's ruling of 2026-12-24 on PR #93: an item of its own, because it changes published example numbers)
 W8.5 warns when more than one per cent of a filter's response lies outside
 the model grid, and it fires on four of the repository's own examples, whose
 photometry has been biased since they were written: `sed_composition`
@@ -5261,7 +5261,7 @@ re-derived, with a before-and-after table in the PR; the pinned rows of
 changelog line that the examples' numbers moved and why; gates: the examples
 leg in dev, torch and jax, and the docs build.
 
-### W8.27 — A joint noise model's solver in provenance [S; Sonnet] (drafted 2026-12-26 from Peter's ruling of 2026-12-25 on PR #101)
+### W8.27 — A joint noise model's solver in provenance [S; Sonnet] (drafted 2026-12-25 from Peter's ruling of 2026-12-25 on PR #101)
 `solver_configs` and the `likelihoods` record in
 `ampere/results/provenance.py` go over a problem's datasets, so the solver
 of a `JointGaussianProcessNoise` group, which belongs to the collection and
@@ -5285,7 +5285,7 @@ they do for a dataset's, and stay quiet on an exact one; the sentence in
 `results.md` that such a solver "is in no attribute of a run" replaced, with
 a decision-log row; a changelog line; gates dev, torch and jax.
 
-### W8.28 — An estimated covariance's Student-t with a GP: the derivation, then the quadrature [M; Opus] (drafted 2026-12-26 from Peter's ruling of 2026-12-25 on PR #95)
+### W8.28 — An estimated covariance's Student-t with a GP: the derivation, then the quadrature [M; Opus] (drafted 2026-12-25 from Peter's ruling of 2026-12-25 on PR #95)
 `FixedCovarianceNoise(family="student_t")` refuses to be summed with a
 Gaussian process. `likelihoods.md` §5 says why: the density exists only as
 an integral over the Gamma variable of the scale mixture, one factorisation
@@ -5323,7 +5323,7 @@ derivation does not reach; the decision-log row; a changelog line; gates
 dev, torch and jax. If the derivation fails, the refusal's text and §5 say
 so and the item closes there.
 
-### W8.29 — The matched Student-t's level marked approximate in the evidence table [S; Sonnet] (drafted 2026-12-26 from Peter's ruling of 2026-12-25 on PR #95)
+### W8.29 — The matched Student-t's level marked approximate in the evidence table [S; Sonnet] (drafted 2026-12-25 from Peter's ruling of 2026-12-25 on PR #95)
 With independent errors beside it,
 `FixedCovarianceNoise(family="student_t")` is scored by a moment-matched
 Student-t. Its shape is right enough for parameters (its 68 and 95 per cent
@@ -5347,7 +5347,7 @@ told apart; the table's text byte-identical where neither applies; both
 estimators' warnings tested; `compare.rst` and `results.md` §7 amended with
 the decision-log row; a changelog line; gates dev.
 
-### W8.30 — The star-disc twin's IRS noise model, and its stale runs [M; Opus] (drafted 2026-12-26 from Peter's rulings of 2026-12-25 on PRs #99 and #90; one part HELD)
+### W8.30 — The star-disc twin's IRS noise model, and its stale runs [M; Opus] (drafted 2026-12-25 from Peter's rulings of 2026-12-25 on PRs #99 and #90; one part HELD)
 W8.10 puts HD 105's real IRS spectrum into the star-disc twin, but not as
 legacy fits it: legacy gives each chunk a scale with a `norm(0, 0.01)` prior
 on its base-10 logarithm (about 2.3 per cent), the weight of a correlated
@@ -5405,7 +5405,7 @@ the two twins that move re-pinned with their reasons; `migrating.rst` and,
 if the reading confirms it, one `legacy.rst` note; a changelog line; gates:
 the examples leg in dev, torch and jax, and the docs build.
 
-### W8.31 — `reading_the_diagnostics.rst`: the wide-GP example re-run to convergence [S; Sonnet] (drafted 2026-12-26 from Peter's ruling of 2026-12-25 on PR #94)
+### W8.31 — `reading_the_diagnostics.rst`: the wide-GP example re-run to convergence [S; Sonnet] (drafted 2026-12-25 from Peter's ruling of 2026-12-25 on PR #94)
 The page's gross case quotes a power law with a permissive GP from the
 user-journeys memo's Appendix B.2: an index of 0.9 ± 1.0 and a GP of 0.033
 Jy at 9.4 µm from the optimiser, 0.022 Jy at 7.1 µm from the prior start
@@ -5430,7 +5430,7 @@ committed script and its stated budget; the docstring of
 alternative text agreeing with what the figure shows; no other section's
 numbers changed; gates: the docs build.
 
-### W8.32 — The derived groups on an image dataset [S; Sonnet] (drafted 2026-12-26 from Peter's ruling of 2026-12-25 on PR #96)
+### W8.32 — The derived groups on an image dataset [S; Sonnet] (drafted 2026-12-25 from Peter's ruling of 2026-12-25 on PR #96)
 `add_residuals` raises on an `Image` dataset, whose row is flat while its
 stored axes are two, and `add_posterior_predictive` allocates in the same
 way and raises too; W8.19's `add_predictions` handles the case and has an
@@ -5449,7 +5449,7 @@ row for each remaining derived group; the plots that read these groups
 either draw an image or refuse it by name; one-dimensional results
 byte-identical before and after; a changelog line; gates dev.
 
-### W8.33 — `component=` applied to the complex datasets only [S; Sonnet] (drafted 2026-12-26 from Peter's ruling of 2026-12-25 on the review of PR #96, N2)
+### W8.33 — `component=` applied to the complex datasets only [S; Sonnet] (drafted 2026-12-25 from Peter's ruling of 2026-12-25 on the review of PR #96, N2)
 A joint fit of visibilities and a real dataset cannot have a derived group
 covering both: without `component=` the complex dataset is refused, with it
 the real one is, and two calls replace each other's group. `component=` is
@@ -5474,7 +5474,7 @@ label ends in `_real`; single-kind problems byte-identical before and after;
 `results.md` §7 amended with the decision-log row; a changelog line; gates
 dev.
 
-### W8.34 — A custom install command on `OptionalDependencyError` [S; Sonnet] (drafted 2026-12-26 from Peter's ruling of 2026-12-25 on PR #97)
+### W8.34 — A custom install command on `OptionalDependencyError` [S; Sonnet] (drafted 2026-12-25 from Peter's ruling of 2026-12-25 on PR #97)
 The core `OptionalDependencyError` ends with either an ampere extra or
 `pip install <package>`. For numpyro's `nested` method both are wrong (no
 extra provides it, and a bare `pip install jaxns` installs a version
@@ -5533,7 +5533,7 @@ phase. The §4 additions (W8.0, W8.2, W8.7) each carry their decision-log
 row and conformance rows in their PR; W8.3 is a memo and W8.4 lands its
 row.
 
-**The follow-ups, W8.20–W8.34** (drafted 2026-12-26 from Peter's rulings on
+**The follow-ups, W8.20–W8.34** (drafted 2026-12-25 from Peter's rulings on
 PRs #90–#101; dispatched on his word, two agents at a time as above). Each
 waits for the PR its **Depends** names; the PRs themselves are stacked (#90
 before #92, #93 and #94; #93 before #99; #94 before #96, then #100, then
