@@ -90,7 +90,7 @@ def read_cassis(
     path: str | os.PathLike[str],
     *,
     module: str | None = None,
-    mask_flags: Sequence[str] = FLAG_COLUMNS,
+    mask_flags: Sequence[str] = ("status", "flag2", "flag3"),
 ) -> Spectrum:
     """Read a CASSIS low-resolution IRS file into a :class:`~ampere.core.Spectrum`.
 
@@ -122,21 +122,43 @@ def read_cassis(
     per-sample error bar does not.
 
     **Masks.** ``True`` excludes a sample. A sample is masked when any of the
-    columns named in ``mask_flags`` is non-zero (by default all of ``status``,
-    ``flag1``, ``flag2`` and ``flag3``), or its value or uncertainty is not
-    finite, or its uncertainty is not positive. A masked sample's value and
-    uncertainty are replaced by the placeholders ``0`` and ``1``. **The default
-    is strict and can remove much of a spectrum**: in the file ampere tests with,
-    ``flag1`` is 1 or 2 on 91 of 387 rows (about a quarter), which otherwise
-    look as good as their neighbours (their uncertainties are simply larger). The file says
-    nothing about what each value means; ``mask_flags=("status", "flag2",
-    "flag3")`` keeps those samples. ``mask_flags=()`` masks on no flag. The raw
-    flags are kept per sample in ``extra_coords`` whatever is masked.
+    columns named in ``mask_flags`` is non-zero (by default ``status``,
+    ``flag2`` and ``flag3``, **not** ``flag1``), or its value or uncertainty is
+    not finite, or its uncertainty is not positive. A masked sample's value and
+    uncertainty are replaced by the placeholders ``0`` and ``1``.
+    ``mask_flags=()`` masks on no flag. The raw flags are kept per sample in
+    ``extra_coords`` whatever is masked.
+
+    **What the flags mean.** The files do not say, and no column documentation
+    was found; the meanings here are read from the CASSIS pipeline's source
+    (``CASSIS_v7`` in <https://gitlab.com/cassisjuice/pipeline>).
+
+    * ``flag1``, a caution on a sample the pipeline has kept and corrected. In
+      ``cassis_combine_spectra_wavsamp.pro`` the two nod spectra are compared;
+      where their difference is an outlier, the flux is re-weighted towards the
+      nod closer to its own smoothed spectrum, and ``flag1`` records which:
+      ``1`` for the first nod (the second is suspect), ``2`` for the second.
+      The nod difference enters the systematic uncertainty, so these samples
+      carry larger error bars. Lebouteiller et al. (2011, ApJS 196, 8) describe
+      the correction: "Pixels are corrected accordingly to their relative
+      discrepancy". ``cassis_combine_spectra.pro`` also sets ``flag1 = 1`` on a
+      whole module when only one nod is used (the other contaminated, much
+      worse or missing).
+    * ``flag2``: ``cassis_combine_spectra_fullsampling.pro`` sets it to 1 where
+      it discards one nod's outlying pixel (the interleaved, "fully sampled"
+      product); it is zero in the two files looked at.
+    * ``flag3``: no defining source was found; it is zero in the two files.
+    * ``status``: the Spitzer IRS Instrument Handbook (6.5.5) defines a
+      spectrum's status flag as the bitwise OR of the contributing pixels' mask
+      bits, some of them fatal; it is zero in the two files.
+
+    In HD 105's file ``flag1`` is 1 or 2 on 91 of 387 rows (about a quarter).
+    ``mask_flags=("status", "flag1", "flag2", "flag3")`` masks them too.
 
     **``mask_flags`` changes values, not only the mask.** It also decides which
     sample is kept where two orders share a wavelength, because an unmasked one
-    wins. With the default, four wavelengths of HD 105's file carry the bonus
-    order's value and uncertainty where ``mask_flags=()`` gives the nominal
+    wins. With ``flag1`` included, four wavelengths of HD 105's file carry the
+    bonus order's value and uncertainty where the default gives the nominal
     order's.
 
     **What is kept.** ``extra_coords`` carry ``module``, ``order``, ``status``,

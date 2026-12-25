@@ -35,7 +35,6 @@ __all__ = [
     "CSV",
     "DATA_DIR",
     "IRS_FILE",
-    "IRS_MASK_FLAGS",
     "LIBRARY_FILTERS",
     "LIMIT_NAMES",
     "MARSHALL",
@@ -59,11 +58,6 @@ VOTABLE = DATA_DIR / "HD105_SED.vot"
 CSV = DATA_DIR / "HD105_SED.csv"
 #: The Spitzer IRS spectrum (AOR 5295616), the file the legacy script reads.
 IRS_FILE = DATA_DIR / "cassis_yaaar_spcfw_5295616t.fits"
-
-#: The flags that mask a sample of :data:`IRS_FILE`. ``flag1`` is left out: it is
-#: 1 or 2 on about a quarter of the rows (91 of 387), which the legacy script
-#: fits and which look as good as their neighbours (see :func:`~ampere.spectroscopy.read_cassis`).
-IRS_MASK_FLAGS: tuple[str, ...] = ("status", "flag2", "flag3")
 
 #: The CSV's filter codes (the legacy's short names) for its two flagged rows,
 #: by the twin's names: SPIRE 500 micron is the bundled ``HERSCHEL_SPIRE_PLW``
@@ -167,9 +161,10 @@ def read_irs(path: Path | str = IRS_FILE) -> list[Spectrum]:
     """The Short-Low and Long-Low spectra of a CASSIS file, in that order.
 
     Read with :func:`~ampere.spectroscopy.read_cassis`, which keeps one sample
-    where two orders share a wavelength, masking on :data:`IRS_MASK_FLAGS`.
+    where two orders share a wavelength, with its default mask flags (``flag1``
+    does not mask).
     """
-    return [read_cassis(path, module=name, mask_flags=IRS_MASK_FLAGS) for name in ("SL", "LL")]
+    return [read_cassis(path, module=name) for name in ("SL", "LL")]
 
 
 def observe(

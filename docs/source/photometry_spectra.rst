@@ -420,14 +420,17 @@ datasets if you want a calibration scale of their own for each, which is what
 the star-disc twin (``examples/star_disc``) does with HD 105's spectrum. The
 header's AOR key is in ``meta["aorkey"]``.
 
-**Check what the flags remove.** By default a non-zero ``status``, ``flag1``,
-``flag2`` or ``flag3`` masks a sample, and ``meta["n_masked"]`` says how many.
-In HD 105's file ``flag1`` is set on 91 of 387 rows (about a quarter), which
-look as good as the rest, and the twin passes
-``mask_flags=("status", "flag2", "flag3")`` to keep them. ``mask_flags`` changes
-values as well as the mask: since an unmasked sample wins at a shared
-wavelength, the default takes four of HD 105's samples from the bonus order
-where ``mask_flags=()`` takes them from the nominal one. The uncertainties are
+**What the flags mask.** By default a non-zero ``status``, ``flag2`` or
+``flag3`` masks a sample, and ``meta["n_masked"]`` says how many. ``flag1`` does
+not: in the CASSIS pipeline's source it marks a sample whose two nods disagreed
+and which was corrected towards one of them (values 1 and 2 say which), with the
+nod difference added to its uncertainty, or a module taken from a single nod. It
+is set on 91 of the 387 rows of HD 105's file (about a quarter). Add it with
+``mask_flags=("status", "flag1", "flag2", "flag3")`` for a stricter selection;
+this changes values as well as the mask, since an unmasked sample wins at a
+shared wavelength, and four of HD 105's samples are then taken from the bonus
+order. :func:`~ampere.spectroscopy.read_cassis` gives each flag's meaning and
+source. The uncertainties are
 ``error (RMS+SYS)``, the linear sum (not the quadrature sum) of the statistical
 and systematic columns; the calibration offset column is not read, so put a
 :class:`~ampere.backends.reference.CalibrationScale` on each module.

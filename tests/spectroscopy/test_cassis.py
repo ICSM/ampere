@@ -182,9 +182,16 @@ class TestTheRoundTrip:
         assert len(shared) == N_SHARED
         assert np.all(order[np.isin(axis, shared)] != 3)
 
-    def test_the_flags_mask_by_default(self, sample: Path, table: np.ndarray) -> None:
-        assert np.any(table[:, 11:15] != 0, axis=1).sum() == N_FLAGGED_ROWS
+    def test_flag1_does_not_mask_by_default(self, sample: Path) -> None:
         spectrum = read_cassis(sample)
+        assert spectrum.meta["mask_flags"] == ["status", "flag2", "flag3"]
+        assert spectrum.meta["n_masked"] == spectrum.meta["n_flagged"] == 0
+        assert not spectrum.mask.any()
+        assert np.any(np.asarray(spectrum.extra_coords["flag1"]) != 0)
+
+    def test_every_flag_masks_when_asked(self, sample: Path, table: np.ndarray) -> None:
+        assert np.any(table[:, 11:15] != 0, axis=1).sum() == N_FLAGGED_ROWS
+        spectrum = read_cassis(sample, mask_flags=FLAG_COLUMNS)
         flag = np.asarray(spectrum.extra_coords["flag1"])
         assert np.array_equal(spectrum.mask, flag != 0)
         assert spectrum.meta["n_masked"] == spectrum.meta["n_flagged"] == spectrum.mask.sum()

@@ -75,7 +75,7 @@ The data
   :func:`~ampere.spectroscopy.read_cassis` by :func:`.generators.read_irs`,
   each with ``Resample``, a ``CalibrationScale`` and independent noise. Where
   two orders share a wavelength one sample is kept, and ``flag1`` does not mask
-  (:data:`.generators.IRS_MASK_FLAGS`), so the fit sees every sample the legacy
+  (the reader's default), so the fit sees every sample the legacy
   reads bar those repeats. ``--irs PATH`` reads another file of the same kind;
   ``--no-irs`` leaves the spectrum out. Under ``--synthetic`` the fluxes are
   replaced by the model at the truth with noise at the file's uncertainties.
