@@ -5533,6 +5533,55 @@ phase. The §4 additions (W8.0, W8.2, W8.7) each carry their decision-log
 row and conformance rows in their PR; W8.3 is a memo and W8.4 lands its
 row.
 
+**The follow-ups, W8.20–W8.34** (drafted 2026-12-26 from Peter's rulings on
+PRs #90–#101; dispatched on his word, two agents at a time as above). Each
+waits for the PR its **Depends** names; the PRs themselves are stacked (#90
+before #92, #93 and #94; #93 before #99; #94 before #96, then #100, then
+#101; #91 before #95). Items that edit the same file run one after another:
+**W8.20**, **W8.21**, **W8.22** (`ampere/core/foreign.py`), in that order;
+**W8.32** then **W8.33** (`ampere/results/derived.py`); **W8.24**, **W8.27**
+and **W8.29** (`ampere/results/compare.py`), in any order, with **W8.23**
+after them if its licence and lock questions are still open. **W8.29** goes
+after **W8.28**'s derivation is known, or is accepted as possibly temporary.
+The rest (**W8.25**, **W8.26**, **W8.28**, **W8.30**, **W8.31**, **W8.34**)
+fill any slot; **W8.30**'s re-runs are long and want a free machine. The
+changelog and the decision-log table are touched by most of them, so expect
+small conflicts there and keep both sides. Which of them `1.0.0b3` waits for
+is W8.15's **Depends**: Peter's to say.
+
+**Held by Peter — recorded here, not items, not to be started without his
+word** (2026-12-25):
+
+- **(A) Five photometry changes left from PR #93 (W8.5).** (i) Declaring
+  `h5py`, which the package imports, in `[project.dependencies]`: agreed in
+  itself, stopped by the lock question — `pixi lock` on pixi 0.82.0 also
+  reformats `pixi.lock` (a `virtual-packages` block, `.` to `./`), and Peter
+  is to say whether that may be committed or the lock is regenerated with
+  the pixi that wrote it. (ii) The star-disc example moved from
+  `HERSCHEL_PACS_BLUE/GREEN/RED` to `HERSCHEL_PACS_70/100/160`, essentially
+  the same curves with the right detector flag; the wrong one costs 2.1, 2.6
+  and 4.9 per cent for a Rayleigh–Jeans source, so its PACS fluxes change.
+  (iii) A warning in `from_pyphot` for those three wrongly flagged names.
+  (iv) The WISE example in `photometry_spectra.rst` reworded: the bundle's
+  and the SVO's detector flags differ and both are right, each for its own
+  curve, and the fluxes agree to 0.2 per cent. (v) The two uncommitted
+  fixture paths, `tests/data/svo/` and `tests/data/hd105_vizier_sed.vot`,
+  into `.gitignore`.
+- **(B) A real CASA `exportuvfits` file for W8.12.** No file written by CASA
+  has been read by `read_uvtable`, so the phase sign and the layout of
+  several spectral windows are untested on one. **PR #98 is not to be merged
+  until such a file has been read and checked** against the docs' checklist.
+  The orchestrator has offered to make one with CASA's pip packages in a
+  scratch environment and its public test data.
+- **(C) The fragile SBI tests.** `tests/inference/test_sbi.py`'s
+  `TestNPERecoversTheJointPosterior` fails on some of CI's runners with
+  byte-identical numbers and passes on others, and
+  `TestAmortisationOverTheObservationContext::test_it_stays_calibrated_at_a_rescale_the_prior_covers`
+  fails on the development machine and passes on CI. Peter ruled "measure
+  first": a run of about ten seeds at the present and larger budgets is in
+  progress, and the budget or the tolerance is set from its spread. No
+  tolerance is loosened before that.
+
 **Decisions for Peter (D1–D12).** Each with a recommendation; the
 reasoning is the horizon memo's §11 and the user-journeys memo's §5–§6.
 
