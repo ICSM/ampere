@@ -26,7 +26,7 @@ from ampere.core import (
     TransformationError,
     negotiate,
 )
-from ampere.core.foreign import callable_identity, foreign_callables
+from ampere.core.foreign import ForeignDerivativeError, callable_identity, foreign_callables
 from ampere.results.provenance import model_fingerprint
 
 GRID = np.array([1.0, 2.0, 4.0])
@@ -365,3 +365,96 @@ def test_a_routine_on_an_instrument_step_is_identified_by_a_buffer_only() -> Non
     first, second = hashes(Routine(single, 1.0)), hashes(Routine(double, 2.0))
     assert first[0] != second[0]
     assert first[1] != second[1]
+
+
+def float32_inside(grid: Any, norm: float) -> Any:
+    """What a single-precision Fortran routine behind a float64 wrapper does."""
+    inner = np.float32(norm) * grid.astype(np.float32) ** np.float32(0.37)
+    return inner.astype(np.float64)
+
+
+def times(grid: Any, norm: float) -> Any:
+    return norm * grid
+
+
+def saturated(grid: Any, norm: float) -> Any:
+    return min(norm, 1.0) * grid
+
+
+def differenced(fn: Any, step: float, **kwargs: Any) -> ForeignFunction:
+    return ForeignFunction(fn, ["norm"], jacobian="finite-difference", step=step, **kwargs)
+
+
+def slope(call: ForeignFunction, value: Any) -> np.ndarray:
+    """``d output / d norm`` at *value*, or at each of a stack of them."""
+    values = np.asarray(value, dtype=np.float64)
+    grid = GRID.reshape((1,) * values.ndim + GRID.shape)
+    return call.host_jacobian((1, 0), (True,), None, grid, values)[0]
+
+
+class TestAStepTheRoutineCannotUse:
+    """A finite difference that carries no information says so (W8.0)."""
+
+    def test_float32_internals_warn_rather_than_give_a_silent_zero(self) -> None:
+        call = differenced(float32_inside, 1e-6)
+        with pytest.warns(UserWarning, match="ampere: .*float32_inside.*'norm'.*step") as caught:
+            assert not slope(call, 60.0).any()
+        text = str(caught[0].message)
+        for part in ("does not depend on", "float32", "larger step=", "jacobian="):
+            assert part in text
+
+    def test_it_warns_once_per_parameter_per_function(self) -> None:
+        def flat(grid: Any, norm: float, index: float) -> Any:
+            return np.ones_like(grid)
+
+        def gradient(call: ForeignFunction) -> None:
+            call.host_jacobian((1, 0, 0), (True, True), None, GRID, 2.0, 3.0)
+
+        for _ in range(2):  # a second function has its own say
+            call = ForeignFunction(flat, ["norm", "index"], jacobian="finite-difference", step=1e-3)
+            with pytest.warns(UserWarning, match="did not respond") as caught:
+                gradient(call)
+                gradient(call)
+            assert ["'norm'" in str(w.message) for w in caught] == [True, False]
+            assert ["'index'" in str(w.message) for w in caught] == [False, True]
+
+    def test_one_flat_row_of_a_stack_and_one_flat_element_warn(self) -> None:
+        with pytest.warns(UserWarning, match="did not respond"):
+            found = slope(differenced(saturated, 1e-3), [0.5, 2.0])
+        np.testing.assert_allclose(found[0], GRID)
+        assert not found[1].any()
+
+        def first_only(grid: Any, coefficients: Any) -> Any:
+            return coefficients[0] * grid
+
+        call = ForeignFunction(
+            first_only, ["coefficients"], jacobian="finite-difference", step=1e-3
+        )
+        with pytest.warns(UserWarning, match=r"coefficients\[1\]"):
+            call.host_jacobian((1, 1), (True,), None, GRID, np.array([1.0, 2.0]))
+
+    def test_a_routine_that_responds_anywhere_does_not_warn(self) -> None:
+        def one_point(grid: Any, norm: float) -> Any:
+            return np.where(grid == GRID[0], norm, 1.0)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            np.testing.assert_allclose(slope(differenced(one_point, 1e-3), 2.0), [1.0, 0.0, 0.0])
+
+    @pytest.mark.parametrize("value", [1e12, [1.0, 1e12]])
+    def test_a_step_below_the_values_rounding_raises(self, value: Any) -> None:
+        with pytest.raises(ForeignDerivativeError, match="larger step") as caught:
+            slope(differenced(times, 1e-5), value)
+        text = str(caught.value)
+        assert "'norm'" in text and "1000000000000.0" in text and "1e-05" in text
+
+    def test_a_point_that_has_already_failed_is_not_blamed_on_the_step(self) -> None:
+        """A diverging trajectory scores -inf; its step has nothing left to destroy."""
+
+        def overflows(grid: Any, norm: float) -> Any:
+            return np.full(grid.shape, np.inf) if norm > 1e6 else norm * grid
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            found = slope(differenced(overflows, 1e-3), [1e300, np.inf, np.nan])
+        assert np.isnan(found).all()
