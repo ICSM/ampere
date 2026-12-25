@@ -481,7 +481,8 @@ Before any fit, the retraining step of the probe compares, on every held-out
 node, the true spectrum's projection onto the retrained basis with the
 head's prediction, in units of the head's own predictive standard deviation
 (nugget included). If the head's variance were the right error model those
-ratios would have unit rms. **[run]** (§8.2):
+ratios (z, one per node and component) would have unit rms and would be
+independent across components. **[run]** (§8.2):
 
 | Hold-out | Held-out nodes | Weight errors over the head's σ, rms (worst component) | Share of held-out residual variance inside the basis (pooled; lowest single node) |
 | --- | --- | --- | --- |
@@ -490,30 +491,77 @@ ratios would have unit rms. **[run]** (§8.2):
 
 Two consequences, both for route 3b:
 
-1. **The scales are too small by a factor of two to five, unevenly across
-   components.** Carried raw, the coefficients' prior is too tight and the
-   fourth row of the probe is predicted to under-cover. This is the item's
-   "what only the twin can show is whether a GP head's own variance is
-   calibrated enough to be the error model" answered ahead of the fits: on
-   these two hold-outs, it is not. Both hold-outs are harsher than the shipped
-   emulator on their axis, and a GP whose length scales sit on floors set by
-   the grid spacing (`train_emulator.py:82–93`) is known to be over-confident
-   between nodes, so the size of the factor is a property of this emulator;
-   the direction is the general lesson.
+1. **The variance is wrong in a way one factor per component does not
+   repair.** The pooled figures hide the structure, which the review of
+   2026-12-25 brought out; its scripts were re-run for this revision and the
+   numbers below reproduce (§A.4) **[run]**. The per-component rms z spans 0.39
+   to 5.32 over the two hold-outs' twenty components, four of them below one,
+   so "too small" describes the pooled value and the worst components, not
+   all of them.
+   - *On `teff-alternate` the failure is a region of the box, not a set of
+     components.* The six nodes at 5100 K have rms z 8.68; the other twelve
+     Teff values (six nodes each) have 0.33 to 1.66, and 0.33 to 0.79 from
+     5900 K upwards, where the head's σ is too *large*. The worst 10 % of the
+     78 nodes carry 91 % of the sum of z²; the median |z| is 0.40 and 79 % of
+     the |z| are below one.
+   - *Per-component factors leave both errors in place.* Fitted on the 72
+     nodes with Teff strictly inside the range and scored on the same nodes —
+     **in-sample, so optimistic** — with no factor below one, they leave rms z
+     2.77 at 5100 K (6 nodes) and 0.45 elsewhere (66 nodes); 68 % of the nodes
+     then have an rms z below 0.5.
+   - *The errors are correlated across components.* On `logg45` (48 interior
+     nodes) the off-diagonal Spearman correlations of z have an rms of 0.43
+     against 0.14 expected of independent components, with a maximum of 0.87,
+     and the two leading eigenvalues of z's covariance carry 75 % of its
+     trace. On `teff-alternate` (72 nodes) the figures are 0.26 against 0.12, a
+     maximum of 0.57, and 93 % — the last driven in part by the 5100 K nodes.
+     Independent `norm(0, 1)` coefficients with a scale each can get the
+     marginals right and the joint distribution wrong.
+   - *On `logg45` the head's σ hardly depends on the input.* It varies by a
+     factor of 1.00 to 1.14 over the held-out nodes, and for the three leading
+     components the nugget's standard deviation is 86 to 92 % of it: there
+     "the predictive standard deviation at θ" is close to the training jitter.
+     For the other seven the share is 4 to 75 %, so the jitter is not the
+     whole account. The largest z on this hold-out are at 7400 and 7600 K (rms
+     4.41 and 4.14, two nodes each): here too the failure is uneven over the
+     box.
+
+   The sizes rest on 48 and 72 nodes, two emulators and factors fitted
+   in-sample; the direction is what is robust. Both hold-outs are harsher than
+   the shipped emulator on their axis, and a GP whose length scales sit on
+   floors set by the grid spacing (`train_emulator.py:82–93`) can be expected
+   to be over-confident between nodes, so none of the sizes carries over to
+   another emulator. This is the item's "what only the twin can show is
+   whether a GP head's own variance is calibrated enough to be the error
+   model" answered ahead of the fits: on these two hold-outs, it is not.
 2. **About a tenth of the residual is not in the basis at all**, and for
    single nodes most of it is not. The head's covariance cannot describe
    that part however it is scaled.
 
-Hence the form recommended for W8.4 (D8) **[proposal]**: the head's
-predictive standard deviation multiplied, per component, by an inflation
-factor measured on held-out nodes at training (cross-validated; never below
-one), plus a few residual modes (route 3a) fitted to what is left outside the
-basis — and, because both are estimated from a finite held-out set, one
-fitted amplitude on the lot as the conservative option, which is the
-"obvious refinement… untested" of `design_intake_memo.md` §2.1a. The probe
-script carries that last option at example level as a fifth error model,
-`coefficients-scaled` (one `lognorm(0.75)` parameter about one multiplying
-every scale), outside the item's four and outside the default run.
+Hence what is ruled for W8.4 (D8): the head's variance is **not used raw** —
+it is calibrated on held-out nodes — and a few residual modes (route 3a) are
+added for what is left outside the basis. **The shape of the calibration is
+not fixed here.** W8.4's study chooses among three, and reports calibration by
+region of the box as well as pooled:
+
+- **per-component factors** on `s_k(θ)` — the cheapest, and on the evidence
+  above unlikely to be enough on its own;
+- **a full K × K held-out factor**, `weights = mean(θ) + S(θ) L e` with S the
+  diagonal of the head's deviations and L a Cholesky factor of z's held-out
+  covariance — it carries the correlations, not the dependence on the input;
+- **an input-dependent correction**, a scale that varies over the box — the
+  only one of the three that addresses the 5100 K nodes, and the one that asks
+  most of a small held-out set.
+
+A single fitted amplitude multiplying every scale is not a fourth
+calibration. It is informed only through the coefficients the data constrain,
+and in the smoke test seven of the ten had their priors for posteriors (§8.4),
+so it will mostly return its own prior: in effect a heavier-tailed prior on
+the coefficients. The probe's fifth error model, `coefficients-scaled` (one
+`lognorm(0.75)` parameter about one multiplying every scale), is that option at
+example level. It is outside the item's four and in the run by D8's ruling;
+what it can show is whether a heavier tail is enough, not whether a
+calibration works.
 
 ### 4.5 Which route is the default, and when
 
@@ -735,8 +783,9 @@ a target dataset. The contract leaves the room: a batch of chosen θ is
 simulated through `values=`, written as a set of its own (§6.1) and the
 emulator retrained from all sets. **[proposal]** W8.4 trains in one round;
 the acquisition loop is a follow-on item (D13), and §4.4 is a caution for it —
-a variance that is too small by a factor of two to five is a poor
-acquisition score until it is calibrated.
+a variance that is 8.7 predictive standard deviations wrong in one corner of
+the box and too large over most of the rest sends the acquisition to the
+wrong places until it is calibrated by region.
 
 ## 7. The budgeting rules
 
@@ -1311,3 +1360,38 @@ teff-alternate: 78 training and 78 held-out nodes, 10 components, length-scale f
   held-out residual variance inside the basis: pooled 0.915, median node 0.871, lowest node 0.435
   weight errors over the head's predictive sigma: rms 2.54; per component 0.83 1.21 2.34 2.95 3.45 1.66 0.76 5.32 0.39 2.06
 ```
+
+### A.4 The review's calibration scripts, re-run
+
+The two scripts are the reviewer's and are not in the repository
+(`~/.cache/ampere-gates/w83-memo-review/zcheck.py` and `zcheck2.py`); they read
+the files §A.3's run left under `~/.cache/ampere-emulator-probes/`. Re-run from
+this worktree on 2026-12-25, a few seconds each; an excerpt:
+
+```
+$ pixi run --frozen -e dev python zcheck.py
+logg45: all nodes 52, rms z 2.16; Teff strictly inside 48
+  per component 1.27 1.79 2.10 1.26 0.94 3.10 2.75 3.72 1.40 1.48
+  Teff 7400 n 2 rms z 4.41; Teff 7600 n 2 rms z 4.14
+  sigma_k max/min across nodes 1.13 1.14 1.11 1.03 1.03 1.05 1.00 1.02 1.00 1.00
+  nugget sd / median predictive sd 0.92 0.90 0.86 0.42 0.43 0.75 0.19 0.60 0.16 0.04
+teff-alternate: all nodes 78, rms z 2.54; Teff strictly inside 72
+  per component 0.83 1.21 2.34 2.95 3.45 1.66 0.76 5.32 0.39 2.06
+  share of sum z^2 from top 10% of nodes 0.91, median |z| 0.40, |z|<1 0.79
+  rms z by Teff (6 nodes each): 5100 8.68, 5300 1.66, 5500 1.18, 5700 0.95, 5900 0.53, 6100 0.67,
+    6300 0.75, 6500 0.36, 6700 0.37, 6900 0.33, 7200 0.61, 7600 0.79, 8000 0.73
+$ pixi run --frozen -e dev python zcheck2.py
+logg45: factors 1.30 1.85 2.16 1.26 1.00 3.20 2.70 3.61 1.41 1.39 (in-sample, floored at one)
+  after: Teff<=5100 1.29 (n 2), elsewhere 0.98 (n 46)
+  Spearman cross-component rms 0.43, max 0.87, independent expectation 0.14
+  eigenvalues of cov(z) 20.54 9.58 6.87 1.73 0.76 0.37 0.23 0.14 0.06 0.03, top two 0.75
+  objects at 5100 K: 1 of 32
+teff-alternate: factors 1.00 1.24 2.44 3.07 3.59 1.73 1.00 5.54 1.00 2.13 (in-sample, floored at one)
+  after: Teff<=5100 2.77 (n 6), elsewhere 0.45 (n 66); nodes with rms z<0.5 0.68
+  Spearman cross-component rms 0.26, max 0.57, independent expectation 0.12
+  eigenvalues of cov(z) 54.84 6.89 2.20 0.87 0.56 0.39 0.29 0.26 0.19 0.05, top two 0.93
+  objects at 5100 K: 2 of 32
+```
+
+The scripts' output is condensed above (their lines are longer); no number is
+altered.
