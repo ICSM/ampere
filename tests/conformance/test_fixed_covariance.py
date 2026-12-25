@@ -54,6 +54,13 @@ REALISATIONS = 24
 KERNEL = CovarianceSpec(KernelFamily.MATERN32, 0.15, 2.0)
 
 
+def given(matrix: Any) -> Any:
+    """*matrix*, or each block of it, in the unit of the containers squared."""
+    if isinstance(matrix, list):
+        return [block * FLUX_UNIT**2 for block in matrix]
+    return matrix * FLUX_UNIT**2
+
+
 def pair(
     residual: np.ndarray = RESIDUAL,
     sigma: np.ndarray | None = None,
@@ -96,14 +103,14 @@ class TestTheDensity:
     def test_a_known_covariance_is_multivariate_normal(
         self, backend: ConformanceBackend, tolerances: Tolerances
     ) -> None:
-        got = score(backend.fixed_covariance_noise(COVARIANCE), *pair())
+        got = score(backend.fixed_covariance_noise(given(COVARIANCE)), *pair())
         expected = st.multivariate_normal(np.zeros(SIZE), COVARIANCE).logpdf(RESIDUAL)
         assert got == pytest.approx(expected, abs=tolerances.exact)
 
     def test_the_containers_uncertainties_join_the_diagonal(
         self, backend: ConformanceBackend, tolerances: Tolerances
     ) -> None:
-        got = score(backend.fixed_covariance_noise(COVARIANCE), *pair(sigma=SIGMA))
+        got = score(backend.fixed_covariance_noise(given(COVARIANCE)), *pair(sigma=SIGMA))
         total = COVARIANCE + np.diag(SIGMA**2)
         expected = st.multivariate_normal(np.zeros(SIZE), total).logpdf(RESIDUAL)
         assert got == pytest.approx(expected, abs=tolerances.exact)
@@ -114,7 +121,7 @@ class TestTheDensity:
         blocks = [COVARIANCE[:3, :3], COVARIANCE[3:, 3:]]
         dense = COVARIANCE.copy()
         dense[:3, 3:] = dense[3:, :3] = 0.0
-        got = score(backend.fixed_covariance_noise(blocks), *pair())
+        got = score(backend.fixed_covariance_noise(given(blocks)), *pair())
         expected = st.multivariate_normal(np.zeros(SIZE), dense).logpdf(RESIDUAL)
         assert got == pytest.approx(expected, abs=tolerances.exact)
 
@@ -123,7 +130,7 @@ class TestTheDensity:
         self, backend: ConformanceBackend, sigma: np.ndarray | None, tolerances: Tolerances
     ) -> None:
         gp = backend.gp_noise(backend.kernel(KERNEL), backend.gp_solver(SolverKind.DENSE))
-        fixed = backend.fixed_covariance_noise(COVARIANCE)
+        fixed = backend.fixed_covariance_noise(given(COVARIANCE))
         total = COVARIANCE + covariance_matrix(KERNEL, GRID)
         if sigma is not None:
             total = total + np.diag(sigma**2)
@@ -139,7 +146,7 @@ class TestTheDensity:
     ) -> None:
         """Against ``scipy``'s multivariate t, and against the published form."""
         noise = backend.fixed_covariance_noise(
-            COVARIANCE, family="student_t", n_realisations=REALISATIONS
+            given(COVARIANCE), family="student_t", n_realisations=REALISATIONS
         )
         n, p = REALISATIONS, SIZE
         dense = st.multivariate_t(np.zeros(p), COVARIANCE * (n - 1) / (n - p), df=n - p)
@@ -159,7 +166,7 @@ class TestTheDensity:
         self, backend: ConformanceBackend, tolerances: Tolerances
     ) -> None:
         noise = backend.fixed_covariance_noise(
-            COVARIANCE, family="student_t", n_realisations=REALISATIONS
+            given(COVARIANCE), family="student_t", n_realisations=REALISATIONS
         )
         nu = REALISATIONS - SIZE
         scale = COVARIANCE * (REALISATIONS - 1) / nu
@@ -175,12 +182,12 @@ class TestTheDensity:
         struck = COVARIANCE.copy()
         struck[2, :] = struck[:, 2] = 0.0
         predicted, observed = pair(mask=mask)
-        got = score(backend.fixed_covariance_noise(struck), predicted, observed)
+        got = score(backend.fixed_covariance_noise(given(struck)), predicted, observed)
         inner = COVARIANCE[np.ix_(kept, kept)]
         expected = st.multivariate_normal(np.zeros(SIZE - 1), inner).logpdf(RESIDUAL[kept])
         assert got == pytest.approx(expected, abs=tolerances.exact)
         with pytest.raises(LikelihoodError, match=r"still names 1 masked sample\(s\) \(index 2\)"):
-            score(backend.fixed_covariance_noise(COVARIANCE), predicted, observed)
+            score(backend.fixed_covariance_noise(given(COVARIANCE)), predicted, observed)
 
 
 def native_problem(
@@ -206,7 +213,9 @@ CASES = ["matrix", "matrix+sigma", "matrix+gp", "student_t", "student_t+sigma"]
 
 def case(backend: ConformanceBackend, name: str) -> FittingProblem:
     estimated = {"family": "student_t", "n_realisations": REALISATIONS}
-    noise = backend.fixed_covariance_noise(COVARIANCE, **(estimated if "student" in name else {}))
+    noise = backend.fixed_covariance_noise(
+        given(COVARIANCE), **(estimated if "student" in name else {})
+    )
     if "gp" in name:
         noise = noise + backend.gp_noise(
             backend.kernel(KERNEL), backend.gp_solver(SolverKind.DENSE)
@@ -306,7 +315,9 @@ class TestOnAProblem:
         self, backend: ConformanceBackend, tolerances: Tolerances
     ) -> None:
         """Complex data: each component has the matrix, and the two are independent."""
-        likelihood = Likelihood(ComplexGaussianFamily(), backend.fixed_covariance_noise(COVARIANCE))
+        likelihood = Likelihood(
+            ComplexGaussianFamily(), backend.fixed_covariance_noise(given(COVARIANCE))
+        )
         grid = GRID * COORDINATE_UNIT
         values = 1.0 + RESIDUAL + 0.5j * RESIDUAL[::-1]
         observed = VisibilitySet(GRID, GRID[::-1], grid, values * FLUX_UNIT)
@@ -423,7 +434,7 @@ class TestCoverageOnAnAzimuthalAverage:
                 hits += np.abs(posterior @ gradient) < np.sqrt(np.diag(posterior))
             return hits / len(profiles)
 
-        exact = coverage(backend.fixed_covariance_noise(covariance), None)
+        exact = coverage(backend.fixed_covariance_noise(given(covariance)), None)
         diagonal = coverage(backend.independent_noise(), naive)
         # The binomial error at 400 maps is 0.023.
         assert np.all(np.abs(exact - 0.683) < 0.08), exact

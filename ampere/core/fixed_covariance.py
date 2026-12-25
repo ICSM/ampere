@@ -468,8 +468,10 @@ class FixedCovarianceNoise(NoiseModel):
     unit *as the container stands when it is scored*, and nothing can check that.
     Converting the container afterwards with
     :meth:`~ampere.core.FunctionSamples.to_unit` leaves such a matrix wrong by
-    the conversion factor squared, silently: from Jy to mJy, by a million. A
-    ``Quantity`` is refused by name instead, so give the matrix as one.
+    the conversion factor squared: from Jy to mJy, by a million. So a matrix of
+    plain numbers on a container that has a unit raises a ``UserWarning``, once
+    per noise model. A ``Quantity`` is checked, and refused by name if the unit
+    is wrong, so give the matrix as one.
 
     **Row order.** A container built by ``from_unsorted`` sorted its samples, and
     the matrix cannot have followed. Such a container keeps the permutation in
@@ -504,7 +506,7 @@ class FixedCovarianceNoise(NoiseModel):
     >>> import astropy.units as u
     >>> from ampere.core import GaussianFamily, Likelihood, Spectrum
     >>> data = Spectrum([1.0, 2.0] * u.um, [1.0, 2.0] * u.Jy)
-    >>> noise = FixedCovarianceNoise([[0.04, 0.03], [0.03, 0.04]])
+    >>> noise = FixedCovarianceNoise([[0.04, 0.03], [0.03, 0.04]] * u.Jy**2)
     >>> likelihood = Likelihood(GaussianFamily(), noise)
     >>> round(likelihood.log_prob(data.with_values([1.1, 2.1]), data), 6)
     1.651481
@@ -563,6 +565,7 @@ class FixedCovarianceNoise(NoiseModel):
             for i, block in enumerate(blocks)
         )
         self._unit = unit
+        self._warned_unitless = False
         self._factors = tuple(factors)
         edges = np.cumsum([0, *(block.shape[0] for block in blocks)])
         self._slices = tuple(slice(int(a), int(b)) for a, b in itertools.pairwise(edges))
@@ -684,6 +687,7 @@ class FixedCovarianceNoise(NoiseModel):
                 f"{observed.unit**2}. Convert it with .to(...)."
             )
         self._check_order(observed)
+        self._warn_unitless(observed)
         self._refuse_masked(np.asarray(observed.valid).ravel())
         if observed.uncertainty is None:
             return
@@ -699,6 +703,27 @@ class FixedCovarianceNoise(NoiseModel):
                 UserWarning,
                 stacklevel=2,
             )
+
+    def _warn_unitless(self, observed: FunctionSamples) -> None:
+        """Warn, once, that a matrix without a unit is read in the container's."""
+        unit = observed.unit
+        if (
+            self._warned_unitless
+            or self._unit is not None
+            or unit is None
+            or unit.physical_type == "dimensionless"
+        ):
+            return
+        self._warned_unitless = True
+        warnings.warn(
+            f"ampere.FixedCovarianceNoise: the covariance matrix has no unit and is being read "
+            f"as ({unit})**2, the square of the observed {type(observed).__name__}'s unit. "
+            f"Converting the container to another unit afterwards would leave the matrix wrong "
+            f"by the conversion factor squared. Give the matrix as an astropy Quantity, for "
+            f"example matrix * u.Jy**2, so that its unit is checked.",
+            UserWarning,
+            stacklevel=3,
+        )
 
     def _check_order(self, observed: FunctionSamples) -> None:
         """Refuse a container that sorted its samples, unless the matrix was sorted with it."""
@@ -754,6 +779,7 @@ class FixedCovarianceNoise(NoiseModel):
 
     def retained_matrix(self, observed: FunctionSamples, retain: np.ndarray) -> np.ndarray:
         """The dense covariance of the retained samples."""
+        self._warn_unitless(observed)
         self._refuse_masked(retain)
         key = retain.tobytes()
         if self._cached_matrix is None or self._cached_matrix[0] != key:
@@ -763,6 +789,7 @@ class FixedCovarianceNoise(NoiseModel):
 
     def solver_for(self, observed: FunctionSamples, retain: np.ndarray) -> FixedCovarianceSolver:
         """The solver for *observed*'s uncertainties on the retained samples."""
+        self._warn_unitless(observed)
         sigma = self.sigma(observed, retain, {})
         key = (retain.tobytes(), sigma.tobytes())
         if self._cached_solver is None or self._cached_solver[0] != key:

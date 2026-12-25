@@ -8,6 +8,7 @@ one implementation only.
 from __future__ import annotations
 
 import pickle
+import re
 import warnings
 
 import astropy.units as u
@@ -66,6 +67,12 @@ def score(noise, residual=RESIDUAL, sigma=None) -> float:
     return likelihood.log_prob(predicted, observed)
 
 
+def fixed_noise(matrix, **declaration) -> FixedCovarianceNoise:
+    """The component with its matrix in Jy**2, the unit of every container here."""
+    given = [m * u.Jy**2 for m in matrix] if isinstance(matrix, list) else matrix * u.Jy**2
+    return FixedCovarianceNoise(given, **declaration)
+
+
 class TestRefusedMatrices:
     @pytest.mark.parametrize(
         ("matrix", "message"),
@@ -86,19 +93,19 @@ class TestRefusedMatrices:
 
     def test_the_wrong_number_of_samples(self) -> None:
         with pytest.raises(LikelihoodError, match="covers 2 samples but the observed Spectrum has"):
-            score(FixedCovarianceNoise(np.eye(2)))
+            score(fixed_noise(np.eye(2)))
 
     def test_the_wrong_unit(self) -> None:
-        assert score(FixedCovarianceNoise(COVARIANCE * u.Jy**2)) == score(
-            FixedCovarianceNoise(COVARIANCE)
-        )
+        with pytest.warns(UserWarning, match="has no unit"):
+            plain = score(FixedCovarianceNoise(COVARIANCE))
+        assert score(FixedCovarianceNoise(COVARIANCE * u.Jy**2)) == plain
         with pytest.raises(LikelihoodError, match="covariance is in mJy2"):
             score(FixedCovarianceNoise((COVARIANCE * u.Jy**2).to(u.mJy**2)))
 
     def test_a_singular_matrix_needs_something_beside_it(self) -> None:
         """Positive *semi*-definite is a covariance, but not a density on its own."""
         common = np.full((3, 3), 0.04)
-        noise = FixedCovarianceNoise(common)
+        noise = fixed_noise(common)
         with pytest.raises(LikelihoodError, match="singular over the 3 retained samples"):
             score(noise)
         expected = st.multivariate_normal(np.zeros(3), common + 0.01 * np.eye(3)).logpdf(RESIDUAL)
@@ -110,13 +117,13 @@ class TestRefusedCompositions:
         """Photometry aligns by filter name, and a matrix has no names to follow."""
         observed = PhotometricPoints(["b", "a"], [2.0, 1.0] * u.um, [5.0, 4.0] * u.Jy)
         predicted = PhotometricPoints(["a", "b"], [1.0, 2.0] * u.um, [4.0, 5.0] * u.Jy)
-        likelihood = Likelihood(GaussianFamily(), FixedCovarianceNoise(np.diag([1.0, 2.0])))
+        likelihood = Likelihood(GaussianFamily(), fixed_noise(np.diag([1.0, 2.0])))
         with pytest.raises(LikelihoodError, match="aligned row by row with the observed container"):
             likelihood.check_alignment(predicted, observed)
         likelihood.check_alignment(predicted, predicted)
 
     def test_what_it_cannot_be_added_to(self) -> None:
-        fixed = FixedCovarianceNoise(COVARIANCE)
+        fixed = fixed_noise(COVARIANCE)
         gp = GaussianProcessNoise(Matern32(0.1, 1.0))
         with pytest.raises(LikelihoodError, match="add the matrices"):
             fixed + fixed
@@ -132,24 +139,22 @@ class TestRefusedCompositions:
                 add()
         with pytest.raises(LikelihoodError, match="QuasisepGP cannot add a FixedCovarianceNoise"):
             fixed + GaussianProcessNoise(Matern32(0.1, 1.0), QuasisepGP())
-        estimated = FixedCovarianceNoise(COVARIANCE, family="student_t", n_realisations=20)
+        estimated = fixed_noise(COVARIANCE, family="student_t", n_realisations=20)
         with pytest.raises(LikelihoodError, match="is not a Student-t"):
             estimated + gp
 
     def test_a_family_whose_error_is_not_gaussian(self) -> None:
         with pytest.raises(LikelihoodError, match="latent-variable model"):
-            Likelihood(StudentTFamily(), FixedCovarianceNoise(COVARIANCE))
+            Likelihood(StudentTFamily(), fixed_noise(COVARIANCE))
         counts = Spectrum([1.0, 2.0, 3.0] * u.um, [4.0, 7.0, 2.0])
         with pytest.raises(LikelihoodError, match="the poisson family's error is not Gaussian"):
-            Likelihood(PoissonFamily(), FixedCovarianceNoise(COVARIANCE)).check_alignment(
-                counts, counts
-            )
+            Likelihood(PoissonFamily(), fixed_noise(COVARIANCE)).check_alignment(counts, counts)
 
     def test_an_estimate_on_complex_data(self) -> None:
         """The circular pair shares one covariance, so its two halves are not independent."""
         grid = np.arange(1.0, 4.0)
         data = VisibilitySet(grid, grid, grid * u.um, (RESIDUAL + 1.0j) * u.Jy)
-        noise = FixedCovarianceNoise(COVARIANCE, family="student_t", n_realisations=20)
+        noise = fixed_noise(COVARIANCE, family="student_t", n_realisations=20)
         with pytest.raises(LikelihoodError, match="is for real data"):
             likelihood = Likelihood(ComplexGaussianFamily(), noise)
             likelihood.check_alignment(data, data)
@@ -157,7 +162,7 @@ class TestRefusedCompositions:
 
     def test_the_gp_warm_start(self) -> None:
         """It fits a kernel to residuals through a solver that has no matrix."""
-        noise = FixedCovarianceNoise(COVARIANCE) + GaussianProcessNoise(
+        noise = fixed_noise(COVARIANCE) + GaussianProcessNoise(
             Matern32(st.loguniform(0.01, 1.0), st.loguniform(0.1, 10.0))
         )
         _, observed = pair()
@@ -176,7 +181,7 @@ class TestRefusedCompositions:
         predicted, observed = pair()
         likelihood = Likelihood(
             GaussianFamily(),
-            FixedCovarianceNoise(COVARIANCE),
+            fixed_noise(COVARIANCE),
             censoring=Censoring.upper_limits([False, True, False]),
         )
         with pytest.raises(LikelihoodError, match="censoring declaration on correlated noise"):
@@ -185,13 +190,13 @@ class TestRefusedCompositions:
     def test_the_family_and_its_sample_size_go_together(self) -> None:
         for declaration in ({"family": "student_t"}, {"n_realisations": 20}):
             with pytest.raises(LikelihoodError, match="takes n_realisations with"):
-                FixedCovarianceNoise(COVARIANCE, **declaration)
+                fixed_noise(COVARIANCE, **declaration)
         with pytest.raises(LikelihoodError, match="family is one of"):
-            FixedCovarianceNoise(COVARIANCE, family="cauchy")
+            fixed_noise(COVARIANCE, family="cauchy")
 
     def test_too_few_realisations(self) -> None:
         def noise(count: int) -> FixedCovarianceNoise:
-            return FixedCovarianceNoise(COVARIANCE, family="student_t", n_realisations=count)
+            return fixed_noise(COVARIANCE, family="student_t", n_realisations=count)
 
         with pytest.raises(LikelihoodError, match="more realisations than samples"):
             score(noise(3))
@@ -225,7 +230,8 @@ class TestRowOrder:
             observed.with_values(observed.values * 1e3).to_unit(u.mJy),
             pickle.loads(pickle.dumps(observed)),
         ):
-            for noise in (FixedCovarianceNoise(COVARIANCE), FixedCovarianceNoise(COVARIANCE) + gp):
+            fixed = FixedCovarianceNoise(COVARIANCE * container.unit**2)
+            for noise in (fixed, fixed + gp):
                 with pytest.raises(LikelihoodError, match="sorted its samples when it was built"):
                     self.score(noise, container)
 
@@ -234,24 +240,22 @@ class TestRowOrder:
         order = observed.meta["sort_order"]
         assert order == [1, 2, 0]
         matrix = COVARIANCE[np.ix_(order, order)]
-        got = self.score(FixedCovarianceNoise(matrix, order=order), observed)
+        got = self.score(fixed_noise(matrix, order=order), observed)
         in_file_order = st.multivariate_normal(np.zeros(3), COVARIANCE).logpdf(RESIDUAL)
         assert in_file_order == pytest.approx(-0.37038, abs=1e-5)
         assert got == pytest.approx(in_file_order, abs=1e-12)
         by_hand = Spectrum(self.GRID[order] * u.um, (1.0 + RESIDUAL)[order] * u.Jy)
-        assert got == self.score(FixedCovarianceNoise(matrix), by_hand)
+        assert got == self.score(fixed_noise(matrix), by_hand)
 
     def test_the_wrong_order_is_refused(self) -> None:
         with pytest.raises(LikelihoodError, match="by a permutation that is not the order"):
-            self.score(FixedCovarianceNoise(COVARIANCE, order=[2, 0, 1]), self.observed())
+            self.score(fixed_noise(COVARIANCE, order=[2, 0, 1]), self.observed())
         with pytest.raises(LikelihoodError, match="records no reordering"):
-            score(FixedCovarianceNoise(COVARIANCE, order=[1, 2, 0]))
-        assert score(FixedCovarianceNoise(COVARIANCE, order=[0, 1, 2])) == score(
-            FixedCovarianceNoise(COVARIANCE)
-        )
+            score(fixed_noise(COVARIANCE, order=[1, 2, 0]))
+        assert score(fixed_noise(COVARIANCE, order=[0, 1, 2])) == score(fixed_noise(COVARIANCE))
         for order in ([0, 1], [0, 0, 1], [1, 2, 3], [[0, 1, 2]]):
             with pytest.raises(LikelihoodError, match="the integers 0 to 2, each once"):
-                FixedCovarianceNoise(COVARIANCE, order=order)
+                fixed_noise(COVARIANCE, order=order)
 
     def test_the_record_moves_no_hash(self) -> None:
         order = [1, 2, 0]
@@ -262,12 +266,62 @@ class TestRowOrder:
 class TestTheDoubleCount:
     def test_error_bars_that_repeat_the_diagonal_are_warned_about(self) -> None:
         with pytest.warns(UserWarning, match=r"ampere\.FixedCovarianceNoise: .*counted twice"):
-            score(FixedCovarianceNoise(COVARIANCE), sigma=np.sqrt(np.diag(COVARIANCE)))
+            score(fixed_noise(COVARIANCE), sigma=np.sqrt(np.diag(COVARIANCE)))
 
     def test_an_independent_error_is_not(self) -> None:
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            score(FixedCovarianceNoise(COVARIANCE), sigma=0.1)
+            score(fixed_noise(COVARIANCE), sigma=0.1)
+
+
+class TestTheUnitlessMatrix:
+    """Plain numbers on a container with a unit are read in it, and said to be."""
+
+    MESSAGE = r"ampere\.FixedCovarianceNoise: the covariance matrix has no unit"
+
+    @staticmethod
+    def evaluate(noise, *observed: Spectrum) -> list[str]:
+        """Every warning from checking and scoring each container, unfiltered."""
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            likelihood = Likelihood(GaussianFamily(), noise)
+            for container in observed:
+                predicted = container.with_values(np.ones(3))
+                likelihood.check_alignment(predicted, container)
+                for _ in range(3):
+                    likelihood.log_prob(predicted, container)
+        return [str(w.message) for w in caught if w.category is UserWarning]
+
+    @pytest.mark.parametrize("gp", [False, True])
+    def test_plain_numbers_are_warned_about_once(self, gp) -> None:
+        noise = FixedCovarianceNoise(COVARIANCE)
+        if gp:
+            noise = noise + GaussianProcessNoise(Matern32(0.1, 1.0))
+        (message,) = self.evaluate(noise, pair()[1])
+        assert re.match(self.MESSAGE, message)
+        assert "(Jy)**2" in message
+
+    def test_scoring_alone_warns(self) -> None:
+        predicted, observed = pair()
+        likelihood = Likelihood(GaussianFamily(), FixedCovarianceNoise(COVARIANCE))
+        with pytest.warns(UserWarning, match=self.MESSAGE):
+            likelihood.log_prob(predicted, observed)
+
+    def test_converting_the_container_afterwards(self) -> None:
+        observed = pair()[1]
+        converted = observed.to_unit(u.mJy)
+        (message,) = self.evaluate(FixedCovarianceNoise(COVARIANCE), observed, converted)
+        assert "matrix * u.Jy**2" in message
+        assert "squared" in message
+
+    def test_a_quantity_is_not_warned_about(self) -> None:
+        assert not self.evaluate(FixedCovarianceNoise(COVARIANCE * u.Jy**2), pair()[1])
+
+    @pytest.mark.parametrize("unit", [None, u.dimensionless_unscaled])
+    def test_a_container_without_a_unit_is_not_warned_about(self, unit) -> None:
+        flux = 1.0 + RESIDUAL
+        observed = Spectrum([1.0, 2.0, 3.0] * u.um, flux if unit is None else flux * unit)
+        assert not self.evaluate(FixedCovarianceNoise(COVARIANCE), observed)
 
 
 class TestTheDeclaration:
@@ -275,14 +329,14 @@ class TestTheDeclaration:
         def described(noise) -> dict:
             return describe_likelihood(Likelihood(GaussianFamily(), noise))
 
-        fixed = FixedCovarianceNoise(COVARIANCE)
+        fixed = fixed_noise(COVARIANCE)
         spec = described(fixed)
         assert spec["fixed_covariance"] == {
             "blocks": [3],
             "family": "gaussian",
             "n_realisations": None,
         }
-        moved = described(FixedCovarianceNoise(COVARIANCE * 1.01))
+        moved = described(fixed_noise(COVARIANCE * 1.01))
         assert spec["buffers"]["noise"] != moved["buffers"]["noise"]
         gp = GaussianProcessNoise(Matern32(0.1, 1.0))
         assert "fixed_covariance" not in described(gp)
@@ -292,14 +346,14 @@ class TestTheDeclaration:
         assert combined["buffers"]["noise"] == spec["buffers"]["noise"]
 
     def test_it_has_no_parameters(self) -> None:
-        assert not list(FixedCovarianceNoise(COVARIANCE).parameters)
+        assert not list(fixed_noise(COVARIANCE).parameters)
 
 
 class TestTheGPBesideIt:
     def test_the_conditioned_mean_treats_the_matrix_as_noise(self) -> None:
         predicted, observed = pair()
         kernel = Matern32(0.3, 1.0)
-        noise = FixedCovarianceNoise(COVARIANCE) + GaussianProcessNoise(kernel, DenseGP())
+        noise = fixed_noise(COVARIANCE) + GaussianProcessNoise(kernel, DenseGP())
         found = Likelihood(GaussianFamily(), noise).conditional(predicted, observed)
         points = np.arange(1.0, 4.0)[:, None]
         prior = kernel.matrix(points, points, kernel.resolve(None))
@@ -308,7 +362,7 @@ class TestTheGPBesideIt:
         assert found.variance == pytest.approx(np.diag(prior - gain @ prior), abs=1e-12)
 
     def test_the_matrix_alone_has_no_process(self) -> None:
-        likelihood = Likelihood(GaussianFamily(), FixedCovarianceNoise(COVARIANCE))
+        likelihood = Likelihood(GaussianFamily(), fixed_noise(COVARIANCE))
         with pytest.raises(LikelihoodError, match="has no process to condition"):
             likelihood.conditional(*pair())
 
@@ -318,7 +372,7 @@ class TestLeaveOneOut:
     @pytest.mark.parametrize("estimated", [False, True])
     def test_each_term_is_the_joint_over_the_marginal(self, sigma, estimated) -> None:
         extra = {"family": "student_t", "n_realisations": 15} if estimated else {}
-        noise = FixedCovarianceNoise(COVARIANCE, **extra)
+        noise = fixed_noise(COVARIANCE, **extra)
         predicted, observed = pair(sigma=sigma)
         terms = Likelihood(GaussianFamily(), noise).pointwise_log_prob(predicted, observed)
         joint = score(noise, sigma=sigma)
@@ -354,7 +408,7 @@ class TestTheStudentT:
         freedom and scale ``(N - 1) S``; the likelihood is the mean of the
         Gaussian density over it.
         """
-        noise = FixedCovarianceNoise(COVARIANCE, family="student_t", n_realisations=self.N)
+        noise = fixed_noise(COVARIANCE, family="student_t", n_realisations=self.N)
         posterior = st.invwishart(df=self.N - 1, scale=(self.N - 1) * COVARIANCE)
         draws = posterior.rvs(200_000, random_state=np.random.default_rng(1))
         chi_square = np.einsum("i,nij,j->n", RESIDUAL, np.linalg.inv(draws), RESIDUAL)
@@ -374,13 +428,13 @@ class TestTheStudentT:
             estimate = np.cov((factor @ rng.standard_normal((p, n))), ddof=1)
             residual = factor @ rng.standard_normal(p)
             peak = np.zeros(p)
-            student = FixedCovarianceNoise(estimate, family="student_t", n_realisations=n)
+            student = fixed_noise(estimate, family="student_t", n_realisations=n)
             drop = score(student, peak) - score(student, residual)
             # q / p of a multivariate t is F-distributed; of a Gaussian, chi-square.
             nu = n - p
             quadratic = nu * np.expm1(2.0 * drop / n)
             inside[0] += st.f(p, nu).cdf(quadratic / p) < 0.683
-            gaussian = FixedCovarianceNoise(estimate)
+            gaussian = fixed_noise(estimate)
             drop = score(gaussian, peak) - score(gaussian, residual)
             inside[1] += st.chi2(p).cdf(2.0 * drop) < 0.683
         student_t, gaussian_t = inside / trials
@@ -406,7 +460,7 @@ class TestTheStudentT:
 
             return np.log(scipy.integrate.quad(integrand, 0.0, 8.0, epsrel=1e-10, limit=200)[0])
 
-        noise = FixedCovarianceNoise(COVARIANCE, family="student_t", n_realisations=n)
+        noise = fixed_noise(COVARIANCE, family="student_t", n_realisations=n)
         for reach in (0.0, 1.0, 2.0):
             residual = reach * RESIDUAL
             assert score(noise, residual, 0.15) == pytest.approx(exact(residual, 0.15), abs=0.04)

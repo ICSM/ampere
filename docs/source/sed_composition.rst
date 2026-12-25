@@ -71,8 +71,9 @@ When the data come with a *covariance* rather than error bars,
 ``Likelihood(GaussianFamily(), FixedCovarianceNoise(matrix))``, with the matrix
 in the order of the container's rows and no uncertainties on the container
 unless there is a further independent error to add. Give the matrix as a
-``Quantity``: its unit is then checked, whereas plain numbers are silently wrong
-if the container is later converted with ``to_unit``. A container built with
+``Quantity`` (``matrix * u.Jy**2``): its unit is then checked, whereas plain
+numbers raise a warning and are wrong if the container is later converted with
+``to_unit``. A container built with
 ``from_unsorted`` is refused until the matrix has been sorted with it, as the
 class's notes on row order show. An azimuthally averaged
 profile (its bins share a beam), a photometric table with a published covariance
