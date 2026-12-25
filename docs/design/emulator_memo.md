@@ -417,9 +417,17 @@ a property of the GP head, not of the PCA basis (`design_intake_memo.md`
 
 | Head | Training cost | Cost per call | Predictive variance | Where it fits | Evidence |
 | --- | --- | --- | --- | --- | --- |
-| **A GP per weight** | Cubic in the bank's size; seconds for 156 nodes with scipy alone in `dev` (`train_emulator.py:59–64`) | Linear in the bank's size per weight | Free, per input — but not calibrated as it comes (§8.2) | Small banks (to a few thousand) and few inputs (to about eight) — the radiative-transfer case, W8.4's carbon star | **[code] [run]** the prototype |
+| **A GP per weight** | Cubic in the bank's size; seconds for 156 nodes with scipy alone in `dev` (`train_emulator.py:59–64`) | Per weight, linear in the bank's size m for the mean and **quadratic with `error=`**: the variance multiplies an m × m factor into the kernel vector (`contract.py:184–200`, `:262`), K m² per call and K m² numbers held as buffers | Free, per input — but not calibrated as it comes (§8.2) | Few inputs (to about eight) and small banks: to a few thousand samples for the mean, **to about a thousand with `error=`** (below) — the radiative-transfer case, W8.4's carbon star | **[code] [run]** the prototype |
 | **An MLP** | A training loop in torch or jax; not available in `dev` | Constant in the bank's size | None; an ensemble's spread costs one network per member | Large banks, more inputs | **[toy]** PoC 1 and PoC 2 |
 
+*The ceiling on the stored factor* **[proposal]**. In float64 the factor is
+1.4 GB at m = 3000 and K = 20, held as buffers and hashed into provenance, on
+machines of 13 GB; at m = 1000 it is 160 MB. So a GP head keeps the variance's
+factor up to about 1000 training samples; above that `train_emulator` keeps the
+mean only, the report says so, and `error=` is refused by name with the
+remedies (route 3a's residual modes, an MLP ensemble, a smaller bank). The head
+is evaluated once per θ and shared by the bound channels, which the sketch does
+not do (§2).
 | Baseline | What it is | Why it is in the table |
 | --- | --- | --- |
 | **The local surrogate** (no training) | The bank itself: distance-weighted or locally linear interpolation of the stored outputs at the query's nearest neighbours | The row an emulator must beat at the same bank, on the same held-out nodes, to justify existing. It costs the bank in memory and a neighbour search per call, and it is what a user has before training anything. The one row that survives from the June retrieval-augmented plans (`design_intake_memo.md` §0) |
@@ -451,6 +459,22 @@ states the property and lets both designs meet it **[proposal]**:
   hand-written star, not to the emulator). This is `Model.compile_for`'s
   existing rule, not a new one (§1), and `lenient_compile=True` on the
   problem remains the caller's opt-out.
+- **What is compared.** `AxisRequirement.segments()` carries two statements of
+  density per interval, `max_step` and `min_resolving_power`
+  (`transform.py:578–588`), and they do not mean the same thing. A
+  `min_resolving_power` is a statement about resolved features and is compared
+  with the declared native resolving power directly. A `max_step` is an
+  instrument's sampling density and says nothing about features by itself, so
+  it is **never a refusal**: it is read at two samples per resolution element
+  at the interval's low end, `R = low / (2 max_step)`, and where that exceeds
+  the declared native resolving power the emulator interpolates and warns by
+  name. The row that pins it is the twin's own RVS request, which states a
+  step: 0.842–0.8721 micron at 3.827 × 10⁻⁵, 787 points against the native
+  387 **[run]**. Read by the rule it is R = 11 000, the declared value, and it
+  is adopted without a warning. At the red end the same step reads 11 390, so
+  a rule taken there would object to the prototype's own dataset; and the
+  sketch, which looks at `min_resolving_power` only (`contract.py:395–396`),
+  takes any step at all in silence.
 - A coordinate basis meets the same property with a native *range* and a
   resolving power set by its training coordinates.
 
@@ -498,7 +522,7 @@ its error is declared and what that declaration can and cannot express.
 | **0. None** | — | — | — | — | Yes | **[toy]** an emulator at a quarter of the per-pixel noise moved the posterior by 1.5σ, with posterior widths giving no warning (`design_intake_memo.md` §2.1) |
 | **1. A diagonal term per dataset** | `FractionalModelNoise(f)` on each dataset | No | No | No — it is added after the chain | Yes, three backends (§1) | **[toy]** as a per-pixel variance: **fails** (rms z 1.6 and 2.4 on the two worst parameters, widening 3–15 %) |
 | **2. A GP component per dataset** | `GaussianProcessNoise(kernel, solver)` with a fitted amplitude | Yes | No (a joint group could, within `likelihoods.md` §15's limits) | No | Yes — ampere's M2 mechanism | For physics error, yes (M2). **For emulator error, no — the probe's third row** |
-| **2b. A fixed covariance per dataset** | The held-out residuals' covariance, pushed through that dataset's chain, as `FixedCovarianceNoise(Σ, family="student_t")` | Yes, exactly | No — a table over one dataset's samples | Once, at construction, at one θ | No — W8.16 | No |
+| **2b. A fixed covariance per dataset** | The held-out residuals' covariance, pushed through that dataset's chain, as `FixedCovarianceNoise(Σ, family="student_t")` with the number of realisations it was estimated from — the held-out nodes — which that family requires (`WORK_ITEMS.md:4895–4903`) | Yes, exactly | No — a table over one dataset's samples | Once, at construction, at one θ | No — W8.16 | No |
 | **3. Shared coefficients on the native output** | K parameters with `norm(0, 1)` priors on the *model*; the output is displaced by K fixed modes times scaled coefficients | Yes | **Yes, by construction** — every dataset's chain reads the displaced channel | **Yes** | Yes, with no contract change — a model parameter is all it is (§A.1, check 2: 18 free parameters, a gradient through a coefficient on jax) **[run]** | **[toy]** as residual principal modes: 16 modes restored calibration for the PCA emulator *by widening the posterior two- to threefold*, did not remove the shift (about 1σ of the exact fit remained), and over-covered. **On the twin, with the head's covariance: the probe's fourth row** |
 | **4. A joint noise component across datasets** | The semiseparable route — joint channels on any 1-D sampling (`design_intake_memo.md` §5.4, W9.y) | Yes | Yes | No | No — Phase 9 | No |
 
@@ -506,8 +530,10 @@ Route 3 has two forms, and the item asks for both:
 
 - **3a, residual modes.** The modes are the leading principal components of
   the emulator's held-out residuals on the native output, each scaled by its
-  singular value. One fixed scale per mode, the same at every input. This is
-  the October toy's form.
+  singular value over √n, from the *uncentred* matrix of the n held-out
+  residuals (the bare singular value is √n too large, and centring would drop
+  a bias the modes should carry). One fixed scale per mode, the same at every
+  input. This is the October toy's form.
 - **3b, the emulator's own basis with the head's covariance.** For a
   basis-plus-head emulator the residual is, mostly, error in its own weights
   (**[toy]** 64 residual modes held all of the residual variance for an
@@ -520,7 +546,9 @@ Route 3 has two forms, and the item asks for both:
   stores only `(K + jitter)⁻¹ y` per weight, enough for the mean; the factor
   the variance needs is recomputed from the stored nodes and hyperparameters
   with no refit (`contract.py`, `head_factors`), and the artefact should
-  store it.
+  store it, up to §3.1's ceiling. `s_k(θ)` is not used as it comes (§4.4). The
+  non-centred form needs no Jacobian or log-determinant term, and the nugget
+  keeps the variance away from zero, so its square root is differentiable.
 
 Route 4 is named here, as D10 of the design-intake memo rules, as the
 **noise-side** way to the same cross-dataset correlation: where route 3 puts
@@ -549,6 +577,17 @@ the model-side route, which needs no contract change.
   has 16 free parameters against 6) and on a nested sampler. And it can only
   say what its modes span: 3b says nothing about the part of the residual
   outside the basis.
+- **Route 3 beside a GP noise component.** The coefficients live on the model,
+  so they compose with any noise model and any solver, and the combination
+  ampere would run on real data has both: the twin's own problem keeps
+  `rvs.likelihood.amplitude` and `length_scale` beside the ten coefficients (the
+  18 free parameters of §A.1). The two are **not separately identifiable**:
+  both explain a residual coherent along the coordinate, and within one
+  dataset only their priors tell them apart. Neither amplitude is then to be
+  read as "the emulator's error" or "the physics' error", and the coefficients
+  may be absorbed by the GP or the reverse. The probe does not test this — its
+  `coefficients` row has `IndependentNoise` on both datasets
+  (`error_probe.py:397–402`) — so W8.4's study carries a row with both (§10).
 - **Route 3 marginalised analytically is not expressible today.** For small
   coefficients the displacement is linear, so the coefficients integrate out
   to a low-rank covariance `J(θ) S(θ) J(θ)ᵀ` over *all* datasets jointly (J
@@ -663,14 +702,14 @@ calibration works.
 Provisional, and conditional on §8 where marked. **[proposal]**
 
 - **No error model** when the emulator passes the first acceptance quantity
-  for the use in hand (§5): the report says so and the run's provenance
-  records that no error model was declared.
+  for the use in hand (§5): the report says so. Whether the *run* also records
+  that no error model was declared is open (§2.5; §9.1, O1).
 - **Otherwise the shared coefficients (route 3b, calibrated as in §4.4)** —
   *if* the probe shows them calibrated within §5's band at no greater
   widening than route 2. They are the only route that is correlated across
   datasets, they need no contract change, and they are the route the one
   measured result favours. **Conditional on the fourth row of the probe**
-  (and, given §4.4, on the fifth).
+  (and, given §4.4, on the fifth, and on W8.4's study of the calibration).
 - **A GP component per dataset (route 2)** as the documented alternative: for
   an emulator with no basis or no head variance, for an ensemble or nested
   sampler where K more dimensions cost more than they buy, and for a problem
@@ -683,13 +722,27 @@ Provisional, and conditional on §8 where marked. **[proposal]**
   chain is fixed: the exact held-out covariance with the Student-t correction
   is then the D6 hook's recipe and nothing is lost by its being per dataset.
 
-The rule for reading the 256 fits, written before they are run: on each
-hold-out and for each of Teff, luminosity and A_V, a route is *calibrated* if
-its rms z is inside 0.75–1.25 (two standard errors at 32 objects) on
-converged fits, with the unconverged fits counted and shown; the default is
-the calibrated route with the smallest median widening; a tie goes to the
-coefficients; if no route is calibrated on both hold-outs, W8.4 ships with no
-default and its own study (option B, with an exact reference) decides.
+**The rule for reading the fits**, written before they are run and ruled on
+2026-12-25 (D7), with the three qualifications the review asked for:
+
+- On each hold-out and for each of Teff, luminosity and A_V, a route is
+  *calibrated* if its rms z over its n converged fits is inside 1 ± 2/√(2n),
+  two standard errors — 0.75–1.25 at 32, 0.71–1.29 at 24, 0.5–1.5 at 8 — with
+  the unconverged fits counted and shown. The band is the cell's own: a cell
+  that lost fits to the convergence verdict is not read against 32.
+- The table is given **with and without the 5100 K objects** — one of the 32
+  on `logg45`, two on `teff-alternate` **[run]** (§A.4) — because §4.4 predicts
+  that the verdict on `teff-alternate` is set by them. A verdict that changes
+  between the two is reported as resting on those objects.
+- A route faces **six tests** (three parameters, two hold-outs) at two
+  standard errors each, so a perfectly calibrated one fails at least one of
+  them about a quarter of the time (1 − 0.9545⁶ = 0.24, if they were
+  independent; they are not quite). The rate is stated beside the table and
+  the number of failed tests is given per route.
+- The default is the calibrated route with the smallest median widening; a tie
+  goes to the coefficients; if no route is calibrated on both hold-outs, W8.4
+  ships with no default and its own study (option B, with an exact reference)
+  decides.
 
 ## 5. Acceptance: two quantities
 
@@ -748,8 +801,9 @@ most 1.5**. Under 1.2 the report says nothing; between 1.2 and 1.5 it says
 what the emulator is costing; above 1.5 it says *retrain*.
 
 *Why 1.5.* A width ratio w means the error model adds (w² − 1) of the data's
-own posterior variance: 0.44 at 1.2, 1.25 at 1.5. Past 1.5 the emulator is a
-larger source of uncertainty than the observation, and by §7's scaling law a
+own posterior variance: 0.44 at 1.2, 1.25 at 1.5. The emulator becomes a
+larger source of uncertainty than the observation at w = √2, about 1.41, so
+1.5 is just past the crossover; and by §7's scaling law a
 factor of five in training compute halves its error — cheaper than the
 telescope time the widening has thrown away. The toy's calibrated fits were
 at 2.2 to 3.0 on the parameters the modes protected: honest, and a signal to
@@ -763,64 +817,86 @@ of 0.5 to 0.7 on new stars): it is widening paid for nothing.
 W8.4's text already has the two rows: a deliberately coarse emulator on which
 "the default error model [is] calibrated where no error model is not" — that
 is §5.2's band — and one trained to the shipped standard with "the induced
-shift under W8.3's threshold with no error model" — §5.1's 0.25σ and 0.5σ.
+shift under W8.3's threshold with no error model" — §5.1's 0.25σ and 0.5σ. The
+first of them presumes a default, which §4.5 allows W8.4 to ship without; §10
+makes it conditional.
 
 ## 6. Banks, state channels, proposals and acquisition
 
 ### 6.1 One bank, three customers
 
 The amortised-evidence memo's D6 hook (ruled 2026-10-22) makes the
-simulation bank a shareable artefact for the emulator, for
-`SBIEngine(training_set=…)` and for Phase 9's evidence engine, so the budget
-is paid once. Against what each customer reads (the emulator's side **[run]**
-in §A.2; the statement about NPE is a property of the method, not something
-checked in `_sbi.py` for this memo):
+simulation bank a shareable artefact for the emulator, for `SBIEngine` and for
+Phase 9's evidence engine, so the budget is paid once. Against what each
+customer does on this branch:
 
 - The emulator reads the `<model>.<channel>` groups and the model's own
-  columns of `theta` (§A.2). It is a regression: it does not care what
+  columns of `theta` (§A.2) **[run]**. It is a regression: it does not care what
   distribution θ was drawn from, only where the draws are.
-- SBI reads `theta` and `observations` and, for NPE, **assumes θ was drawn
-  from the prior**.
+- **`SBIEngine(training_set=…)` is a sink, not a source** **[code]**: it writes
+  the engine's own simulations to the path (§1), and
+  `amortised_evidence_memo.md:78` calls it that. No engine reads a stored set,
+  so "paid once" is **not true today** for SBI: it needs a read route — θ and
+  `observations` in from a file, the file's hashes checked against the
+  problem's — which is new work in `ampere.inference`, belongs to no Phase 8
+  item and is named as a follow-on in §10. Until then the option must not be
+  pointed at an emulator's bank: the engine would write its own draws to that
+  path.
+- When that route exists, NPE **assumes θ was drawn from the prior** (a
+  property of the method). `training_set=` with `rounds > 1` already writes later
+  rounds' draws, which are not prior draws, into the same file.
 
-So "paid once" holds without qualification only for a bank drawn from the
+So "paid once" will hold without qualification only for a bank drawn from the
 prior. A padded, tailed or acquired batch (§6.4, §6.5) is good for the
 emulator and wrong for NPE unless the proposal's log-density is stored per
 draw, which the plan already reserves room for (`DEVELOPMENT_PLAN.md:1077–1080`)
 and nothing writes today. The rule **[proposal]**: the prior-drawn budget is
 one set and stays clean; anything drawn otherwise goes in a set of its own,
-which `train_emulator` takes beside the first and SBI does not.
+which `train_emulator` takes beside the first and SBI is not to take. So that
+the rule rests on the file and not on the user's memory, `train_emulator` writes
+the root attribute `ampere_proposal` on every set it makes (§2.3), and never
+appends to a set whose attribute differs. The writer already carries a batch's
+provenance into the root attributes (`training.py:675–686`), which is how the
+SBI engine records its encoding layout, so no version constant moves; the
+entry in `results.md` §11 is §9.1's O2.
 
 ### 6.2 Mismatched banks, and the fidelity column (hook d)
 
 `results.md` §11's one grid per channel per set stands (D5 of the
 design-intake memo). `train_emulator` accepts:
 
-- **Several training sets.** They must share the **spec hash** — the same
-  parameter declaration — and the channel names. They need *not* share the
-  model hash: a second fidelity, or the same simulator asked for another
-  grid, is a different problem with a different model hash and the same spec
-  hash, which is what §A.2 measured (check 6) **[run]**. Every set's two
-  hashes go in the record. A PCA basis then needs the sets on one grid, so
-  `train_emulator` either interpolates the coarser onto the finer inside the
-  finer's range, declaring the native resolving power as the *coarser* one
-  where they overlap, or refuses; a coordinate or spline basis takes them as
-  they are.
+- **Several training sets.** They must agree on **the emulated model's own
+  parameter names and units and its channel names**, and on nothing else. Not
+  the spec hash, which is what the sketch asks for (`contract.py:542–544`): it is
+  the problem's merged declaration, instrument and noise parameters and all
+  priors included, so it would refuse two banks of one simulator made through
+  different instruments or noise models — which is what §2.3 tells the user to
+  make. Nor the model hash: the same simulator asked for another grid has a
+  different one, which is what §A.2 measured (check 6) **[run]**. Every set's
+  two hashes go in the record.
+- **One grid per channel, across the sets.** W8.4 accepts same-grid sets and
+  **refuses the others by name**, as the sketch does (`contract.py:562–566`).
+  Interpolating the coarser onto the finer, or a basis that takes the sets as
+  they are, is mixed-grid training, a named follow-on (§10).
 - **NaN-masked samples on a common grid.** A sample with gaps is storable
   (§1) and a PCA fit needs to be told what to do with it: a mask-aware basis
   (iterated imputation) uses it; the sketch drops it. W8.4's first version
   may drop such samples, **loudly and with the count in the report** — PoC 2
   lost a quarter of a bank that way **[toy]** — with the mask-aware fit a
   named follow-on.
-- **The fidelity column.** Where the simulator exposes its fidelity as a
-  parameter (a photon count, a grid refinement level) the column already
-  exists: it is that parameter's column of `theta`, and all fidelities share
-  a set and a grid. Where the fidelity is a property of the simulator's
-  configuration it is a different model hash, so `append_training_set`
-  refuses it (`training.py:518–529`) and it is a set of its own, labelled at
-  the call: `train_emulator([coarse, fine], fidelity=[0, 1])`. Either way no
-  schema changes. The first multi-fidelity user otherwise meets the refusal
-  with no route named, which is the gap `design_intake_memo.md` §4.3 pointed
-  at.
+- **Fidelity.** Where the simulator exposes its fidelity as a
+  parameter (a photon count, a grid refinement level) it is an input like any
+  other: that parameter's column of `theta`, one set, one grid, and the
+  emulator predicts at whatever value it is given. Where the fidelity is a
+  property of the simulator's configuration it is a different model hash, so
+  `append_training_set` refuses it (`training.py:518–529`) and it is a set of its
+  own. W8.4 **records** a label per set (`fidelity=[0, 1]` at the call) and does
+  nothing else with it: the label is not a head input, the sets are pooled as
+  one simulator, and the report says so by name when the labels differ. A head
+  that knows the fidelity, and a statement of which fidelity it predicts at, is
+  multi-fidelity training — the same follow-on. The first multi-fidelity user
+  is thereby told where the route stops, which is the gap
+  `design_intake_memo.md` §4.3 pointed at.
 
 ### 6.3 State channels (hook e)
 
@@ -833,10 +909,17 @@ temperature profile) without re-running the simulator. Three conditions:
 
 - **Their own basis group.** A temperature profile and a spectrum share
   neither units nor dynamic range; in one joint basis the state channel's
-  variance competes with the observed channels' for components. Observed
-  channels share a basis — which is what makes the coefficients of §4 one
-  set across datasets — and each state channel, or each group the user
-  names, gets its own basis on the same head inputs.
+  variance competes with the observed channels' for components. The groups are
+  an explicit argument, `basis_groups=`, and not read off "observed" at fit
+  time: an emulator is trained once and used in many problems, and which
+  channels are observed is a property of each problem. The *default* takes the
+  bank's own list where there is one — the channels its datasets bound, which
+  the set's `ampere_dataset_channels` attribute records, share a basis and every
+  other channel has its own — and on route 3, where there is none, one group
+  holding every channel; the report prints the groups used. Each group has its
+  own basis on the same head inputs and **its own set of error coefficients**,
+  so the coefficients of §4 are shared across datasets exactly where the
+  datasets' channels share a group.
 - **No cost in the likelihood.** The native surface asks for a channel by
   name, so an unbound channel is never evaluated on torch or jax; on the
   reference path `evaluate` returns every channel, at the cost of one more
@@ -1107,8 +1190,9 @@ every fit expected to fail the verdict as these four did. These are
 extrapolations from one object: the uncertainty is easily a factor of 1.5,
 and whether 6000 and 12 000 steps converge is not known.
 
-This is more than the item's M–L sizing assumed, and it is put to Peter and
-the orchestrator as part of D15. The lever that would change the order of
+This is more than the item's M–L sizing assumed, and it was put to Peter as
+part of D15 (ruled 2026-12-25; the plan is in §8.5). The lever that would
+change the order of
 magnitude is the engine, not the budget: the `gp` and `coefficients` rows on
 the jax backend under NUTS, which §A.1 shows compose and differentiate. That
 was **not tried** — the twin's only NUTS record is the pre-repair run that
@@ -1117,35 +1201,58 @@ eight objects on each hold-out, about 14 hours serial and under 4 as four
 drivers) would say whether the default budget converges before the rest is
 committed.
 
-### 8.5 The full run — pending
+### 8.5 The full run — pending; the plan as ruled
 
-**The 256 fits have not been run.** The orchestrator runs them when the
-machine is free:
+**The 256 fits have not been run, nor the 64 of the fifth row.** D8 adds
+`coefficients-scaled`, so the full table is 320 fits. D15's ruling (2026-12-25)
+sets the order:
+
+1. **A single NUTS trial first.** One object under one error model on a native
+   backend, to learn whether the engine the sixteen-parameter rows are advised
+   to use converges on them and at what cost. The script has **no NUTS route**
+   today: its engine is emcee on the reference backend (§8.1), and what is
+   shown is that the coefficients compose and differentiate on jax (§A.1). The
+   trial therefore needs a small addition to the probe script, which this
+   revision does not make.
+2. **Then the first quarter, `--objects 0-7`, with two drivers**: eight objects
+   on each hold-out under the five error models, 80 fits. On this machine or
+   on the cluster, depending on when it is reached; nothing here has been
+   tried on the cluster, which would need `train`'s outputs beside the script.
+3. **The rest is decided on what those show**: the budget, and the engine for
+   the `gp` and coefficient rows.
 
 ```
 cd <the worktree>
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 pixi run --frozen -e dev python -m examples.emulator_probes.error_probe train
-# one driver, taking the gate lock per fit (about 57 h):
-pixi run --frozen -e dev python -m examples.emulator_probes.error_probe run --lock /tmp/ampere-gate.lock
-# or, on a free machine, four drivers on disjoint objects (about 14 h):
-for r in 0-7 8-15 16-23 24-31; do
+# after the NUTS trial: the first quarter, two drivers on disjoint objects
+for r in 0-3 4-7; do
   nohup setsid pixi run --frozen -e dev python -m examples.emulator_probes.error_probe run --objects $r \
+    --models none fractional gp coefficients coefficients-scaled \
     > ~/.cache/ampere-emulator-probes/run-$r.log 2>&1 &
 done
 pixi run --frozen -e dev python -m examples.emulator_probes.error_probe summarise
 ```
 
-`run` is resumable (a fit with a record is skipped), takes the gate lock per
-fit so a test gate can run between fits, and prints one line per fit.
-`--objects 0-7` runs a quarter first; `--models coefficients-scaled` adds the
-fifth row (64 more fits) if D8 so rules. The smoke test's records were moved
-aside (`~/.cache/ampere-emulator-probes/fits-smoke/`) so the full run starts
+From §8.4's per-fit estimates the quarter is about 20 hours serial and about
+10 with two drivers, with that section's uncertainty (a factor of 1.5 or
+more). `--models` must be given: the script's default is the item's four.
+
+`run` is resumable (a fit with a record is skipped) and prints one line per
+fit; `--lock /tmp/ampere-gate.lock` makes it take the gate lock per fit, so a
+test gate can run between fits, at the price of the two drivers taking turns.
+The smoke test's records were moved
+aside (`~/.cache/ampere-emulator-probes/fits-smoke/`) so the run starts
 clean; they were made at 3000 steps and two of them with starts the script
 no longer uses.
 
-The table this fills, per hold-out (the summariser prints it for all fits,
-for converged fits, and for `teff-alternate`'s 24 objects at log g = 4.5):
+**The quarter ranks nothing by itself.** At eight objects the band of §4.5 is
+0.5–1.5; the quarter tests convergence and cost.
+
+The table the full run fills, per hold-out (the summariser prints it for all
+fits, for converged fits, and for `teff-alternate`'s 24 objects at log g = 4.5;
+the split without the 5100 K objects that §4.5 asks for is not in the
+summariser and is to be taken from the per-fit records):
 
 | Error model | fits | converged | Teff | log L | A_V | R_V | log g |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1153,13 +1260,16 @@ for converged fits, and for `teff-alternate`'s 24 objects at log g = 4.5):
 | `fractional` | *pending* | | | | | | |
 | `gp` | *pending* | | | | | | |
 | `coefficients` | *pending* | | | | | | |
+| `coefficients-scaled` | *pending* | | | | | | |
 
 Each cell: rms z / mean z / 68 % coverage / 95 % coverage / median width over
 the same object's width under `none`. §4.5 gives the rule for reading it.
 What the probe is expected to show, stated now so it can be wrong: `none`
 miscalibrated in Teff on both hold-outs; `fractional` little better;
-`coefficients` under-covering because of §4.4; `gp` unknown, and the row the
-default turns on.
+`coefficients` under-covering because of §4.4 — on `teff-alternate` at the 5100 K
+objects, and over-covering, if anything, at the hotter ones;
+`coefficients-scaled` close to it, since one amplitude cannot be right in both
+places; `gp` unknown, and the row the default turns on.
 
 ## 9. Decisions for Peter
 
