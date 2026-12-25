@@ -444,6 +444,7 @@ mean only, the report says so, and `error=` is refused by name with the
 remedies (route 3a's residual modes, an MLP ensemble, a smaller bank). The head
 is evaluated once per θ and shared by the bound channels, which the sketch does
 not do (§2).
+
 | Baseline | What it is | Why it is in the table |
 | --- | --- | --- |
 | **The local surrogate** (no training) | The bank itself: distance-weighted or locally linear interpolation of the stored outputs at the query's nearest neighbours | The row an emulator must beat at the same bank, on the same held-out nodes, to justify existing. It costs the bank in memory and a neighbour search per call, and it is what a user has before training anything. The one row that survives from the June retrieval-augmented plans (`design_intake_memo.md` §0) |
@@ -664,7 +665,8 @@ Two consequences, both for route 3b:
      against 0.14 expected of independent components, with a maximum of 0.87,
      and the two leading eigenvalues of z's covariance carry 75 % of its
      trace. On `teff-alternate` (72 nodes) the figures are 0.26 against 0.12, a
-     maximum of 0.57, and 93 % — the last driven in part by the 5100 K nodes.
+     maximum of 0.57, and 93 %; there the 5100 K nodes drive part of it (the
+     Pearson correlations' rms is 0.55 with them and 0.27 without).
      Independent `norm(0, 1)` coefficients with a scale each can get the
      marginals right and the joint distribution wrong.
    - *On `logg45` the head's σ hardly depends on the input.* It varies by a
@@ -1751,6 +1753,7 @@ logg45: factors 1.30 1.85 2.16 1.26 1.00 3.20 2.70 3.61 1.41 1.39 (in-sample, fl
 teff-alternate: factors 1.00 1.24 2.44 3.07 3.59 1.73 1.00 5.54 1.00 2.13 (in-sample, floored at one)
   after: Teff<=5100 2.77 (n 6), elsewhere 0.45 (n 66); nodes with rms z<0.5 0.68
   Spearman cross-component rms 0.26, max 0.57, independent expectation 0.12
+  Pearson cross-component rms 0.55 (zcheck.py), 0.27 excluding Teff<=5100
   eigenvalues of cov(z) 54.84 6.89 2.20 0.87 0.56 0.39 0.29 0.26 0.19 0.05, top two 0.93
   objects at 5100 K: 2 of 32
 ```
