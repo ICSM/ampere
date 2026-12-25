@@ -696,6 +696,8 @@ coordinate, and a NaN row for a draw the forward model cannot complete.
   its coordinates beside it under the dimension names §11's training sets use.
   `component=` does not apply to these: a complex channel is stored as both
   `<model>.<channel>_real` and `<model>.<channel>_imag` (§4's split). A
+  channel is stored in the first successful draw's unit, converting later draws
+  where they can be and refusing where they cannot. A
   channel whose grid moves between draws is refused, and so is a request for
   channels when no draw could be evaluated.
 

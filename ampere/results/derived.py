@@ -637,7 +637,8 @@ def add_predictions(
     ampere.core.exceptions.ResultsError
         If the problem is not the one the run was over, if a requested dataset
         is not in it, if ``component`` does not match the datasets' types, if
-        a channel's grid moves between draws, or if ``channels=True`` and no
+        a channel's grid moves between draws or its unit changes to one that
+        cannot be converted to the first successful draw's, or if ``channels=True`` and no
         draw could be evaluated (the grids are then unknown).
     """
     _require_same_problem(tree, problem)
