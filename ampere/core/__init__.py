@@ -98,6 +98,7 @@ from .exceptions import (
     TransformationError,
     TyingError,
 )
+from .fixed_covariance import FixedCovarianceNoise
 from .likelihood import (
     DTYPE,
     SHO,
@@ -273,6 +274,8 @@ from .simulate import (
     ThreadExecutor,
     chunk_bounds,
 )
+from .foreign import ForeignDerivativeError, ForeignFunction
+from .foreign_model import ForeignModel, ForeignOutput
 from .transform import (
     COORDINATE_RTOL,
     AxisRequirement,
@@ -368,6 +371,11 @@ __all__ = [
     "Failure",
     "FailureReason",
     "FittingProblem",
+    "FixedCovarianceNoise",
+    "ForeignDerivativeError",
+    "ForeignFunction",
+    "ForeignModel",
+    "ForeignOutput",
     "FourierGrid",
     "FunctionSamples",
     "GPConditional",

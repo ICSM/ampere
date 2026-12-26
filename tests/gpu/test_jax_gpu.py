@@ -427,3 +427,42 @@ class TestTheInterferometricTwinsComposeOnTheDevice:
         gradient = jax.grad(lowered.log_prob_unconstrained)(theta)
         assert {device.platform for device in gradient.devices()} == {PLATFORM}
         assert bool(jax.numpy.all(jax.numpy.isfinite(gradient)))
+
+
+def test_a_foreign_model_composes_with_a_gp_on_the_device() -> None:
+    """W8.0: the callable runs on the host, the Gaussian process on the device."""
+    from ampere.backends.jax import ForeignModel
+    from ampere.core import Parameter
+
+    def power_law(wavelength: Any, norm: float, index: float) -> Any:
+        assert isinstance(wavelength, np.ndarray)
+        return norm * (wavelength / REFERENCE) ** index
+
+    donor = _problem(DenseGP, PLATFORM)
+    problem = FittingProblem(
+        ForeignModel(
+            power_law,
+            output=GRID,
+            parameters=[
+                Parameter("norm", st.lognorm(0.4, scale=2.0)),
+                Parameter("index", st.norm(-1.2, 0.3)),
+            ],
+            jacobian="finite-difference",
+            step=1e-6,
+            device=PLATFORM,
+        ),
+        [donor.datasets["default"]],
+        seed=20260908,
+    )
+    mine, native = lower_problem(problem), lower_problem(donor)
+    stack = np.random.default_rng(6).normal(0.0, 0.5, (3, native.free_size))
+    expected = np.asarray(native.log_prob_unconstrained_batched(stack))
+    np.testing.assert_allclose(
+        np.asarray(mine.log_prob_unconstrained_batched(stack)), expected, rtol=1e-9
+    )
+    np.testing.assert_allclose(
+        np.asarray(jax.grad(mine.log_prob_unconstrained)(stack[0])),
+        np.asarray(jax.grad(native.log_prob_unconstrained)(stack[0])),
+        rtol=1e-3,
+        atol=1e-6,
+    )

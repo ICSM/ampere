@@ -49,14 +49,17 @@ read from the emulator's own R = 11 000 segment.
 The data
 --------
 * ``"photometry"``: the votable's twenty-three points as one
-  :class:`~ampere.core.PhotometricPoints`. Twenty-one filters come from the
-  bundled library through ``SyntheticPhotometry.from_library`` (the four
+  :class:`~ampere.core.PhotometricPoints`. They are read with
+  :func:`~ampere.photometry.read_photometry`, and every filter resolves in one
+  :class:`~ampere.photometry.FilterLibrary` (:func:`.generators.filter_library`)
+  through ``SyntheticPhotometry.from_library``. Twenty-one filters are measured
+  curves imported from ampere's bundled library (the four
   Strömgren ``uvby`` points added by PR #83 on 2026-10-16 under the library's
   upper-case names ``STROMGREN_U`` ... ``STROMGREN_Y``; the legacy reader
   silently drops a name the library does not hold, so the case matters). The other two,
-  ``ALMA/ALMA.B6`` and ``ATCA/ATCA.9mm``, are not in the library and are
-  top-hats (``detector="energy"``): ALMA band 6 as 211-275 GHz (1.090-1.421
-  mm), ATCA 9 mm as 30-38 GHz (7.889-9.993 mm). The legacy comment
+  ``ALMA/ALMA.B6`` and ``ATCA/ATCA.9mm``, have no measured curve and are the
+  filter library's built-in top-hats (``detector="energy"``): ALMA band 6 as
+  211-275 GHz (1.090-1.421 mm), ATCA 9 mm as 30-38 GHz (7.889-9.993 mm). The legacy comment
   approximates the ATCA point this way, and the twin treats both the same.
 * ``"rvs"``: the synthetic Gaia-RVS spectrum of ``star_disc.py`` lines 96-125,
   drawn from the twin's own emulator at the Marshall et al. (2018) parameters
@@ -66,12 +69,25 @@ The data
   0.01`` as the ``Matern32`` length-scale prior ``st.halfnorm(scale=0.01)``
   micron. The amplitude prior is weakly informative, ``st.halfnorm(scale=0.1)``
   Jy, a few per cent of the RVS flux. ``--no-gp`` uses ``IndependentNoise``.
-* **IRS.** The legacy reads ``examples/star_disc/cassis_yaaar_spcfw_5295616t.fits``,
-  which is **not in the repository**. The twin fits the photometry plus the
-  RVS spectrum by default. ``--irs PATH`` adds the SL and LL chunks of a
-  CASSIS file the user has fetched, read by :func:`.generators.read_irs`
-  (the :mod:`examples.linear_sed` SL/LL split, deduplicated), each with
-  ``Resample`` and a ``CalibrationScale`` and independent noise.
+* **IRS.** The Spitzer spectrum the legacy reads,
+  ``examples/star_disc/cassis_yaaar_spcfw_5295616t.fits`` (AOR 5295616), is fitted
+  by default, as two datasets, ``"sl"`` and ``"ll"``, read with
+  :func:`~ampere.spectroscopy.read_cassis` by :func:`.generators.read_irs`,
+  each with ``Resample``, a ``CalibrationScale`` and independent noise. Where
+  two orders share a wavelength one sample is kept, and ``flag1`` does not mask
+  (the reader's default), so the fit sees every sample the legacy
+  reads bar those repeats. ``--irs PATH`` reads another file of the same kind;
+  ``--no-irs`` leaves the spectrum out. Under ``--synthetic`` the fluxes are
+  replaced by the model at the truth with noise at the file's uncertainties.
+
+  A free scale per module can absorb part of a smooth additive excess, so the
+  IRS spectrum alone constrains the dust weakly: it is the mid- and
+  far-infrared photometry that holds the dust temperature.
+
+  **The default real-data fit with the IRS arm has not been validated.** No
+  converged real-data fit is recorded, and a quick optimiser run put the star
+  on its prior bounds, driven by the optical photometry (``STROMGREN_U`` lies
+  134 sigma from the model at the published star, which predates the IRS arm).
 * **The two upper limits.** ``HD105_SED.csv`` flags two points, SPIRE 500
   micron and LABOCA 880 micron, as upper limits. The votable the legacy reads
   does not carry them, so the legacy never used them. The twin adds them, by
@@ -81,10 +97,12 @@ The data
   ``Censoring.upper_limits(flags)`` on the photometry's ``Likelihood`` makes
   each contribute the probability that the true flux lies below the recorded
   one (``likelihoods.md`` section 9) rather than a Gaussian density. SPIRE 500
-  is the library's ``HERSCHEL_SPIRE_PLW``; LABOCA is not in the library and is
-  a third top-hat (315-375 GHz, 800-952 micron: centred at 345 GHz, 60 GHz wide,
+  is the library's ``HERSCHEL_SPIRE_PLW``; LABOCA is a
+  third built-in top-hat (315-375 GHz, 800-952 micron: centred at 345 GHz, 60 GHz wide,
   Siringo et al. 2009), whose pivot replaces the catalogue's 880 micron as for
-  ALMA and ATCA. The recorded value and uncertainty are the CSV's, exactly.
+  ALMA and ATCA (the energy detector's pivot since W8.5: 869.8 micron here,
+  where the photon counter's formula used before gave 872.0). The recorded
+  value and uncertainty are the CSV's, exactly.
   Both rows are measurements below three times their error (2.1 against 21 mJy
   and 10.7 against 17.7 mJy) that the catalogue flagged, not stated
   3 sigma limits; declaring 3 sigma as the recorded value would
@@ -114,19 +132,32 @@ What changed in the translation
   Rayleigh-Jeans tail beyond 5.5 micron adds about 0.1 % for these stars.
 * **Vacuum wavelengths**, and ``Resample`` in place of ``spectres``, as in
   :mod:`examples.phoenix_star`.
+* **The IRS noise model and calibration prior.** The legacy gives each IRS
+  chunk (SL and LL) three nuisance parameters: a scale with a
+  ``norm(0, 0.01)`` prior on its base-10 logarithm (about 2.3 per cent), the
+  weight of a correlated-noise (RBF) component with a ``halfnorm(0.2)`` prior,
+  and that component's length scale with a ``halfnorm(0.1)`` prior in micron.
+  The twin gives each only a scale, with a ``lognorm(0.10)`` prior, 4.3 times
+  wider, and independent noise. The gap to the legacy fit is therefore
+  narrowed, not closed. The quoted errors are far larger than the scatter (at
+  best fits with the star fixed, chi-squared is about 52 for the 183 SL samples
+  and 22 for the 177 LL samples), so they are not independent from sample to
+  sample, and a correlated component is what the legacy had for that.
 
 ::
 
-    python -m examples.star_disc                   # the votable + RVS, emcee
+    python -m examples.star_disc                   # votable + RVS + IRS, emcee
     python -m examples.star_disc --synthetic       # the coverage run
-    python -m examples.star_disc --irs PATH        # plus a fetched CASSIS file
+    python -m examples.star_disc --irs PATH        # another CASSIS file
+    python -m examples.star_disc --no-irs          # without the IRS spectrum
 
 Coverage run (Accept criterion)
 -------------------------------
 **Recorded with the previous emulator and the previous flux constant** (before
 2026-12-24, when the emulator was retrained and ``FNU_FACTOR`` corrected from
-3.34e5 to 3.34e4, which makes the photosphere ten times fainter): the run and
-its table have not been re-run.
+3.34e5 to 3.34e4, which makes the photosphere ten times fainter) and without
+the IRS spectrum (since W8.10 part of the default fit): the run and its table
+have not been re-run.
 
 *Measured on the votable as it stood on 2026-10-08, nineteen points, before
 the four Strömgren rows of PR #83 (2026-10-16); the counts below are that
@@ -236,6 +267,7 @@ from ampere.core import (
     ModelResult,
     Spectrum,
 )
+from ampere.photometry import FilterLibrary, TopHat
 from examples.phoenix_star.emulator import (
     EMULATOR_FILE,
     NUMPY_OPS,
@@ -287,23 +319,14 @@ PRIORS: dict[str, Any] = {
     "beta": st.uniform(0.0, 4.0),
 }
 
-#: The three points with no library filter, as top-hats: name ->
-#: (blue edge, red edge) in micron, from 211-275 GHz, 30-38 GHz and, for the
-#: CSV's LABOCA upper limit, 315-375 GHz (centred at 345 GHz, 60 GHz wide;
-#: Siringo et al. 2009, A&A 497, 945).
+#: The three points with no measured curve, which the filter library holds as
+#: top-hats: name -> (blue edge, red edge) in micron, from 211-275 GHz,
+#: 30-38 GHz and, for the CSV's LABOCA upper limit, 315-375 GHz (centred at
+#: 345 GHz, 60 GHz wide; Siringo et al. 2009, A&A 497, 945).
 TOPHATS: dict[str, tuple[float, float]] = {
-    "ALMA/ALMA.B6": (
-        float((275 * u.GHz).to(u.um, u.spectral()).value),
-        float((211 * u.GHz).to(u.um, u.spectral()).value),
-    ),
-    "ATCA/ATCA.9mm": (
-        float((38 * u.GHz).to(u.um, u.spectral()).value),
-        float((30 * u.GHz).to(u.um, u.spectral()).value),
-    ),
-    "APEX/LABOCA.870": (
-        float((375 * u.GHz).to(u.um, u.spectral()).value),
-        float((315 * u.GHz).to(u.um, u.spectral()).value),
-    ),
+    name: (float(item.edges()[0, 0]), float(item.edges()[0, 1]))
+    for name in ("ALMA/ALMA.B6", "ATCA/ATCA.9mm", "APEX/LABOCA.870")
+    if isinstance(item := FilterLibrary()[name], TopHat)
 }
 
 CALIBRATION_PRIOR = st.lognorm(0.10, scale=1.0)
@@ -444,29 +467,8 @@ def build_model() -> StarDisc:
 
 
 def photometry_step(names: list[str]) -> SyntheticPhotometry:
-    """One step for all the named filters: the library's plus the top-hats."""
-    library = [name for name in names if name not in TOPHATS]
-    step = SyntheticPhotometry.from_library(library, GRID)
-    response = np.asarray(step.buffers["response"].array, dtype=float)
-    rows = {name: response[i] for i, name in enumerate(library)}
-    pivots = {name: float(p) for name, p in zip(library, step.pivots(), strict=True)}
-    detectors = dict(zip(library, step.detectors, strict=True))
-    for name, (blue, red) in TOPHATS.items():
-        if name not in names:
-            continue
-        curve = ((GRID >= blue) & (GRID <= red)).astype(float)
-        rows[name] = curve
-        pivots[name] = float(
-            np.sqrt(np.trapezoid(curve * GRID, GRID) / np.trapezoid(curve / GRID, GRID))
-        )
-        detectors[name] = "energy"
-    return SyntheticPhotometry(
-        names,
-        GRID,
-        np.array([rows[name] for name in names]),
-        detector=[detectors[name] for name in names],
-        pivots=np.array([pivots[name] for name in names]),
-    )
+    """One step for all the named filters, measured curves and top-hats alike."""
+    return SyntheticPhotometry.from_library(names, GRID, library=generators.filter_library())
 
 
 def _gp_likelihood(*, gp: bool) -> Likelihood:
@@ -482,9 +484,7 @@ def _gp_likelihood(*, gp: bool) -> Likelihood:
     return Likelihood(GaussianFamily(), GaussianProcessNoise(kernel, DenseGP()))
 
 
-def build_instruments(
-    names: list[str], irs: list[tuple[np.ndarray, np.ndarray, np.ndarray]] | None = None
-) -> dict[str, Instrument]:
+def build_instruments(names: list[str], irs: list[Spectrum] | None = None) -> dict[str, Instrument]:
     """The photometry (``"sed"``), the RVS spectrograph (``"rvs"``) and any IRS chunks."""
     instruments = {
         "photometry": Instrument([photometry_step(names)], channel="sed", label="photometry"),
@@ -494,9 +494,9 @@ def build_instruments(
             label="rvs",
         ),
     }
-    for label, (wavelength, _, _) in zip(("sl", "ll"), irs or [], strict=False):
+    for label, spectrum in zip(("sl", "ll"), irs or [], strict=False):
         instruments[label] = Instrument(
-            [Resample(wavelength), CalibrationScale(IRS_CALIBRATION_PRIOR)],
+            [Resample(spectrum.spectral_axis.values), CalibrationScale(IRS_CALIBRATION_PRIOR)],
             channel="sed",
             label=label,
         )
@@ -507,11 +507,14 @@ def build_problem(
     *,
     synthetic: bool = False,
     gp: bool = True,
-    irs: str | Path | None = None,
+    irs: str | Path | None = generators.IRS_FILE,
     limits: bool = True,
     seed: int = generators.SEED,
 ) -> FittingProblem:
-    """The composed problem: the votable (or its synthetic twin), RVS, optional IRS.
+    """The composed problem: the votable (or its synthetic twin), RVS, IRS.
+
+    ``irs`` is a CASSIS file, by default the vendored one, or ``None`` for no
+    IRS datasets.
 
     With ``limits`` (the default) the photometry also holds the CSV's two
     flagged upper limits as censored points, twenty-five in all; ``limits=False``
@@ -548,8 +551,16 @@ def build_problem(
         "photometry": generators.with_values(phot, values, error),
         "rvs": observed_rvs,
     }
-    for label, (_, irs_flux, irs_error) in zip(("sl", "ll"), chunks or [], strict=False):
-        observed[label] = generators.with_values(shapes[label], irs_flux, irs_error)
+    for label, spectrum in zip(("sl", "ll"), chunks or [], strict=False):
+        if synthetic:
+            sigma = spectrum.uncertainty
+            spectrum = generators.with_values(
+                shapes[label],
+                shapes[label].values + rng.normal(0.0, sigma),
+                sigma,
+                mask=spectrum.mask,
+            )
+        observed[label] = spectrum
 
     # The limits are a declaration on an independent-noise dataset: a flag per
     # photometric point, True for the CSV's two (likelihoods.md section 9).
@@ -624,7 +635,8 @@ def report(run: Any, *, synthetic: bool = True) -> str:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--synthetic", action="store_true", help="the coverage-run data")
-    parser.add_argument("--irs", type=Path, default=None, help="a fetched CASSIS file")
+    parser.add_argument("--irs", type=Path, default=generators.IRS_FILE, help="a CASSIS file")
+    parser.add_argument("--no-irs", dest="irs", action="store_const", const=None)
     parser.add_argument("--no-gp", dest="gp", action="store_false", help="IndependentNoise")
     parser.add_argument("--quick", action="store_true", help="800 steps, 200 burn-in")
     parser.add_argument("--seed", type=int, default=generators.SEED)

@@ -148,6 +148,49 @@ bound of unknown tightness and is kept under
 ``ampere_blackjax_pathfinder_elbo``, where nothing will mistake it for a
 nested sampler's estimate.
 
+numpyro's other kernels, on jax
+-------------------------------
+
+:class:`~ampere.inference.NumpyroEngine` (the ``jax`` extra) takes
+``method=`` as the blackjax driver does, and runs three of numpyro's kernels
+over the same jax problem. NUTS stays
+:class:`~ampere.inference.NUTSEngine`'s. ``method=`` has no default, because
+``sa`` is gradient-free and slow, needing a long warm-up and thinning, so it
+should be chosen knowingly.
+
+* ``method="sa"`` — Sample Adaptive MCMC, **gradient-free**: one
+  density evaluation per step and a proposal built from a population of
+  earlier states. It does not require ``problem.differentiable``, only that
+  jax can trace the problem. It moves slowly, so give it a long ``warmup`` and
+  thin the chain: on the M2 flexible problem, 20 000 warm-up steps and
+  ``thin=50`` agree with NUTS. A proposal of zero density (outside the
+  likelihood's support, say) is given a very large finite potential and so
+  rejected; numpyro's kernel would otherwise keep an infinite one for ever.
+* ``method="barker"`` — the Barker proposal, a gradient-based Metropolis
+  kernel more forgiving of a badly tuned step size than HMC.
+* ``method="nested"`` — numpyro's wrapper of
+  `jaxns <https://github.com/Joshuaalbert/jaxns>`_: nested sampling on the jax
+  problem, writing the engine-neutral evidence triple. It is supported, but you
+  install its dependencies yourself (``pip install "jaxns<3" tfp-nightly``):
+  no ampere extra provides them, because numpyro's wrapper needs jaxns 2.x and
+  a tensorflow-probability build matching your jax, which at present is a
+  nightly one. For the same reason the repository tests this path only through
+  a stand-in sampler and the refusal. The priors are mapped from the unit
+  cube through their inverse CDFs, so a family numpyro has none for is refused
+  by name. Call ``run()`` with no draw count; ``live_points``, ``dlogz`` and
+  ``max_samples`` set the budget. numpyro's default budget is modest, and a
+  narrow posterior can use all of it: the run then warns
+  (``SampleBudgetWarning``), records jaxns's reason as
+  ``ampere_numpyro_termination_reason``, and its evidence and draws are not to
+  be trusted until ``max_samples`` is raised.
+
+All three are exact samplers (``ampere_approximation = "none"``), and
+``ampere_numpyro_method`` records which was used.
+``ampere.results.check_convergence`` recognises a ``nested`` run by its
+evidence method and gives it no R-hat or ESS verdict, as for the other nested
+samplers.
+
+
 Simulation-based inference
 --------------------------
 

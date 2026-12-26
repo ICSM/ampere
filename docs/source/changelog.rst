@@ -17,6 +17,38 @@ Unreleased
   ``ampere.data.Spectrum`` and the flux constant of ``QuickSEDModel`` (which
   also revises the factor between legacy and twin luminosities to
   :math:`4\pi/10`); see :doc:`legacy`.
+* **Your own routine in a native problem.** ``ForeignModel`` and
+  ``ForeignFunction``, on torch and jax, put a numpy, C or Fortran routine
+  inside a model that NUTS and VI can fit, given a ``jacobian=``: your own, or
+  ``"finite-difference"`` with an explicit ``step=``. A step too small to
+  measure anything is not passed over: one that rounding removes, or whose
+  difference is not finite, stops the run with an error naming the parameter,
+  and one that leaves the routine's output bit-identical (float32 internals, a
+  table) warns. See :doc:`advanced`.
+* **Photometry has a front door,** ``ampere.photometry``.
+  :func:`~ampere.photometry.read_photometry` reads a table of fluxes (CSV,
+  VOTable or astropy ``Table``), or VizieR's photometry for a target, into a
+  dataset, upper limits included. See :ref:`photometry-spectra-reader`.
+* **Filters by name, from anywhere.** A
+  :class:`~ampere.photometry.FilterLibrary` fetches curves from the SVO Filter
+  Profile Service and caches them, and holds your own curves, top-hats, sets of
+  spectral windows and the ALMA bands beside them; it can be built from a list,
+  imported from a pyphot ``.hd5`` file, and saved to share. A filter that the
+  model's wavelength grid cuts off now draws a warning. See
+  :ref:`photometry-spectra-filters`.
+* **``ampere_allfilters.hd5`` will leave the package** at 1.0.0 or its first
+  release candidate. Filter names found only there (``2MASS_J``) still work and
+  now warn, naming the way to keep them. An unknown filter name is refused with
+  its near matches (``ampere.photometry.UnknownFilterError``, still a
+  ``KeyError``).
+* **A band's pivot wavelength follows its detector.** ``SyntheticPhotometry``
+  built from arrays without ``pivots=`` used the photon counter's formula for
+  every filter; an energy detector now gets its own, the pivot
+  :meth:`~ampere.backends.reference.SyntheticPhotometry.from_library` gives, on
+  every backend. The top-hats of ``examples/star_disc`` move with it: ALMA band 6
+  from 1252.41 to 1244.84 micron, ATCA 9 mm from 8912.16 to 8873.58, LABOCA from
+  872.03 to 869.78. Predicted fluxes are unchanged: the pivot is where a point is
+  labelled and plotted.
 * **The at-a-bound check measures a logarithmic box in its logarithm.**
   :func:`~ampere.inference.saturated_bounds` no longer reports a well-measured
   value low in a positive box spanning a decade or more (a ``loguniform``
@@ -39,6 +71,21 @@ Unreleased
   no longer drops a predictive check already stored in that group.
   :meth:`~ampere.inference.SBIEngine.calibrate` runs the check on the run given
   by ``attach_to`` unless ``predictive=False``.
+
+* **A covariance you already have.** ``FixedCovarianceNoise(matrix)`` takes a
+  given covariance over a dataset's samples, full or block-diagonal, as its
+  noise model on every backend, alone or added to a ``GaussianProcessNoise``
+  with ``+``. ``family="student_t", n_realisations=N`` is for a covariance
+  estimated from a finite sample; beside independent errors that density is a
+  moment-matched approximation, and with a Gaussian process it is refused. See :doc:`sed_composition`.
+* **Spitzer IRS spectra from CASSIS.**
+  :func:`~ampere.spectroscopy.read_cassis` reads a low-resolution
+  ``cassis_yaaar_*.fits`` file into a ``Spectrum``, stitched or one module or
+  order at a time; see :ref:`photometry-spectra-cassis`. By default it masks on
+  ``status``, ``flag2`` and ``flag3``; ``flag1``, which marks a sample the
+  pipeline corrected, is kept. ``examples/star_disc``
+  now fits HD 105's IRS spectrum by default (``--no-irs`` leaves it out), so
+  its default fit differs from before.
 
 1.0.0b2 — the second beta
 -------------------------
