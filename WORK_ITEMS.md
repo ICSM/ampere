@@ -5564,8 +5564,11 @@ the measured table goes to Peter before any verdict is switched on.
 same seeds. **W8.28 before W8.29:** the derivation first; W8.29 is
 dispatched only if the moment-matched form survives it. **`1.0.0b3` waits
 for** W8.20, W8.26, W8.27, W8.30 (without its held part) and W8.31; the
-other follow-ups may land after the release. **Still open:** W8.20's
-question of how an author declares a routine's arguments fixed.
+other follow-ups may land after the release. **W8.20, a routine whose arguments are all
+held fixed:** the package works it out where it can see the arguments (a
+`ForeignModel`'s declared parameters); elsewhere the author declares it
+explicitly, and a run-time check raises if a routine declared constant is
+called with changed inputs. The spelling is the item's to propose.
 
 **Held by Peter — recorded here, not items, not to be started without his
 word** (2026-12-25):
