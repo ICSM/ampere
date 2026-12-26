@@ -66,6 +66,7 @@ from .derived import (
     COMPONENTS,
     GP_LOCALISATION_GROUP,
     POSTERIOR_PREDICTIVE_GROUP,
+    PREDICTIONS_GROUP,
     RESIDUALS_GROUP,
     _component_of,
     base_label,
@@ -778,7 +779,10 @@ def plot_posterior_predictive(
     Each dataset gets two panels: the observations with their uncertainties
     against the replicate median and its credible band, and the replicates'
     distribution of ``T`` with the observed value marked and the p-value
-    reported.
+    reported. Where the run also carries the ``predictions`` group
+    (:func:`~ampere.results.derived.add_predictions`) with this dataset's
+    variable, the first panel adds the model's own band — the noise-free
+    prediction's median and the same credible mass — beside the replicates'.
 
     What the default statistic is, precisely
     ----------------------------------------
@@ -861,6 +865,7 @@ def plot_posterior_predictive(
             flat,
             band=(lower, upper, band),
             labels=(_p.axis_label(axis_name, coordinate_unit), _p.axis_label(label, value_unit)),
+            model=_stored_predictions(tree, variable),
             **kwargs,
         )
         check = _predictive_pvalue(measure, observations, sigma, flat, label)
@@ -869,6 +874,18 @@ def plot_posterior_predictive(
         _p.attach_metadata(figure, f"{label}.observed_statistic", f"{check[1]:.6g}")
     figure.tight_layout()
     return figure
+
+
+def _stored_predictions(tree: Any, variable: str) -> np.ndarray | None:
+    """One dataset's noise-free predictions, draws flattened, or ``None``."""
+    children = getattr(tree, "children", {})
+    if PREDICTIONS_GROUP not in children:
+        return None
+    group = tree[PREDICTIONS_GROUP].dataset
+    if variable not in group.data_vars:
+        return None
+    values = np.asarray(group[variable].values, dtype=float)
+    return values.reshape(-1, values.shape[-1])
 
 
 def _stored_uncertainty(tree: Any, label: str) -> np.ndarray | None:
@@ -994,6 +1011,7 @@ def _draw_replicates(
     *,
     band: tuple[float, float, float],
     labels: tuple[str, str],
+    model: np.ndarray | None = None,
     **kwargs: Any,
 ) -> None:
     """Observations with their errors, against the replicate median and band."""
@@ -1005,6 +1023,15 @@ def _draw_replicates(
         high = np.nanpercentile(replicates, upper, axis=0)
     panel.fill_between(coordinates, low, high, alpha=0.3, label=f"{mass:.0%} of replicates")
     panel.plot(coordinates, centre, linewidth=1.2, label="replicate median", **kwargs)
+    if model is not None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            middle = np.nanmedian(model, axis=0)
+            bounds = np.nanpercentile(model, (lower, upper), axis=0)
+        panel.fill_between(
+            coordinates, bounds[0], bounds[1], alpha=0.4, color="C3", label=f"{mass:.0%} of model"
+        )
+        panel.plot(coordinates, middle, linewidth=1.0, color="C3", linestyle="--")
     panel.errorbar(
         coordinates,
         observations,

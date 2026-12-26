@@ -17,6 +17,7 @@ rows join as their units land.
 from __future__ import annotations
 
 import math
+import warnings
 from importlib.util import find_spec
 from typing import Any
 
@@ -429,6 +430,67 @@ class TestSaturatedBounds:
 @pytest.fixture(scope="module")
 def conjugate_optimum() -> Optimum:
     return optimise(agreement_problem(), method="scipy", starts=2)
+
+
+# -- a positive box spanning a decade (W8.18) ---------------------------------
+
+LINE_GRID = np.array([1.0, 2.0, 3.0, 4.0])
+LINE_LOWER, LINE_UPPER = 1e-3, 10.0
+
+
+class Line(Model):
+    """``norm * lambda``, with ``norm`` log-uniform over four decades."""
+
+    def __init__(self) -> None:
+        self.register_buffer("wavelength", LINE_GRID, unit=u.um)
+        self.register_parameter(Parameter("norm", st.loguniform(LINE_LOWER, LINE_UPPER)))
+
+    def evaluate(self, **values: Any) -> Spectrum:
+        ctx = self.context(values)
+        return Spectrum(ctx["wavelength"] * u.um, ctx["norm"] * ctx["wavelength"] * u.Jy)
+
+
+def line_problem(truth: float) -> FittingProblem:
+    data = Spectrum(
+        LINE_GRID * u.um,
+        truth * LINE_GRID * u.Jy,
+        uncertainty=np.full(LINE_GRID.size, truth * 0.01) * u.Jy,
+    )
+    return FittingProblem(Line(), [Dataset(data)], seed=1)
+
+
+class TestSaturationOnALogBox:
+    """The flag measures a box in the coordinate the minimiser moved in."""
+
+    @pytest.mark.parametrize("truth", [0.005, 0.008, 0.010, 0.012, 0.05])
+    def test_a_well_measured_value_low_in_the_box_is_not_flagged(self, truth: float) -> None:
+        problem = line_problem(truth)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", BoundSaturationWarning)
+            optimum = optimise(problem, starts=2)
+        assert optimum.constrained["model.norm"] == pytest.approx(truth, rel=1e-3)
+        assert saturated_bounds(problem, optimum.unconstrained) == ()
+
+    @pytest.mark.parametrize(
+        ("position", "flagged"),
+        [(5e-4, True), (2e-3, False), (1.0 - 2e-3, False), (1.0 - 5e-4, True)],
+    )
+    def test_the_ends_are_measured_in_the_logarithm(self, position: float, flagged: bool) -> None:
+        problem = line_problem(0.05)
+        norm = LINE_LOWER * (LINE_UPPER / LINE_LOWER) ** position
+        point = problem.unconstrain(np.array([norm]))
+        assert saturated_bounds(problem, point) == (("model.norm",) if flagged else ())
+
+    @pytest.mark.parametrize(("norm", "flagged"), [(9.95, True), (9.90, False)])
+    def test_the_upper_end_is_wider_than_the_linear_rule(self, norm: float, flagged: bool) -> None:
+        """The accepted trade: 9.95 is within ``1e-3`` of 10 in the logarithm."""
+        problem = line_problem(0.05)
+        point = problem.unconstrain(np.array([norm]))
+        assert saturated_bounds(problem, point) == (("model.norm",) if flagged else ())
+
+    def test_the_default_start_stays_at_the_optimum(self) -> None:
+        run = EmceeEngine(line_problem(0.008), walkers=8).run(10)
+        assert run.attrs["ampere_start_kind"] == "optimum"
 
 
 class TestTheBridge:

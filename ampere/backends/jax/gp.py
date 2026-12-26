@@ -181,6 +181,7 @@ from ampere.core.hsgp import (
     spectral_values,
 )
 from ampere.core.kernels import lookup_quasiseparable_term, refuse_warped_composite
+from ampere.core.likelihood import attach_fixed_covariance, fixed_covariance_of
 
 from ._config import BACKEND, require_x64
 from ._device import DEVICE, device_flag, place_on, resolve_device
@@ -590,6 +591,18 @@ class DenseGP(GPSolver):
         # `declared_capabilities` can catch it beside CPU models.
         object.__setattr__(self, "DEVICE", device_flag(device, resolved))
 
+    def with_fixed_covariance(self, matrix: np.ndarray) -> DenseGP:
+        """A copy whose covariance is ``Σ + K + diag(variance)`` (**W8.16**)."""
+        return attach_fixed_covariance(self, matrix)
+
+    def _kernel_matrix(
+        self, kernel: Kernel, coordinates: Any, values: Mapping[str, Any]
+    ) -> jax.Array:
+        """``K(θ)``, plus the fixed covariance this solver carries, if any."""
+        matrix = jnp.asarray(kernel.matrix(coordinates, coordinates, values), dtype=jnp.float64)
+        fixed = fixed_covariance_of(self)
+        return matrix if fixed is None else matrix + jnp.asarray(fixed, dtype=jnp.float64)
+
     @property
     def precision_name(self) -> str:
         """``"float64"`` or ``"float32"``: which precision this solve runs in."""
@@ -634,9 +647,9 @@ class DenseGP(GPSolver):
         variance: Any,
         values: Mapping[str, Any],
     ) -> jax.Array:
-        covariance = kernel.matrix(coordinates, coordinates, values)
+        covariance = self._kernel_matrix(kernel, coordinates, values)
         diagonal = jnp.asarray(variance, dtype=jnp.float64) + self.jitter**2
-        total = jnp.asarray(covariance, dtype=jnp.float64) + jnp.diag(diagonal)
+        total = covariance + jnp.diag(diagonal)
         # The opt-out applies to the *solve*, and only to the solve: the
         # kernel and the noise quadrature are still built in float64, and the
         # scalar that comes back out is float64 again. Narrowing here is what
@@ -810,7 +823,7 @@ class DenseGP(GPSolver):
         ``jnp.where`` the lowered dataset ends with.
         """
         points = _points(coordinates)
-        covariance = jnp.asarray(kernel.matrix(points, points, values), dtype=jnp.float64)
+        covariance = self._kernel_matrix(kernel, points, values)
         # The reference solver's ``float(...) or 1.0``, written as a value so
         # a traced amplitude survives it: a zero-variance kernel would give a
         # zero stabiliser and no factorisation at all.
@@ -837,7 +850,7 @@ class DenseGP(GPSolver):
         surface, so it raises where :meth:`latent_transform_jax` returns NaN.
         """
         points = _points(coordinates)
-        covariance = jnp.asarray(kernel.matrix(points, points, values), dtype=jnp.float64)
+        covariance = self._kernel_matrix(kernel, points, values)
         if not bool(jnp.all(jnp.isfinite(covariance))):
             raise LikelihoodError(
                 "the kernel matrix K contains non-finite entries, so the whitening transform "
