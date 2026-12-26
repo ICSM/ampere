@@ -39,6 +39,12 @@ a variance *on the full coordinate axis, masked samples included* — because
 excluded region. :func:`gp_localisation` evaluates it across posterior draws;
 the caveat that must travel with the answer is in :mod:`ampere.results.plots`.
 
+**(3) And the model itself, without the data?** In the reserved group
+:data:`PREDICTIONS_GROUP` (**W8.19**), also on demand, by
+:func:`add_predictions`: ``predicted_d(theta_k)`` per dataset, noise-free, in
+the data's own units, which :func:`add_residuals` computes and discards —
+and, on request, each model channel on the model's own grid.
+
 W1.8 declared all three surfaces without implementing them. **W2.7 landed two of
 them** — :func:`add_residuals` and :func:`gp_localisation`, the inputs
 ``diagnostics.md``'s families B and C actually consume — leaving
@@ -75,6 +81,7 @@ not a slower answer but a different program.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -110,9 +117,11 @@ __all__ = [
     "MAX_DERIVED_DRAWS",
     "POINTWISE_LOG_LIKELIHOOD_GROUP",
     "POSTERIOR_PREDICTIVE_GROUP",
+    "PREDICTIONS_GROUP",
     "RESIDUALS_GROUP",
     "add_pointwise_log_likelihood",
     "add_posterior_predictive",
+    "add_predictions",
     "add_residuals",
     "base_label",
     "component_variable",
@@ -125,18 +134,25 @@ __all__ = [
 POSTERIOR_PREDICTIVE_GROUP = "posterior_predictive"
 
 #: The default ceiling on the draws a per-draw derived group re-evaluates
-#: (**W7.15**): :func:`add_posterior_predictive`, :func:`add_residuals` and
-#: :func:`gp_localisation` keep at most this many, evenly spaced along the
-#: ``draw`` dimension, when ``thin`` is left at ``None``. The replicate draw
-#: over every stored draw cost 8 s on nine points and 39 s on 360, and the
-#: conditioning 130 s on 360 (``user_journeys_memo.md`` Appendix A and B.2);
-#: a few hundred draws already resolve a band or a mean. An explicit integer
-#: ``thin`` means every ``thin``-th draw, ``thin=1`` every draw.
+#: (**W7.15**): :func:`add_posterior_predictive`, :func:`add_residuals`,
+#: :func:`gp_localisation` and :func:`add_predictions` (**W8.19**) keep at most
+#: this many, evenly spaced along the ``draw`` dimension, when ``thin`` is left
+#: at ``None``. The replicate draw over every stored draw cost 8 s on nine points
+#: and 39 s on 360, and the conditioning 130 s on 360 (``user_journeys_memo.md``
+#: Appendix A and B.2); a few hundred draws already resolve a band or a mean. An
+#: explicit integer ``thin`` means every ``thin``-th draw, ``thin=1`` every draw.
 MAX_DERIVED_DRAWS = 200
 
 #: Signed standardised residuals, one variable per dataset, dims
 #: ``(chain, draw, <dataset dims>)``. Not written by default.
 RESIDUALS_GROUP = "residuals"
+
+#: The model's noise-free prediction per draw (**W8.19**): one variable per
+#: dataset, dims ``(chain, draw, <dataset dims>)``, and optionally one per model
+#: channel, ``<model>.<channel>``, on the model's own grid. Not written by
+#: default. ArviZ uses the same group name for out-of-sample predictions; in an
+#: ampere file it holds what this says.
+PREDICTIONS_GROUP = "predictions"
 
 #: The conditioned GP mean and variance on the full coordinate axis, one pair of
 #: variables per dataset (``<label>_mean``, ``<label>_variance``). Not written by
@@ -553,6 +569,277 @@ def add_residuals(
         variable_attrs,
         extra_variables,
     )
+
+
+def add_predictions(
+    tree: Any,
+    problem: FittingProblem,
+    *,
+    datasets: Sequence[str] | None = None,
+    thin: int | None = None,
+    channels: bool = False,
+    component: str | None = None,
+) -> Any:
+    """Store the model's noise-free prediction for the stored posterior.
+
+    For each retained draw ``theta_k`` and each dataset the group
+    :data:`PREDICTIONS_GROUP` holds ``predicted_d(theta_k)``, the instrument
+    chain's output (``Dataset.predict`` on the model result), at the observed
+    coordinates and in the data's own units. For real-valued data, and for
+    ``component="real"`` or ``"imag"``, ``observed - predictions`` is therefore
+    ``add_residuals(..., standardised=False)``; for ``"abs"`` and ``"phase"`` the
+    residual is that view of the complex difference, which the views of the
+    observation and of the prediction do not reproduce. A sample masked only on
+    the observed side is **included**, not NaN: the model has a value where nobody
+    measured one. A sample masked in the predicted container's own mask (by the
+    model or an instrument step), or in a channel's own mask, is NaN. The
+    prediction comes from
+    :meth:`~ampere.core.dataset.FittingProblem.simulate`, so a draw the forward
+    model cannot complete is a NaN row, as in the other derived groups.
+
+    Parameters
+    ----------
+    tree
+        The run, as :func:`ampere.results.emit` produced it. Returned with the
+        ``predictions`` group attached (replacing any already there); the tree
+        is modified in place.
+    problem
+        The problem the run was over; its ``problem_hash`` must match.
+    datasets
+        Which datasets to predict; all of them by default. It does not limit
+        the channels.
+    thin
+        Take every ``thin``-th draw; the retained indices become the group's
+        ``draw`` coordinate. ``None`` (the default) keeps at most
+        :data:`MAX_DERIVED_DRAWS` draws, evenly spaced; ``thin=1`` keeps every
+        draw.
+    channels
+        Also store each model channel as ``<model>.<channel>`` (the training
+        set's naming), on the model's own grid, with its coordinates beside it
+        and before any instrument step. A complex-valued channel is stored as
+        ``<model>.<channel>_real`` and ``<model>.<channel>_imag``, the split
+        ``results.md`` §4 gives a complex observed container. The channel's
+        grid must be the same at every draw.
+    component
+        For a complex-valued dataset, which view to store — ``"real"``,
+        ``"imag"``, ``"abs"`` or ``"phase"``; the variable is named
+        ``<label>_<component>``. Required when any requested dataset is
+        complex-valued, refused when a requested one is not, as for
+        :func:`add_residuals`. It does not apply to the channels.
+
+    Returns
+    -------
+    xarray.DataTree
+        *tree*, with the group attached.
+
+    Raises
+    ------
+    ampere.core.exceptions.ResultsError
+        If the problem is not the one the run was over, if a requested dataset
+        is not in it, if ``component`` does not match the datasets' types, if
+        a channel's grid moves between draws or its unit changes to one that
+        cannot be converted to the first successful draw's, or if ``channels=True`` and no
+        draw could be evaluated (the grids are then unknown).
+    """
+    _require_same_problem(tree, problem)
+    labels = _requested(problem, datasets)
+    complex_valued: dict[str, bool] = {}
+    for label in labels:
+        is_complex = np.asarray(problem.datasets[label].observed.values).dtype.kind == "c"
+        _resolve_complex(
+            label,
+            is_complex,
+            component,
+            "predictions",
+            "Predict the real datasets by name, or call FittingProblem.simulate() yourself.",
+        )
+        complex_valued[label] = is_complex
+    thetas, kept = _stored_thetas(tree, problem, thin)
+    chains, draws = thetas.shape[0], thetas.shape[1]
+    # The container's own shape, so that a gridded kind keeps its axes.
+    variables = {
+        label: np.full(
+            (chains, draws, *np.shape(problem.datasets[label].observed.values)),
+            np.nan,
+            dtype=complex if complex_valued[label] else float,
+        )
+        for label in labels
+    }
+    # Per channel: the first successful draw's container, and the array sized
+    # from it. A model's grid is only known once it has been run.
+    first: dict[str, FunctionSamples] = {}
+    curves: dict[str, np.ndarray] = {}
+    evaluated = False
+    for chain in range(chains):
+        for draw in range(draws):
+            simulation = problem.simulate(thetas[chain, draw])
+            if simulation.failed:
+                continue
+            evaluated = True
+            for label in labels:
+                predicted = simulation.predicted.get(label)
+                if predicted is None:  # pragma: no cover - a failure short-circuits above
+                    continue
+                variables[label][chain, draw] = _masked_as_nan(predicted, complex_valued[label])
+            if not channels:
+                continue
+            for model, result in simulation.results.items():
+                for channel in result:
+                    name = f"{model}.{channel}"
+                    container = result[channel]
+                    values = _masked_as_nan(container, np.iscomplexobj(container.values))
+                    if name not in first:
+                        first[name] = container
+                        curves[name] = np.full(
+                            (chains, draws, *values.shape),
+                            np.nan,
+                            dtype=complex if np.iscomplexobj(values) else float,
+                        )
+                    else:
+                        _require_same_grid(name, first[name], container)
+                        values = values * _unit_factor(name, first[name], container)
+                    curves[name][chain, draw] = values
+    if channels and not first:
+        raise ResultsError(
+            "no retained draw could be evaluated, so the model channels' grids are unknown; "
+            "call add_predictions with channels=False to store the all-NaN dataset rows."
+        )
+    if not evaluated:
+        from .plots import ResultsWarning  # plots imports this module
+
+        warnings.warn(
+            "add_predictions: every retained draw failed, so the predictions group is all NaN; "
+            "see problem.failure_counts for the reasons.",
+            ResultsWarning,
+            stacklevel=2,
+        )
+    for label in labels:
+        if complex_valued[label]:
+            variables[label] = _component_of(variables[label], component)
+    variables = _rename_for_component(variables, labels, complex_valued, component)
+    dims, coords = _observed_axes(problem, labels)
+    dims = _rename_for_component(dims, labels, complex_valued, component)
+    extra_variables, variable_attrs, extra_attrs = _multi_axis_extras(problem, labels)
+    for label in labels:
+        unit = problem.datasets[label].observed.unit
+        stored = component_variable(label, component if complex_valued[label] else None)
+        if complex_valued[label] and component == "phase":
+            variable_attrs[stored] = {"units": "rad"}
+        elif unit is not None:
+            variable_attrs[stored] = {"units": str(unit.to_string())}
+    for label in labels:
+        observed = problem.datasets[label].observed
+        names = _container_dims(label, observed)
+        if len(names) == len(observed.axes):
+            for axis, dim in zip(observed.axes, names, strict=True):
+                if axis.unit is not None:
+                    variable_attrs[dim] = {"units": str(axis.unit.to_string())}
+    for name, container in first.items():
+        _add_channel(name, container, curves[name], variables, dims, coords, variable_attrs)
+        _add_channel_axes(name, container, extra_variables, variable_attrs)
+    return _attach(
+        tree,
+        PREDICTIONS_GROUP,
+        variables,
+        dims,
+        coords,
+        kept,
+        {
+            f"{ATTR_PREFIX}derivation": (
+                "predicted(theta) per retained draw, noise-free, in the data's own units; "
+                "samples masked only on the observed side are included; a sample masked in "
+                "the prediction's or channel's own mask, and a draw that could not be "
+                "evaluated, are NaN (results.md §7)."
+            ),
+            **extra_attrs,
+        },
+        variable_attrs,
+        extra_variables,
+    )
+
+
+def _masked_as_nan(container: FunctionSamples, complex_valued: bool) -> np.ndarray:
+    """The container's values, NaN where its **own** mask excludes a sample.
+
+    A model or an instrument step that masks a sample is saying it has no value
+    there, whatever number sits in the array.
+    """
+    values = np.array(container.values, dtype=complex if complex_valued else float)
+    if container.mask is not None:
+        nan = complex(np.nan, np.nan) if complex_valued else np.nan
+        values[np.asarray(container.mask, dtype=bool)] = nan
+    return values
+
+
+def _require_same_grid(name: str, first: FunctionSamples, other: FunctionSamples) -> None:
+    """Refuse a channel whose grid moves: its coordinates are stored once."""
+    same = np.shape(first.values) == np.shape(other.values) and all(
+        a.unit == b.unit and np.array_equal(a.values, b.values)
+        for a, b in zip(first.axes, other.axes, strict=True)
+    )
+    if not same:
+        raise ResultsError(
+            f"model channel {name!r} is on a different grid at different draws, and the "
+            f"{PREDICTIONS_GROUP} group stores a channel's coordinates once. Call "
+            f"add_predictions with channels=False."
+        )
+
+
+def _unit_factor(name: str, first: FunctionSamples, other: FunctionSamples) -> float:
+    """The factor taking *other*'s values into *first*'s unit; refused if there is none."""
+    if other.unit == first.unit:
+        return 1.0
+    if other.unit is not None and first.unit is not None and other.unit.is_equivalent(first.unit):
+        return float(other.unit.to(first.unit))
+    raise ResultsError(
+        f"model channel {name!r} is in {first.unit} at one draw and {other.unit} at another, "
+        f"which cannot be converted, and the {PREDICTIONS_GROUP} group stores one unit per "
+        f"channel. Call add_predictions with channels=False."
+    )
+
+
+def _add_channel(
+    name: str,
+    container: FunctionSamples,
+    values: np.ndarray,
+    variables: dict[str, np.ndarray],
+    dims: dict[str, list[str]],
+    coords: dict[str, Any],
+    variable_attrs: dict[str, dict[str, str]],
+) -> None:
+    """One model channel's variable(s), dimension names, coordinates and units."""
+    names = list(_container_dims(name, container))
+    if np.iscomplexobj(values):
+        parts = {f"{name}_real": values.real, f"{name}_imag": values.imag}
+    else:
+        parts = {name: values}
+    for variable, array in parts.items():
+        variables[variable] = array
+        dims[variable] = names
+        if container.unit is not None:
+            variable_attrs[variable] = {"units": str(container.unit.to_string())}
+    if len(names) == len(container.axes):
+        for axis, dim in zip(container.axes, names, strict=True):
+            coords[dim] = np.asarray(axis.values, dtype=float).ravel()
+            if axis.unit is not None:
+                variable_attrs[dim] = {"units": str(axis.unit.to_string())}
+
+
+def _add_channel_axes(
+    name: str,
+    container: FunctionSamples,
+    extra_variables: dict[str, _ExtraVariable],
+    variable_attrs: dict[str, dict[str, str]],
+) -> None:
+    """A multi-axis point channel's axes, as variables on its index dimension."""
+    names = _container_dims(name, container)
+    if len(names) == len(container.axes):
+        return
+    for axis in container.axes:
+        variable = f"{name}_{axis.name}"
+        extra_variables[variable] = ([names[0]], np.asarray(axis.values, dtype=float).ravel())
+        if axis.unit is not None:
+            variable_attrs[variable] = {"units": str(axis.unit.to_string())}
 
 
 def _residual_of(
@@ -1331,7 +1618,15 @@ def _attach(
     arviz = _require_arviz()
     resolved = dict(coords)
     resolved[DRAW_DIM] = kept
-    built = arviz.from_dict({group: dict(variables)}, dims=dict(dims), coords=resolved)
+    # ArviZ takes a ``predictions``-named group's dimensions from the pred_
+    # pair instead, and silently invents names without them.
+    built = arviz.from_dict(
+        {group: dict(variables)},
+        dims=dict(dims),
+        coords=resolved,
+        pred_dims=dict(dims),
+        pred_coords=resolved,
+    )
     for name, child in built.children.items():
         tree[name] = child
     tree[group].attrs.update(dict(attrs))
@@ -1342,5 +1637,8 @@ def _attach(
         tree[group] = dataset
         tree[group].attrs.update(dict(attrs))
     for name, extra in (variable_attrs or {}).items():
-        tree[group][name].attrs.update(dict(extra))
+        # A dimension coordinate is not reachable as a DataTree item.
+        node = tree[group]
+        target = node.coords[name] if name in node.coords else node[name]
+        target.attrs.update(dict(extra))
     return tree
