@@ -28,6 +28,17 @@ Unreleased
   ``predictions`` (noise-free, per dataset and, with ``channels=True``, per
   model channel on the model's grid), and
   :func:`~ampere.results.plot_posterior_predictive` draws it when present.
+* **A posterior predictive check in observation space.**
+  :func:`~ampere.results.predictive_check` compares the observation's
+  discrepancy with that of replicates at each posterior draw, for any engine's
+  run, and returns a p-value and an ``ok`` or ``overdispersed`` verdict per
+  dataset and in total, with the excess of the observed discrepancy's mean over
+  its minimum as a number to compare with the count of free parameters (a
+  posterior far too wide in one parameter usually passes the p-value); it writes them into the ``calibration`` group, and
+  :func:`~ampere.results.plot_predictive_check` draws them. Calibrating a run
+  no longer drops a predictive check already stored in that group.
+  :meth:`~ampere.inference.SBIEngine.calibrate` runs the check on the run given
+  by ``attach_to`` unless ``predictive=False``.
 
 1.0.0b2 — the second beta
 -------------------------

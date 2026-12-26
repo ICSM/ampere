@@ -147,7 +147,9 @@ additive, deal with it:
   :func:`~ampere.results.chi_square_pvalue` and the population reweighting
   refuse such a run by name and tell you to run again with ``score=True``;
   :meth:`~ampere.inference.SBIEngine.calibrate` reads none of a run's scores
-  (it simulates fresh) and the trace plot simply has no ``lp`` row.
+  for the calibration itself (it simulates fresh), though the predictive check
+  it runs on an attached run has to evaluate them, and the trace plot simply
+  has no ``lp`` row.
 * ``SBIEngine(..., executor=...)`` already pooled the simulation bank; since
   W6.15 it pools the scoring too, through
   :meth:`~ampere.core.dataset.FittingProblem.evaluate_many` (the same
@@ -392,6 +394,78 @@ calibration budget from ``tests/results/test_calibration.py``'s exact
 linear-Gaussian null (``TestAgainstAnExactPosterior``) instead, which is
 where calibration *correctness* — as opposed to the fast path's plumbing —
 is actually asserted.
+
+Does the posterior reproduce this observation?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Calibration averages over the prior. It does not ask whether the posterior you
+got for *your* data reproduces them.
+:func:`~ampere.results.predictive_check` asks that question of any engine's
+run::
+
+    check = predictive_check(run, problem)
+    check.verdict["total"], check.p_value["total"]
+    plot_predictive_check(run)
+
+For each of 500 posterior draws it compares
+:math:`D = -2\log L` of your observation with that of a replicated observation
+simulated at the same draw, noise and stochastic scatter included. The
+p-value is the fraction of draws whose replicate is at least as discrepant;
+below 0.01 the verdict is ``overdispersed``, per dataset and in total, and the
+result is kept in the run's ``calibration`` group. From a converged exact
+sampler the same small p-value means misspecification instead. A third cause is
+a displaced posterior (biased, possibly over-confident), which misses the best
+fit however narrow it is; and ``ok`` does not exclude a too-narrow posterior
+that happens to be centred. The check costs
+one simulation per draw (pass ``executor=`` to pool them), and an unscored run
+(``run(score=False)``) pays one likelihood evaluation per draw besides.
+``calibrate(attach_to=run)`` runs it for you, with the engine's executor:
+pass ``predictive=False`` to leave it out, or ``predictive_draws=`` to change
+the number of draws. Without ``attach_to`` there is no run to check, so
+nothing runs.
+
+Draws the model fails at, or that lie outside the prior, cannot be scored and
+are left out (``check.n_failed``). Above 5 % of the draws that is a warning:
+a posterior reaching where the model cannot go is itself a finding. With fewer
+than 100 usable draws the verdict is withheld (``inapplicable``), with a
+warning, and only p is reported.
+
+Posterior predictive p-values are conservative in general, the draws having seen
+the same data: with a correct model they gather round 0.5 rather than being
+uniform, the more so the more parameters there are beside the data points.
+
+An ``ok`` is not a certificate, and in particular **a posterior far too wide in
+one parameter usually passes**. Some of its draws always land near the best fit
+and reproduce the data well, so with one direction too wide by a factor
+:math:`r` the p-value falls only as :math:`1/r`, about
+:math:`0.33\,(2n)^{1/4}/r` over :math:`n` data points. For a one-parameter
+linear Gaussian model and a posterior 23 times too wide, the median p is 0.058
+at 100 points and 0.10 at 1000, and the verdict is ``ok`` for 90 % and 94 % of
+data sets; at 125 times too wide and 100 points it is still ``ok`` for 54 %. A
+network that is badly under-trained in one parameter is therefore not reliably
+caught by the verdict. Several parameters too wide at once are easier to see,
+because few draws are then near the best fit in all of them.
+
+``check.excess["total"]`` is a second number to look at for that case. It is the
+mean of :math:`D` over the draws less its minimum, and for a roughly Gaussian
+posterior as narrow as the data allow it is about the number of free parameters
+(``check.n_free``), whatever the number of data points. Far above that, the
+posterior is broader than the likelihood: 23 times too wide in one parameter
+gives about 530 instead of 1. It does not respond to misspecification, and no
+verdict is drawn from it. It is unreliable for strongly non-Gaussian posteriors
+and for latent Gaussian processes and populations, whose effective number of
+parameters is not the count of free ones. The minimum is only over the draws, so
+the excess reads low with many parameters or few draws (for an exact posterior
+and 500 draws, 12 for 16 parameters and 25 for 50) and is noisy with few draws.
+
+The exact posterior of a 16-parameter linear model over 32 points (first), and
+the same posterior with nine times the covariance (second); the dashed line is
+``D_obs = D_rep``.
+
+.. plot:: plots/predictive_check.py
+   :alt: Scatter plots of the observed against the replicated discrepancy, with
+      a dashed line of equality; in the first the cloud straddles the line, in
+      the second it lies wholly to one side.
 
 ``examples/wstat_comparison.py --coverage`` is the general (non-SBI) route's
 worked example, over :func:`~ampere.results.sbc`, at real scale — it is
