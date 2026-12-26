@@ -149,9 +149,10 @@ _PROJECTED_MINIMISERS = frozenset({"l-bfgs-b", "tnc", "slsqp", "trust-constr"})
 #: bound is still reported as saturated.
 _BOUND_MARGIN = 1e-10
 
-#: :func:`saturated_bounds`' default: the fraction of a coordinate's scale (a
-#: box's width; a half-line's reference distance from its floor) within which
-#: a converged coordinate counts as sitting at its bound.
+#: :func:`saturated_bounds`' default: the fraction of a coordinate's range (a
+#: box's position on ``[0, 1]``, :func:`_box_position`; a half-line's reference
+#: distance from its floor) within which a converged coordinate counts as
+#: sitting at its bound.
 SATURATION_TOLERANCE = 1e-3
 
 #: A positive box whose upper bound is at least this many times its lower one
@@ -222,9 +223,11 @@ def _bounded_entries(
     """``(slice, bijection, lower, boxed, scale)`` for each free parameter with known bounds.
 
     *scale* (one entry per element of the slice) is what both the scipy
-    route's coordinates and :func:`saturated_bounds` measure distances in: a
-    box's width ``upper - lower``, or, for a half-line, the reference value's
-    distance from the floor (:attr:`FittingProblem.reference_values
+    route's coordinates and :func:`saturated_bounds` measure distances in (a
+    box spanning a decade or more in its logarithm instead,
+    :func:`_box_position`): a box's width ``upper - lower``, or, for a
+    half-line, the reference value's distance from the floor
+    (:attr:`FittingProblem.reference_values
     <ampere.core.dataset.FittingProblem.reference_values>`, the prior median
     unless the user set one) — a half-line has no width, and a fixed unit
     would call every small-valued parameter (a GP amplitude of ``1e-4`` Jy, a
@@ -257,6 +260,33 @@ def _bounded_entries(
     return out
 
 
+def _log_width(lower: float, width: np.ndarray) -> np.ndarray | None:
+    """``log(upper / lower)`` for a box measured in its logarithm, else ``None``.
+
+    The rule: a positive box whose upper bound is at least :data:`_DECADE`
+    times its lower one, whatever the prior's family.
+    """
+    if lower <= 0 or float(np.min((lower + width) / lower)) < _DECADE:
+        return None
+    return np.log((lower + width) / lower)
+
+
+def _box_position(theta: np.ndarray, lower: float, width: np.ndarray) -> np.ndarray:
+    """A boxed coordinate's position in ``[0, 1]`` at the constrained value *theta*.
+
+    The normalised logarithm ``log(theta / lower) / log(upper / lower)`` where
+    :func:`_log_width`'s rule applies, the normalised value
+    ``(theta - lower) / (upper - lower)`` otherwise. It is the one measure of
+    both the scipy route's coordinates (:class:`_Coordinates`) and
+    :func:`saturated_bounds`, so the check reads the minimiser's answer in the
+    coordinate the minimiser moved in.
+    """
+    log_width = _log_width(lower, width)
+    if log_width is None:
+        return (theta - lower) / width
+    return np.log(theta / lower) / log_width
+
+
 class _Coordinates:
     """The scipy route's mixed coordinates ``w`` over a problem's free vector.
 
@@ -268,7 +298,8 @@ class _Coordinates:
     Powell's initial directions work in absolute units, and a flux scale of
     ``1e-15`` moved in its raw value is never resolved. A positive box
     spanning :data:`_DECADE` or more moves in its normalised logarithm,
-    ``log(θ / lower) / log(upper / lower)``, still on ``[0, 1]``. Every
+    ``log(θ / lower) / log(upper / lower)``, still on ``[0, 1]``
+    (:func:`_box_position`). Every
     other coordinate moves in ``u``.
 
     The box is enforced one of two ways. With ``reflect=False`` (a minimiser
@@ -291,11 +322,8 @@ class _Coordinates:
         self._pieces: list[tuple[slice, Any, float, np.ndarray, bool, bool, float, float]] = []
         for where, bijection, lower, boxed, scale in _bounded_entries(problem):
             low, high = _BOUND_MARGIN, (1.0 - _BOUND_MARGIN) if boxed else math.inf
-            ratio = float(np.min((lower + scale) / lower)) if boxed and lower > 0 else 0.0
-            logarithmic = ratio >= _DECADE
-            if logarithmic:
-                scale = np.log((lower + scale) / lower)
-            self._pieces.append((where, bijection, lower, scale, logarithmic, boxed, low, high))
+            log_width = _log_width(lower, scale) if boxed else None
+            self._pieces.append((where, bijection, lower, scale, log_width, boxed, low, high))
             for i in range(where.start, where.stop):
                 self.kinds[i] = CONSTRAINED
                 self.bounds[i] = (low, high if boxed else None)
@@ -308,16 +336,16 @@ class _Coordinates:
     def to_w(self, u: np.ndarray) -> np.ndarray:
         """``u`` to ``w``, a bounded coordinate clipped strictly inside its box."""
         w = np.array(u, dtype=float).reshape(-1)
-        for where, bijection, lower, scale, logarithmic, _, low, high in self._pieces:
+        for where, bijection, lower, scale, _, boxed, low, high in self._pieces:
             theta = np.asarray(bijection.constrain(w[where]), dtype=float).reshape(-1)
-            position = np.log(theta / lower) if logarithmic else theta - lower
-            w[where] = np.clip(position / scale, low, high)
+            position = _box_position(theta, lower, scale) if boxed else (theta - lower) / scale
+            w[where] = np.clip(position, low, high)
         return w
 
     def from_w(self, w: np.ndarray) -> np.ndarray:
         """``w`` to ``u``; a bounded coordinate is folded and clipped inside first."""
         u = np.array(w, dtype=float).reshape(-1)
-        for where, bijection, lower, scale, logarithmic, boxed, low, high in self._pieces:
+        for where, bijection, lower, scale, log_width, boxed, low, high in self._pieces:
             position = u[where]
             if self.reflect:
                 if boxed:
@@ -325,8 +353,11 @@ class _Coordinates:
                     position = np.where(position > 1.0, 2.0 - position, position)
                 else:
                     position = np.abs(position)
-            position = np.clip(position, low, high) * scale
-            theta = lower * np.exp(position) if logarithmic else lower + position
+            position = np.clip(position, low, high)
+            if log_width is None:
+                theta = lower + position * scale
+            else:
+                theta = lower * np.exp(position * log_width)
             u[where] = np.asarray(bijection.unconstrain(theta), dtype=float).reshape(-1)
         return u
 
@@ -340,8 +371,12 @@ def saturated_bounds(
     """The free labels whose value at *unconstrained* sits at a bound of its support.
 
     A coordinate whose bijection is a ``Logit(lower, upper)`` box counts when
-    its constrained value lies within ``tolerance * (upper - lower)`` of
-    either end; one whose bijection is a ``Log(lower)`` half-line counts when
+    its position in the box, on ``[0, 1]``, lies within ``tolerance`` of
+    either end. The position is measured as the ``"scipy"`` route moves the
+    coordinate: ``log(theta / lower) / log(upper / lower)`` for a positive box
+    spanning a decade or more (``upper >= 10 * lower``, whatever the prior's
+    family), and ``(theta - lower) / (upper - lower)`` for every other box.
+    One whose bijection is a ``Log(lower)`` half-line counts when
     it lies within ``tolerance * (reference - lower)`` above the floor, the
     reference being :attr:`FittingProblem.reference_values
     <ampere.core.dataset.FittingProblem.reference_values>`' entry (the prior
@@ -365,7 +400,8 @@ def saturated_bounds(
     unconstrained
         A packed unconstrained vector — typically ``optimum.unconstrained``.
     tolerance
-        The fraction of the scale above, in ``[0, 0.5)``.
+        The fraction of the box (in the measure above) or of the half-line's
+        scale, in ``[0, 0.5)``.
 
     Returns
     -------
@@ -390,10 +426,11 @@ def saturated_bounds(
     theta = problem.constrain(u)
     flagged = np.zeros(u.size, dtype=bool)
     for where, _, lower, boxed, scale in _bounded_entries(problem):
-        position = (theta[where] - lower) / scale
-        flagged[where] = position <= tolerance
         if boxed:
-            flagged[where] |= position >= 1.0 - tolerance
+            position = _box_position(theta[where], lower, scale)
+            flagged[where] = (position <= tolerance) | (position >= 1.0 - tolerance)
+        else:
+            flagged[where] = (theta[where] - lower) / scale <= tolerance
     return tuple(label for label, hit in zip(labels, flagged, strict=True) if hit)
 
 

@@ -17,6 +17,12 @@ Unreleased
   ``ampere.data.Spectrum`` and the flux constant of ``QuickSEDModel`` (which
   also revises the factor between legacy and twin luminosities to
   :math:`4\pi/10`); see :doc:`legacy`.
+* **The at-a-bound check measures a logarithmic box in its logarithm.**
+  :func:`~ampere.inference.saturated_bounds` no longer reports a well-measured
+  value low in a positive box spanning a decade or more (a ``loguniform``
+  scale) as sitting at its bound, so ``optimise`` warns less and the ensemble
+  engines keep the optimiser's start there. At the upper end of such a box the
+  flagged zone is wider than before.
 
 1.0.0b2 — the second beta
 -------------------------
