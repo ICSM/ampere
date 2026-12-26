@@ -33,6 +33,7 @@ import numpy as np
 from astropy.io import fits
 
 from ampere.core import Spectrum
+from ampere.core.results_schema import record_sort_order
 
 __all__ = ["DO_NOT_USE", "JWSTError", "read_jwst"]
 
@@ -126,7 +127,8 @@ def read_jwst(
     spectra from long to short wavelength) or are otherwise out of order is
     sorted, with every column following, and ``meta["reordered"]`` says
     ``"reversed"`` or ``"sorted"`` (``None`` when the file was already in
-    order). A row whose wavelength is not finite cannot be placed on the axis
+    order); ``meta["sort_order"]`` is then the permutation, over the kept rows.
+    A row whose wavelength is not finite cannot be placed on the axis
     and is dropped (``meta["n_nonfinite_wavelength"]``). Rows sharing one
     wavelength (an order overlap, or a padding row repeating the last
     wavelength, which MIRI's LRS products carry) cannot all be kept, since the
@@ -463,5 +465,5 @@ def _read(
         uncertainty=np.where(mask, 1.0, errors[rows]) * value_unit,
         mask=mask,
         extra_coords=extra,
-        meta=meta,
+        meta=record_sort_order(meta, order),
     )

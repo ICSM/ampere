@@ -17,6 +17,14 @@ Unreleased
   ``ampere.data.Spectrum`` and the flux constant of ``QuickSEDModel`` (which
   also revises the factor between legacy and twin luminosities to
   :math:`4\pi/10`); see :doc:`legacy`.
+* **Your own routine in a native problem.** ``ForeignModel`` and
+  ``ForeignFunction``, on torch and jax, put a numpy, C or Fortran routine
+  inside a model that NUTS and VI can fit, given a ``jacobian=``: your own, or
+  ``"finite-difference"`` with an explicit ``step=``. A step too small to
+  measure anything is not passed over: one that rounding removes, or whose
+  difference is not finite, stops the run with an error naming the parameter,
+  and one that leaves the routine's output bit-identical (float32 internals, a
+  table) warns. See :doc:`advanced`.
 * **Photometry has a front door,** ``ampere.photometry``.
   :func:`~ampere.photometry.read_photometry` reads a table of fluxes (CSV,
   VOTable or astropy ``Table``), or VizieR's photometry for a target, into a
@@ -41,6 +49,24 @@ Unreleased
   from 1252.41 to 1244.84 micron, ATCA 9 mm from 8912.16 to 8873.58, LABOCA from
   872.03 to 869.78. Predicted fluxes are unchanged: the pivot is where a point is
   labelled and plotted.
+* **The at-a-bound check measures a logarithmic box in its logarithm.**
+  :func:`~ampere.inference.saturated_bounds` no longer reports a well-measured
+  value low in a positive box spanning a decade or more (a ``loguniform``
+  scale) as sitting at its bound, so ``optimise`` warns less and the ensemble
+  engines keep the optimiser's start there. At the upper end of such a box the
+  flagged zone is wider than before.
+* **The model's prediction can be stored per draw.**
+  :func:`~ampere.results.add_predictions` writes the derived group
+  ``predictions`` (noise-free, per dataset and, with ``channels=True``, per
+  model channel on the model's grid), and
+  :func:`~ampere.results.plot_posterior_predictive` draws it when present.
+
+* **A covariance you already have.** ``FixedCovarianceNoise(matrix)`` takes a
+  given covariance over a dataset's samples, full or block-diagonal, as its
+  noise model on every backend, alone or added to a ``GaussianProcessNoise``
+  with ``+``. ``family="student_t", n_realisations=N`` is for a covariance
+  estimated from a finite sample; beside independent errors that density is a
+  moment-matched approximation, and with a Gaussian process it is refused. See :doc:`sed_composition`.
 * **Spitzer IRS spectra from CASSIS.**
   :func:`~ampere.spectroscopy.read_cassis` reads a low-resolution
   ``cassis_yaaar_*.fits`` file into a ``Spectrum``, stitched or one module or

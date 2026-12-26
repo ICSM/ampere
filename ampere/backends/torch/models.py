@@ -59,8 +59,21 @@ from ampere.core import (
     ModelResult,
     Spectrum,
 )
-from ._config import BACKEND, DEFAULT_DEVICE, DEFAULT_DTYPE, as_tensor, move, place, to_numpy
+from ampere.core.foreign import ForeignFunction as _CoreForeignFunction
+from ampere.core.foreign_model import ForeignModel as _CoreForeignModel
+from ._config import (
+    BACKEND,
+    DEFAULT_DEVICE,
+    DEFAULT_DTYPE,
+    as_tensor,
+    device_name,
+    move,
+    place,
+    resolve_device,
+    to_numpy,
+)
 from ._declare import as_parameter
+from .foreign import ForeignFunction
 from .gp import TorchOps
 from .parameters import LoweredParameters
 
@@ -68,6 +81,7 @@ __all__ = [
     "COORDINATE_UNIT",
     "FLUX_UNIT",
     "BlackBody",
+    "ForeignModel",
     "ModifiedBlackBody",
     "PortableModel",
     "PowerLaw",
@@ -525,6 +539,7 @@ class PortableModel(_CorePortableModel):
     """
 
     OPS: ClassVar[ArrayOps] = TorchOps(DEFAULT_DTYPE, DEFAULT_DEVICE)
+    FOREIGN: ClassVar[type[_CoreForeignFunction]] = ForeignFunction
     DIFFERENTIABLE: ClassVar[bool] = True
     BATCHABLE: ClassVar[bool] = True
     DEVICE: ClassVar[str] = "cpu"
@@ -532,3 +547,25 @@ class PortableModel(_CorePortableModel):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+
+
+class ForeignModel(PortableModel, _CoreForeignModel):
+    """:class:`ampere.core.ForeignModel` on torch: a host callable as a native model.
+
+    Every gradient-free engine runs it on the native path, batched densities
+    included, with the likelihood on this backend. NUTS and VI refuse it by its
+    ``DIFFERENTIABLE = False`` flag until a ``jacobian=`` is declared.
+
+    Parameters are :class:`ampere.core.ForeignModel`'s, plus ``device`` (the
+    CPU by default, never auto-detected). It says where the *tensors* live, so
+    that the model composes with a solver on an accelerator; the callable
+    always runs on the host.
+    """
+
+    DIFFERENTIABLE: ClassVar[bool] = False
+
+    def __init__(self, fn: Any, *, device: Any = DEFAULT_DEVICE, **kwargs: Any) -> None:
+        resolved = resolve_device(device)
+        object.__setattr__(self, "_ops", TorchOps(DEFAULT_DTYPE, resolved))
+        object.__setattr__(self, "DEVICE", device_name(resolved))
+        super().__init__(fn, **kwargs)

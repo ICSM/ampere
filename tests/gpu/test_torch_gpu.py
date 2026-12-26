@@ -596,3 +596,39 @@ class TestTheInterferometricTwinsComposeOnTheDevice:
                 ],
                 seed=SEED,
             )
+
+
+def test_a_foreign_model_composes_with_a_gp_on_the_device() -> None:
+    """W8.0: the callable runs on the host, the Gaussian process on the device."""
+    from ampere.backends.torch import ForeignModel
+    from ampere.core import Parameter
+
+    def power_law(wavelength: Any, norm: float, index: float) -> Any:
+        assert isinstance(wavelength, np.ndarray)
+        return norm * (wavelength / REFERENCE_WAVELENGTH) ** index
+
+    donor = gp_problem()
+    problem = FittingProblem(
+        ForeignModel(
+            power_law,
+            output=FINE,
+            parameters=[
+                Parameter("norm", st.lognorm(0.4, scale=2.0)),
+                Parameter("index", st.norm(-1.2, 0.3)),
+            ],
+            jacobian="finite-difference",
+            step=1e-6,
+            device=DEVICE,
+        ),
+        [donor.datasets["default"]],
+        seed=SEED,
+    )
+    gradients = []
+    for each in (problem, donor):
+        y = _start(donor).requires_grad_(True)
+        value = lower_problem(each).log_prob_unconstrained(y)
+        assert value.device.type == "cuda"
+        value.backward()
+        assert y.grad is not None
+        gradients.append(y.grad)
+    assert torch.allclose(gradients[0], gradients[1], rtol=1e-3, atol=1e-6)
