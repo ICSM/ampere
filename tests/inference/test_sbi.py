@@ -1754,8 +1754,8 @@ def _assert_calibrated(calibration: Any) -> None:
     The limits reject a posterior of half the right width, and nearly always
     one shifted by its own width: a network already biased the other way can
     hide that. They do not reliably reject a shift of half a width. The 0.15
-    is two to three times the scatter of the mean rank between networks at
-    ``CONTEXT_BUDGET`` (0.05 to 0.06), and was set after seeing that scatter.
+    is about three times the scatter of the mean rank between networks at
+    ``CONTEXT_BUDGET`` (0.05), and was set after seeing that scatter.
     """
     statistics = _calibration_statistics(calibration)
     assert np.all(np.abs(statistics.mean_rank - 0.5) < 0.15), statistics
@@ -2805,8 +2805,8 @@ class TestAmortisationOverTheObservationContext:
         The two thresholds are set from a measurement rather than chosen a
         priori, the way this file's other quantitative rows are. At the
         budget above the covered arm scores ``atc = -0.012`` and the uncovered
-        one ``-0.118``, and over 24 other seeds the separation was never below
-        ``0.09``, so ``0.02`` is a small part of the effect and four times the
+        one ``-0.118``, and over 64 other seeds the separation was never below
+        ``0.06``, so ``0.02`` is a small part of the effect and four times the
         Monte Carlo error of a 1000-simulation TARP curve. What is *not*
         asserted is a particular size of failure: how badly a network
         extrapolates outside its training context is a property of that
