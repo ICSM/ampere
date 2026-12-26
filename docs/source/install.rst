@@ -126,7 +126,10 @@ Extras
 
    * - ``jax``
      - jax, numpyro, equinox
-     - :mod:`ampere.backends.jax`, and the same two engines on a jax problem
+     - :mod:`ampere.backends.jax`, the same two engines on a jax problem, and
+       :class:`~ampere.inference.NumpyroEngine` (its ``nested`` method needs
+       two more packages that no extra installs:
+       ``pip install "jaxns<3" tfp-nightly``)
 
    * - ``zeus``
      - zeus-mcmc

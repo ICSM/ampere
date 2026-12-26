@@ -262,11 +262,12 @@ True
 
 from __future__ import annotations
 
-from . import _blackjax
+from . import _blackjax, _numpyro
 from ._blackjax import BlackjaxEngine
 from ._dynesty import DynestyEngine
 from ._emcee import EmceeEngine
 from ._nested import NESTED_ENGINES, NautilusEngine, UltranestEngine
+from ._numpyro import NumpyroEngine
 from ._nuts import NUTSEngine
 from ._optimise import (
     OPTIMISE_METHODS,
@@ -294,6 +295,7 @@ from .exceptions import (
     DefaultStartWarning,
     EngineError,
     EnsembleSizeWarning,
+    SampleBudgetWarning,
     SamplingFailureWarning,
 )
 
@@ -301,6 +303,9 @@ from .exceptions import (
 #: description of each. Re-exported from the engine module under this name so
 #: it cannot be confused with the SBI methods' ``METHODS``.
 BLACKJAX_METHODS = _blackjax.METHODS
+
+#: What :class:`NumpyroEngine`'s ``method=`` accepts, likewise.
+NUMPYRO_METHODS = _numpyro.METHODS
 
 __all__ = [
     "BLACKJAX_METHODS",
@@ -312,6 +317,7 @@ __all__ = [
     "MARGINAL_ORDERS",
     "METHODS",
     "NESTED_ENGINES",
+    "NUMPYRO_METHODS",
     "OPTIMISE_METHODS",
     "SET_EMBEDDINGS",
     "SUMMARY_LAYOUT",
@@ -327,7 +333,9 @@ __all__ = [
     "EnsembleSizeWarning",
     "NUTSEngine",
     "NautilusEngine",
+    "NumpyroEngine",
     "SBIEngine",
+    "SampleBudgetWarning",
     "SamplingFailureWarning",
     "UltranestEngine",
     "VIEngine",

@@ -19,6 +19,7 @@ __all__ = [
     "DefaultStartWarning",
     "EngineError",
     "EnsembleSizeWarning",
+    "SampleBudgetWarning",
     "SamplingFailureWarning",
 ]
 
@@ -81,6 +82,17 @@ class DefaultStartWarning(UserWarning):
     message names the reason, the bound and the remedies; ``initial="prior"``
     asks for the prior start outright and silences it. The run records the
     reason in ``ampere_start_fallback``.
+    """
+
+
+class SampleBudgetWarning(UserWarning):
+    """A nested sampler stopped at its sample budget, not at its criterion (W8.1).
+
+    The live points had not yet reached the bulk of the posterior, so the
+    evidence and the draws can be far wrong while the quoted evidence error
+    stays small. The message names ``max_samples``, the budget to raise. A
+    distinct class, as :class:`SamplingFailureWarning` is, so that a caller
+    can promote it to an error or assert on it in a test.
     """
 
 
