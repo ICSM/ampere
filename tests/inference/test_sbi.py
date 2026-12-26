@@ -63,7 +63,7 @@ import sys
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 
 import astropy.units as u
 import numpy as np
@@ -1709,6 +1709,59 @@ class _Narrowed:
 CALIBRATION_COUNT = 100
 CALIBRATION_DRAWS = 100
 
+#: The count for a row that asserts a posterior **is** calibrated. At a hundred
+#: simulations the area-to-curve of an *exact* posterior scatters by 0.02, so a
+#: limit tight enough to mean anything fails correct code; at a thousand it
+#: scatters by 0.005.
+CALIBRATED_COUNT = 1000
+
+
+class _CalibrationStatistics(NamedTuple):
+    """What is left to read once a verdict's own noise is small."""
+
+    #: Per parameter, the mean SBC rank as a fraction of the draws: 0.5 is unbiased.
+    mean_rank: np.ndarray
+    #: Per parameter, the ranks' standard deviation in units of a uniform's:
+    #: above one is over-confident, below one is under-confident.
+    spread: np.ndarray
+    #: TARP's area-to-curve: 0 is calibrated, negative is over-confident.
+    atc: float
+
+
+def _calibration_statistics(calibration: Any) -> _CalibrationStatistics:
+    ranks = np.asarray(calibration["ranks"].values) / int(
+        calibration.attrs["ampere_calibration_posterior_draws"]
+    )
+    return _CalibrationStatistics(
+        mean_rank=ranks.mean(axis=0),
+        spread=ranks.std(axis=0) * math.sqrt(12.0),
+        atc=float(calibration.attrs["ampere_calibration_tarp_atc"]),
+    )
+
+
+def _assert_calibrated(calibration: Any) -> None:
+    """Unbiased, the right width, and jointly covering, within what a small network manages.
+
+    Effect sizes rather than p-values, on purpose. A trained network is never
+    exactly calibrated, so a uniformity p-value falls without limit as the
+    count rises and a fixed threshold on it is a statement about the count.
+    ``c2st_ranks`` rises with the count even for an exact posterior (0.57 at a
+    hundred simulations, 0.94 at a thousand). TARP's own KS p-value is nearly
+    blind: at a hundred simulations it stayed above 0.05 for posteriors 0.3
+    and 2 times the true width, and at a thousand it still passed some of half
+    the width.
+
+    The limits reject a posterior of half the right width, and nearly always
+    one shifted by its own width: a network already biased the other way can
+    hide that. They do not reliably reject a shift of half a width. The 0.15
+    is two to three times the scatter of the mean rank between networks at
+    ``CONTEXT_BUDGET`` (0.05 to 0.06), and was set after seeing that scatter.
+    """
+    statistics = _calibration_statistics(calibration)
+    assert np.all(np.abs(statistics.mean_rank - 0.5) < 0.15), statistics
+    assert np.all((statistics.spread > 0.8) & (statistics.spread < 1.2)), statistics
+    assert abs(statistics.atc) < 0.04, statistics
+
 
 @pytest.fixture(scope="module")
 def calibration_engine() -> Any:
@@ -1718,12 +1771,15 @@ def calibration_engine() -> Any:
     over four points is a problem NPE learns well enough at a budget a per-PR
     gate can afford for the calibration *plumbing* to be exercised on it. It is
     a **smoke fixture, not a calibrated null**: probed at larger calibration
-    counts (2026-09-26, the W5.21 CI investigation) the same posterior gives
-    ``c2st_ranks`` of 0.575 at count 100, 0.63 at 200, 0.79 at 300 and 0.875
-    at 500 with KS p-values falling to 0.015 to 0.03, so a budget-1000 network
-    on this problem is mildly miscalibrated and a hundred SBC samples merely
-    lack the power to see it. The rows below pin the fast path's mechanics
-    and the honest-against-narrowed contrast at that power; calibration
+    counts (2026-09-26, the W5.21 CI investigation) the same posterior's KS
+    p-values fall to 0.015 to 0.03 at count 500, so a budget-1000 network on
+    this problem is mildly miscalibrated and a hundred SBC samples merely
+    lack the power to see it. (That investigation also read ``c2st_ranks``
+    rising from 0.575 at count 100 to 0.875 at 500 as evidence of the same.
+    It is not: the statistic rises with the count for an *exact* posterior
+    too, to 0.94 at 1000.) The rows below pin the fast path's mechanics, the
+    honest-against-narrowed contrast at a hundred simulations, and at a
+    thousand that the miscalibration stays mild; calibration
     correctness itself is carried by ``tests/results/test_calibration.py``'s
     exact linear-Gaussian null (``TestAgainstAnExactPosterior``).
     """
@@ -1735,6 +1791,12 @@ def calibration_engine() -> Any:
 @pytest.fixture(scope="module")
 def calibration(calibration_engine: Any) -> Any:
     return calibration_engine.calibrate(count=CALIBRATION_COUNT, posterior_draws=CALIBRATION_DRAWS)
+
+
+@pytest.fixture(scope="module")
+def powered_calibration(calibration_engine: Any) -> Any:
+    """The same check with enough simulations for its numbers to mean something."""
+    return calibration_engine.calibrate(count=CALIBRATED_COUNT, posterior_draws=CALIBRATION_DRAWS)
 
 
 @pytest.mark.sbi_training
@@ -1787,25 +1849,19 @@ class TestTheCalibrationFastPath:
         threshold set at 0.05 fails 5 % of calibrated fits *by construction*,
         so any new machine's floats re-roll that die. ``> 0.001`` keeps two
         orders of magnitude clear of that false-positive rate while staying
-        far below the miscalibrated arm's own ``< 0.01`` a few lines down
-        (and the ``> 0.01`` precedent at
-        ``TestAmortisationOverTheObservationContext.test_it_stays_calibrated_
-        at_a_rescale_the_prior_covers`` above), so the two arms remain
-        separated by more than an order of magnitude either way.
+        far below the miscalibrated arm's own ``< 0.01`` a few lines down, so
+        the two arms remain separated by an order of magnitude either way.
         """
         assert float(np.min(calibration["ks_pvalue"].values)) > 0.001
-        # C2ST between the ranks and a uniform baseline: 0.5 is "indistinguishable".
-        # Ruled 2026-09-27 (option (b) of the handoff's finding): ``< 0.65`` was
-        # red at 0.66 on one runner and green on the next for the same code,
-        # because the fixture is mildly miscalibrated (its docstring); the pin
-        # is set from the measured scatter (0.575 here, 0.66 there) with a
-        # margin, and stays far below the narrowed arm's c2st.
-        assert float(np.max(calibration["c2st_ranks"].values)) < 0.75
 
-    def test_tarps_expected_coverage_passes_check_tarp(self, calibration: Any) -> None:
-        """The joint diagnostic, which the marginal ranks cannot stand in for."""
-        assert abs(float(calibration.attrs["ampere_calibration_tarp_atc"])) < 0.03
-        assert float(calibration.attrs["ampere_calibration_tarp_ks_pvalue"]) > 0.05
+    def test_tarps_expected_coverage_passes_check_tarp(self, powered_calibration: Any) -> None:
+        """The joint diagnostic, which the marginal ranks cannot stand in for.
+
+        Read with the marginal ranks' mean and spread, at a thousand
+        simulations: the ``atc < 0.03`` this row used to ask for at a hundred
+        fails 11.5 % of exact posteriors.
+        """
+        _assert_calibrated(powered_calibration)
 
     def test_a_temperature_scaled_posterior_fails_the_same_check(
         self, calibration_engine: Any, calibration: Any
@@ -2617,10 +2673,15 @@ CONTEXT_LOW, CONTEXT_HIGH = 0.5, 2.0
 COVERED_FACTOR = 1.5
 UNCOVERED_FACTOR = 12.0
 
-#: The same floor ``sbi``'s own checks warn below (see ``CALIBRATION_COUNT``),
-#: at the smaller budget this pair of checks can afford twice over.
-CONTEXT_CALIBRATION_COUNT = 100
+#: Enough for the covered row's claim (see ``CALIBRATED_COUNT``), and the
+#: uncovered arm takes the same so that the two are compared like for like.
+CONTEXT_CALIBRATION_COUNT = CALIBRATED_COUNT
 CONTEXT_CALIBRATION_DRAWS = 100
+
+#: What the covered row needs to be true of the network rather than of the
+#: seed. At 1500 the network really is biased, by up to 0.19 in the mean rank
+#: and in either direction, and no number of calibration simulations mends it.
+CONTEXT_BUDGET = 5000
 
 
 class TestTheContextPriorRefusals:
@@ -2657,7 +2718,7 @@ def amortised() -> Any:
     engine = SBIEngine(
         bounded_problem(),
         method="npe",
-        budget=1500,
+        budget=CONTEXT_BUDGET,
         embedding="set",
         layout="set",
         context=ScaledSigma(CONTEXT_LOW, CONTEXT_HIGH),
@@ -2726,16 +2787,11 @@ class TestAmortisationOverTheObservationContext:
     ) -> None:
         """Arm one: SBC ranks uniform and TARP flat at ``COVERED_FACTOR``.
 
-        Measured at this budget: ``atc = -0.007``, TARP's own KS ``p = 1.0``.
-        The thresholds are several times that, for the reason this file's
-        header gives about every quantitative row here — loose enough that a
-        correct fit passes essentially always, and far tighter than the
-        failure the second arm produces.
+        ``_assert_calibrated`` says what the three limits admit and reject,
+        and why no p-value is among them.
         """
         assert covered_calibration.attrs["ampere_calibration_context"] != "none"
-        assert float(np.min(covered_calibration["ks_pvalue"].values)) > 0.01
-        assert abs(float(covered_calibration.attrs["ampere_calibration_tarp_atc"])) < 0.02
-        assert float(covered_calibration.attrs["ampere_calibration_tarp_ks_pvalue"]) > 0.05
+        _assert_calibrated(covered_calibration)
 
     def test_its_coverage_degrades_at_one_the_prior_does_not(
         self, covered_calibration: Any, uncovered_calibration: Any
@@ -2746,15 +2802,15 @@ class TestAmortisationOverTheObservationContext:
         the posterior is too narrow, because it is reading error bars an order
         of magnitude smaller than the ones the observation actually has.
 
-        The two thresholds are set from the measurement rather than chosen a
+        The two thresholds are set from a measurement rather than chosen a
         priori, the way this file's other quantitative rows are. At the
-        budget above the covered arm scores ``atc = -0.007`` and the uncovered
-        one ``-0.046`` — a separation of ``0.039`` — so ``0.02`` is a little
-        under half the effect and comfortably above the Monte Carlo error of
-        a 100-simulation TARP curve. What is *not* asserted is a particular
-        size of failure: how badly a network extrapolates outside its training
-        context is a property of that network, and pinning it would be pinning
-        noise.
+        budget above the covered arm scores ``atc = -0.012`` and the uncovered
+        one ``-0.118``, and over 24 other seeds the separation was never below
+        ``0.09``, so ``0.02`` is a small part of the effect and four times the
+        Monte Carlo error of a 1000-simulation TARP curve. What is *not*
+        asserted is a particular size of failure: how badly a network
+        extrapolates outside its training context is a property of that
+        network, and pinning it would be pinning noise.
         """
         covered = float(covered_calibration.attrs["ampere_calibration_tarp_atc"])
         uncovered = float(uncovered_calibration.attrs["ampere_calibration_tarp_atc"])
