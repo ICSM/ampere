@@ -20,6 +20,8 @@ A model of your own runs here through
 :class:`ampere.core.PortableModel`, whose ``_flux`` is written against
 :class:`~ampere.backends.jax.JaxOps` (the jax :class:`~ampere.core.ArrayOps`);
 see :doc:`notebooks/portable_model`.
+A routine that cannot be written that way (compiled code, say) is wrapped in
+:class:`~ampere.backends.jax.ForeignModel`; see :doc:`advanced`.
 
 .. note::
 
