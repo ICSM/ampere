@@ -30,10 +30,10 @@ name: CI
 # comment together, not a silent re-resolution of a tag.
 #
 # --- Path-filter table (W4.10 (2)) -----------------------------------------
-# The `changes` job below computes these buckets from the PR's changed
-# files (`.github/scripts/path_filters.py` is the executable source of
-# truth; this table and docs/development.md's CI section are read-only
-# copies of it, kept for humans who are not about to run the script):
+# The `changes` job below computes these buckets from the changed files
+# (`.github/scripts/path_filters.py` is the executable source of truth;
+# this table and docs/development.md's CI section are read-only copies of
+# it, kept for humans who are not about to run the script):
 #
 #   ampere/inference/_blackjax.py,                      -> dev, jax
 #   tests/inference/test_blackjax.py (W5.14; matched          (matched first,
@@ -62,7 +62,19 @@ name: CI
 #   defines its own per-file backend split)                narrow when W4.4
 #                                                           lands)
 #   examples/** (remainder), tests/examples/**          -> dev only
-#   docs/**, any *.md                                   -> dev, docs
+#   repository prose, an exact allow-list: AGENTS.md,   -> nothing but the
+#   CLAUDE.md, CODE_OF_CONDUCT.md, CONTRIBUTING.md,        always-on lint and
+#   DEVELOPMENT_PLAN.md, SECURITY.md, WORK_ITEMS.md,       actionlint
+#   docs/{development,handoff-archive,orchestration}.md,
+#   docs/design/**/*.md except docs/design/contracts/**
+#   docs/source/**                                      -> docs, plus the
+#                                                           `core` group in
+#                                                           dev, torch, jax
+#                                                           (tests/core runs
+#                                                           the pages' pycon
+#                                                           blocks)
+#   docs/** (remainder: the contract pages, whose       -> dev, docs, the
+#   examples are tests; scripts), any other *.md           `core` groups above
 #   anything else (unrecognised path)                   -> everything (same
 #                                                           as the first row)
 #
@@ -71,9 +83,13 @@ name: CI
 # keyed on the filter), and only its *steps* are conditioned on the
 # relevant `needs.changes.outputs.*` flag -- see the `changes` job's own
 # comment for why a top-level `on.push.paths`/`on.pull_request.paths` is
-# deliberately not used instead. Push to master, `workflow_dispatch` and
-# `schedule` runs are never gated -- only pull_request diffs narrow which
-# steps do real work.
+# deliberately not used instead (nor is a job-level `if:`: a skipped *matrix*
+# job is never expanded, so "new-namespace suites (dev, core)" and its
+# siblings would not report at all and a required check would wait forever).
+#
+# A push to master is narrowed only when EVERY path in it is in the two
+# documentation rows (repository prose, docs/source/**); any other push, and
+# every tag push, `workflow_dispatch` and `schedule` run, runs everything.
 # -----------------------------------------------------------------------
 
 on:
@@ -105,9 +121,13 @@ on:
     # to avoid the top-of-hour scheduled-workflow crowd on GitHub's side.
     - cron: "17 3 * * 1"
 
-# Cancel superseded runs on the same branch/PR to save CI minutes.
+# Cancel superseded runs of the same PR to save CI minutes. A push has a group
+# of its own (the commit is in the name) and is never cancelled by the next
+# one: the path filter judges a push by its own diff, so a handoff-only push
+# that cancelled the run of the merge pushed just before it would report green
+# for code nothing had tested.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || 'latest' }}
   cancel-in-progress: true
 
 jobs:
@@ -129,10 +149,12 @@ jobs:
     # this job only calls it; the rules live in one file, not pasted into
     # both places and left to drift.
     #
-    # Push to master, `workflow_dispatch` and `schedule` runs are never
-    # gated (the script's fallback is "everything") -- path gating exists
-    # to shorten a PR's feedback loop, not to under-test what actually
-    # lands on master or what a human explicitly asked to run.
+    # A push to master is narrowed only if everything in it is documentation
+    # (the script's PROSE and SITE rows); a push with anything else in it, a
+    # tag, `workflow_dispatch` and `schedule` are never gated (the script's
+    # fallback is "everything") -- path gating exists to shorten a feedback
+    # loop, not to under-test code that lands on master or what a human
+    # explicitly asked to run.
     outputs:
       run_dev: ${{ steps.filter.outputs.run_dev }}
       run_torch: ${{ steps.filter.outputs.run_torch }}
@@ -140,6 +162,7 @@ jobs:
       run_sbi: ${{ steps.filter.outputs.run_sbi }}
       run_nested: ${{ steps.filter.outputs.run_nested }}
       run_docs: ${{ steps.filter.outputs.run_docs }}
+      run_doctests: ${{ steps.filter.outputs.run_doctests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -148,11 +171,15 @@ jobs:
         id: filter
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          REF: ${{ github.ref }}
+          # `before`: the branch's head before this push, so the diff covers
+          # every commit of the push.
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: |
           python .github/scripts/path_filters.py \
-            --event-name "$EVENT_NAME" --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --event-name "$EVENT_NAME" --ref "$REF" \
+            --base "$BASE_SHA" --head "$HEAD_SHA" \
             --github-output "$GITHUB_OUTPUT"
 
   lint:
@@ -365,7 +392,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: changes
     # Path-gated on `run_dev` -- see the `changes` job and
-    # .github/scripts/path_filters.py's rule table.
+    # .github/scripts/path_filters.py's rule table. The `core` cell also runs
+    # on `run_doctests` (a change under docs/source): tests/core executes the
+    # pages' examples.
     #
     # W0.10: `ci.yml` never ran tests/core, tests/results or
     # tests/conformance before this job -- see that item's report for the
@@ -397,13 +426,23 @@ jobs:
       matrix:
         group: [core, backends, studies]
     steps:
-      - name: "skip note (path-gated: no `run_dev` paths changed)"
-        if: needs.changes.outputs.run_dev != 'true'
+      - name: decide whether this cell's real work runs
+        id: gate
+        env:
+          FULL: ${{ needs.changes.outputs.run_dev }}
+          DOCTESTS: ${{ needs.changes.outputs.run_doctests }}
+          GROUP: ${{ matrix.group }}
+        run: |
+          run="$FULL"
+          if [ "$DOCTESTS" = true ] && [ "$GROUP" = core ]; then run=true; fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - name: "skip note (path-gated: no paths for this cell changed)"
+        if: steps.gate.outputs.run != 'true'
         run: echo "skipped -- see the path-filter table in this workflow's header comment and .github/scripts/path_filters.py"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: needs.changes.outputs.run_dev == 'true'
+        if: steps.gate.outputs.run == 'true'
       - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
-        if: needs.changes.outputs.run_dev == 'true'
+        if: steps.gate.outputs.run == 'true'
         with:
           environments: dev
           cache: true
@@ -411,7 +450,7 @@ jobs:
           locked: false
           frozen: true
       - run: pixi run --frozen -e dev test-group-${{ matrix.group }}
-        if: needs.changes.outputs.run_dev == 'true'
+        if: steps.gate.outputs.run == 'true'
       # W2.11, DEVELOPMENT_PLAN.md §5 Phase 2: "benchmark suite ... with
       # results tracked as CI artefacts". The reference backend's row. Runs
       # once per environment, not once per group -- gated to the `core` cell
@@ -558,13 +597,26 @@ jobs:
     steps:
       - name: decide whether this leg's real work runs
         id: gate
+        # `full` is the leg's own flag; `run` is also set for the torch and
+        # jax `core` cells on `run_doctests` (a change under docs/source:
+        # tests/core executes the pages' examples, `needs-torch` and
+        # `needs-jax` ones only here). The benchmarks follow `full`.
+        env:
+          DOCTESTS: ${{ needs.changes.outputs.run_doctests }}
+          CELL: ${{ matrix.environment }}-${{ matrix.group }}
         run: |
-          case "${{ matrix.environment }}" in
-            torch)  echo "run=${{ needs.changes.outputs.run_torch }}" >> "$GITHUB_OUTPUT" ;;
-            jax)    echo "run=${{ needs.changes.outputs.run_jax }}" >> "$GITHUB_OUTPUT" ;;
-            sbi)    echo "run=${{ needs.changes.outputs.run_sbi }}" >> "$GITHUB_OUTPUT" ;;
-            nested) echo "run=${{ needs.changes.outputs.run_nested }}" >> "$GITHUB_OUTPUT" ;;
+          case "$CELL" in
+            torch-*)  full="${{ needs.changes.outputs.run_torch }}" ;;
+            jax-*)    full="${{ needs.changes.outputs.run_jax }}" ;;
+            sbi-*)    full="${{ needs.changes.outputs.run_sbi }}" ;;
+            nested-*) full="${{ needs.changes.outputs.run_nested }}" ;;
           esac
+          run="$full"
+          case "$DOCTESTS-$CELL" in
+            true-torch-core | true-jax-core) run=true ;;
+          esac
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
       - name: "skip note (path-gated: no paths for this leg changed)"
         if: steps.gate.outputs.run != 'true'
         run: echo "skipped -- see the path-filter table in this workflow's header comment and .github/scripts/path_filters.py"
@@ -593,12 +645,12 @@ jobs:
       # cell that always runs regardless of which groups a diff touched.
       - name: benchmarks (torch, jax only; sbi and nested would duplicate)
         if: >-
-          steps.gate.outputs.run == 'true' && matrix.group == 'core'
+          steps.gate.outputs.full == 'true' && matrix.group == 'core'
           && matrix.environment != 'sbi' && matrix.environment != 'nested'
         run: pixi run --frozen -e ${{ matrix.environment }} bench
       - name: upload benchmark results
         if: >-
-          steps.gate.outputs.run == 'true' && matrix.group == 'core'
+          steps.gate.outputs.full == 'true' && matrix.group == 'core'
           && matrix.environment != 'sbi' && matrix.environment != 'nested'
           && always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
