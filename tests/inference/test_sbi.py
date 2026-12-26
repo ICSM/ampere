@@ -22,6 +22,8 @@ get wrong invisibly.
    ``test_engines`` joint problem, against an emcee reference run of the same
    problem — thresholds in units of the *reference's* own width, since the
    reference is where "right" is defined for a problem with no closed form.
+   The comparison is the per-parameter **median of three fits**, because one
+   fit in eight misses the thresholds by chance at this budget.
    NLE and NRE are held to shape and finiteness at CI budgets, not to
    accuracy: both sample by MCMC, and an MCMC run short enough for a per-PR
    gate has no business being asked about its posterior's width.
@@ -38,12 +40,12 @@ get wrong invisibly.
 
 Budgets and the trade-off
 -------------------------
-Every run here is small and seeded. The NPE agreement run is the expensive one
-(a 2 000-draw budget and a full training run, about 40 s) and it is a
-module-scoped fixture, so it happens once; everything else is tens of draws
-and capped epochs. That costs statistical power, which is why the agreement
-thresholds are stated in units of the emcee reference's own standard deviation
-and set several times the Monte Carlo error at these budgets — loose enough
+Every run here is small and seeded. The NPE agreement runs are among the
+expensive ones (three fits, each a 2 000-draw budget and a full training run)
+and they are module-scoped fixtures, so they happen once; almost everything
+else is tens of draws and capped epochs. That costs statistical power, which is
+why the agreement thresholds are stated in units of the emcee reference's own
+standard deviation and set several times the Monte Carlo error at these budgets — loose enough
 that a correct fit passes essentially always, and far tighter than the errors a
 bridge bug produces (a dropped Jacobian moves a lognormal posterior's mean by
 whole widths).
@@ -160,9 +162,15 @@ def _sibling(name: str) -> Any:
     return importlib.import_module(name)
 
 
-def joint_problem() -> FittingProblem:
-    """``test_engines``'s two-dataset joint fit -- imported, never copied."""
-    return _sibling("test_engines").joint_problem()
+def joint_problem(seed_offset: int = 0) -> FittingProblem:
+    """``test_engines``'s two-dataset joint fit -- imported, never copied.
+
+    *seed_offset* moves the problem's seed from ``test_engines.SEED``, and with
+    it the simulations, the network's initialisation and the draws. The data
+    stay as they are.
+    """
+    engines = _sibling("test_engines")
+    return engines.joint_problem(engines.SEED + seed_offset)
 
 
 # ---------------------------------------------------------------------------
@@ -535,9 +543,10 @@ def emcee_reference() -> dict[str, tuple[float, float]]:
     """Where "right" is, for a problem with no closed form.
 
     Long enough that its own Monte Carlo error is small beside the tolerances
-    below, and seeded, so the reference is the same number every run.
+    below (0.02 to 0.04 of a width in the mean; at the 600 steps this used to
+    take it was 0.08), and seeded.
     """
-    run = EmceeEngine(joint_problem(), walkers=16).run(steps=600, burn_in=200)
+    run = EmceeEngine(joint_problem(), walkers=16).run(steps=2400, burn_in=400)
     posterior = run["posterior"].dataset
     return {
         name: (float(posterior[name].mean()), float(posterior[name].std()))
@@ -545,17 +554,63 @@ def emcee_reference() -> dict[str, tuple[float, float]]:
     }
 
 
+def _npe_fit(seed_offset: int = 0) -> Any:
+    engine = SBIEngine(joint_problem(seed_offset), method="npe", budget=2000)
+    return engine.run(draws=1000)
+
+
 @pytest.fixture(scope="module")
 def npe_run() -> Any:
-    """One NPE fit of the joint problem. The expensive fixture; module-scoped."""
-    engine = SBIEngine(joint_problem(), method="npe", budget=2000)
-    return engine.run(draws=1000)
+    """One NPE fit of the joint problem, module-scoped: most rows need only one."""
+    return _npe_fit()
+
+
+#: The best validation loss above which a training on the joint problem has
+#: failed. Over 70 seeds at this budget, sound fits gave -6.4 to -5.5 and the
+#: two whose posteriors were 3 to 15 times too wide gave -4.1 and -4.0.
+FAILED_TRAINING_LOSS = -5.0
+
+
+def _best_losses(fits: list[Any]) -> list[float]:
+    return [round(float(fit.attrs["ampere_sbi_best_validation_loss"]), 2) for fit in fits]
+
+
+@pytest.fixture(scope="module")
+def npe_fits(npe_run: Any) -> list[Any]:
+    """Three NPE fits of the joint problem, at three seeds; ``npe_run`` is the first.
+
+    A failed training **warns** rather than fails. About one in fifty fails at
+    this budget whatever the code does, and the median the rows below take
+    exists to survive one; but a median also hides it, and pytest prints a
+    passing test's warnings where it swallows its output.
+    """
+    fits = [npe_run, _npe_fit(1), _npe_fit(2)]
+    losses = _best_losses(fits)
+    print(f"best validation loss of each NPE fit: {losses}")
+    failed = sum(not loss < FAILED_TRAINING_LOSS for loss in losses)
+    if failed:
+        warnings.warn(
+            f"ampere: {failed} of {len(fits)} NPE trainings FAILED (best validation losses "
+            f"{losses}; a sound fit is below {FAILED_TRAINING_LOSS}). The median of the fits "
+            "can hide this. One now and then is chance; the same one on every run, or two "
+            "at once, is worth looking into.",
+            UserWarning,
+            stacklevel=1,
+        )
+    return fits
 
 
 @pytest.mark.sbi_training
 @needs_sbi
 class TestNPERecoversTheJointPosterior:
-    """Accept criterion 1: mean and width against the emcee reference."""
+    """Accept criterion 1: mean and width against the emcee reference.
+
+    Each row takes the **median over three fits**. A single fit at this budget
+    misses these thresholds at 12 of 100 seeds, by ordinary scatter or by a
+    failed training, and rounding alone (another CPU, another thread count)
+    draws again from that distribution. The median of three missed at 0 of 33
+    disjoint triples, and still catches a bias of one width.
+    """
 
     NAMES = ("model.norm", "model.index", "calibration")
 
@@ -572,20 +627,22 @@ class TestNPERecoversTheJointPosterior:
 
     @pytest.mark.parametrize("name", NAMES)
     def test_the_mean_matches_the_reference(
-        self, name: str, npe_run: Any, emcee_reference: dict[str, tuple[float, float]]
+        self, name: str, npe_fits: list[Any], emcee_reference: dict[str, tuple[float, float]]
     ) -> None:
-        drawn = np.asarray(npe_run["posterior"][name])
         mean, width = emcee_reference[name]
-        assert abs(float(drawn.mean()) - mean) < 0.5 * width
+        offsets = [
+            (float(np.asarray(fit["posterior"][name]).mean()) - mean) / width for fit in npe_fits
+        ]
+        assert abs(float(np.median(offsets))) < 0.5, (offsets, _best_losses(npe_fits))
 
     @pytest.mark.parametrize("name", NAMES)
     def test_the_width_matches_the_reference(
-        self, name: str, npe_run: Any, emcee_reference: dict[str, tuple[float, float]]
+        self, name: str, npe_fits: list[Any], emcee_reference: dict[str, tuple[float, float]]
     ) -> None:
         """Width, not only location: an over-confident estimator passes the mean row."""
-        drawn = np.asarray(npe_run["posterior"][name])
         _, width = emcee_reference[name]
-        assert 0.6 < float(drawn.std()) / width < 1.5
+        ratios = [float(np.asarray(fit["posterior"][name]).std()) / width for fit in npe_fits]
+        assert 0.6 < float(np.median(ratios)) < 1.5, (ratios, _best_losses(npe_fits))
 
 
 @pytest.mark.sbi_training
