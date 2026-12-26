@@ -61,16 +61,19 @@ from ampere.backends.reference.noise import (
 from ampere.backends.reference.noise import (
     FractionalModelNoise as _ReferenceFractionalModelNoise,
 )
+from ampere.core import FixedCovarianceNoise as _CoreFixedCovarianceNoise
 from ampere.core import GaussianProcessNoise as _CoreGaussianProcessNoise
 from ampere.core import JointGaussianProcessNoise as _CoreJointGaussianProcessNoise
 from ampere.core import IndependentNoise as _CoreIndependentNoise
 from ampere.core import FunctionSamples, GPSolver, Kernel, LikelihoodError, NoiseModel
+from ampere.core.fixed_covariance import FixedCovarianceSolver as _CoreFixedCovarianceSolver
 
 from ._config import BACKEND, require_x64
 from ._device import DEVICE, device_flag, resolve_device
 from .gp import DenseGP
 
 __all__ = [
+    "FixedCovarianceNoise",
     "FractionalModelGPNoise",
     "FractionalModelNoise",
     "GaussianProcessNoise",
@@ -469,6 +472,107 @@ class GaussianProcessNoise(_CoreGaussianProcessNoise):
         super().__init__(
             kernel, DenseGP() if solver is None else solver, scale=scale, jitter=jitter
         )
+        resolved = resolve_device(device, f"a jax {type(self).__name__}")
+        object.__setattr__(self, "_device", resolved)
+        object.__setattr__(self, "DEVICE", device_flag(device, resolved))
+
+
+# ---------------------------------------------------------------------------
+# W8.16 -- a covariance given rather than fitted
+# ---------------------------------------------------------------------------
+
+
+class FixedCovarianceSolver(_CoreFixedCovarianceSolver):
+    """The core solver's constants, scored in jax.
+
+    Everything that needs a factorisation happened in numpy when the solver was
+    built, because none of it depends on a parameter; what is left is a matrix
+    product per block, traceable and differentiable in the residual.
+    """
+
+    DIFFERENTIABLE: ClassVar[bool] = True
+    BATCHABLE: ClassVar[bool] = True
+    BACKEND: ClassVar[str] = BACKEND
+
+    def log_marginal_likelihood_jax(
+        self,
+        kernel: Kernel,
+        coordinates: Any,
+        residual: jax.Array,
+        variance: Any,
+        values: Mapping[str, Any],
+    ) -> jax.Array:
+        """The same density as a traceable jax scalar.
+
+        *variance* is the one the solver was built for: the diagonal of a
+        :class:`FixedCovarianceNoise` is the container's own and has no
+        parameters, so the lowering passes nothing else.
+        """
+        del kernel, coordinates, variance, values
+        total = jnp.zeros((), dtype=jnp.float64)
+        for term in self.terms:
+            size = term.index.size
+            block = residual[term.index]
+            quadratic = jnp.sum((jnp.asarray(term.whitener) @ block) ** 2)
+            if term.degrees is None:
+                columns = 1 if block.ndim == 1 else block.shape[1]
+                total = total + columns * term.log_normaliser - 0.5 * quadratic
+            else:
+                total = (
+                    total
+                    + term.log_normaliser
+                    - 0.5 * (term.degrees + size) * jnp.log1p(quadratic / term.degrees)
+                )
+        return total
+
+    def latent_transform_jax(
+        self,
+        kernel: Kernel,
+        coordinates: Any,
+        whitened: jax.Array,
+        values: Mapping[str, Any],
+        *,
+        jitter: float = 1e-10,
+    ) -> jax.Array:
+        """A Gaussian draw of the matrix's error. A Student-t draws on the numpy path."""
+        del kernel, coordinates, values, jitter
+        return jnp.concatenate(
+            [jnp.asarray(factor) @ whitened[index] for index, _, factor in self._blocks]
+        )
+
+
+class FixedCovarianceNoise(_CoreFixedCovarianceNoise):
+    """A given covariance over the observed samples, declared as this backend's (**W8.16**).
+
+    As :class:`ampere.core.FixedCovarianceNoise`, whose declaration, checks and
+    factorisations it inherits. Add this backend's :class:`GaussianProcessNoise`
+    to it for the sum with a fitted process.
+
+    Parameters
+    ----------
+    matrix, family, n_realisations, order
+        As :class:`ampere.core.FixedCovarianceNoise`.
+    device
+        As :class:`IndependentNoise`.
+    """
+
+    DIFFERENTIABLE: ClassVar[bool] = True
+    BATCHABLE: ClassVar[bool] = True
+    DEVICE: ClassVar[str] = DEVICE
+    BACKEND: ClassVar[str] = BACKEND
+    SOLVER: ClassVar[type[_CoreFixedCovarianceSolver]] = FixedCovarianceSolver
+
+    def __init__(
+        self,
+        matrix: Any,
+        *,
+        family: str = "gaussian",
+        n_realisations: int | None = None,
+        order: Any = None,
+        device: Any = DEVICE,
+    ) -> None:
+        require_x64(f"a jax {type(self).__name__}")
+        super().__init__(matrix, family=family, n_realisations=n_realisations, order=order)
         resolved = resolve_device(device, f"a jax {type(self).__name__}")
         object.__setattr__(self, "_device", resolved)
         object.__setattr__(self, "DEVICE", device_flag(device, resolved))

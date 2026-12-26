@@ -97,6 +97,7 @@ from ampere.backends.torch._families import FamilyInputs, native_log_prob
 from ampere.core import Matern32 as CoreMatern32
 from ampere.core import QuasisepGP as CoreQuasisepGP
 from ampere.core.exceptions import LoweringError
+from ampere.core.likelihood import fixed_covariance_of
 from ampere.core.lowering import (
     lookup_bijection_lowering,
     lookup_lowering,
@@ -1290,6 +1291,21 @@ class TestBatchingAndPrecision:
         assert [field.name for field in dataclasses.fields(configured)] == ["jitter"]
         assert configured.jitter == 1e-8
         assert DenseGP().provenance_config()["dtype"] == "torch.float64"
+
+    def test_configuring_a_solver_keeps_a_given_covariance(self) -> None:
+        """The matrix a ``FixedCovarianceNoise`` attached is no dataclass field (W8.16)."""
+        kernel, coordinates, residual, variance = gp_case()
+        lag = np.abs(np.subtract.outer(np.arange(residual.size), np.arange(residual.size)))
+        attached = DenseGP().with_fixed_covariance(0.5 * np.exp(-lag / 3.0))
+
+        def density(solver: DenseGP) -> float:
+            return solver.log_marginal_likelihood(kernel, coordinates, residual, variance, {})
+
+        assert density(attached) != pytest.approx(density(DenseGP()), rel=1e-3)
+        for options in ({"dtype": torch.float64}, {"device": "cpu"}):
+            configured = attached.configured(**options)
+            assert fixed_covariance_of(configured) is fixed_covariance_of(attached)
+            assert density(configured) == density(attached)
 
     def test_configuring_a_device_is_an_opt_in_never_a_detection(self) -> None:
         """CPU stays CPU unless a caller says otherwise (``architecture.md`` §5)."""

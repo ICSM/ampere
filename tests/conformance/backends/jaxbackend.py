@@ -75,6 +75,7 @@ from ampere.backends.jax import (
     UniformDiscVisibilities,
     DenseGP,
     HilbertSpaceGP,
+    FixedCovarianceNoise,
     GaussianProcessNoise,
     JointGaussianProcessNoise,
     IndependentNoise,
@@ -573,6 +574,10 @@ class JaxBackend:
 
     def gp_noise(self, kernel: Kernel, solver: GPSolver, *, jitter: Any = None) -> NoiseModel:
         return GaussianProcessNoise(kernel, solver, jitter=jitter)
+
+    def fixed_covariance_noise(self, matrix: Any, **declaration: Any) -> FixedCovarianceNoise:
+        # W8.16 -- appended.
+        return FixedCovarianceNoise(matrix, **declaration)
 
     def joint_gp_noise(
         self,

@@ -1136,11 +1136,36 @@ def _permute(value: ArrayLike, order: np.ndarray) -> Any:
     return np.asarray(value)[order]
 
 
+#: The ``meta`` key under which a container that reordered its samples keeps the
+#: permutation: a list of integers ``order`` such that sample *i* was sample
+#: ``order[i]`` of what it was given. Absent when nothing moved.
+SORT_ORDER = "sort_order"
+
+
+def record_sort_order(
+    meta: Mapping[str, Any] | None, order: np.ndarray
+) -> Mapping[str, Any] | None:
+    """*meta* with *order* under :data:`SORT_ORDER`, unless *order* moves nothing.
+
+    What is held outside the container and indexed by its samples, such as a
+    :class:`~ampere.core.FixedCovarianceNoise`'s matrix, cannot follow a sort,
+    so the container says that there was one. Metadata that already record a
+    sort are composed with this one.
+    """
+    if np.array_equal(order, np.arange(order.size)):
+        return meta
+    earlier = (meta or {}).get(SORT_ORDER)
+    if earlier is not None and len(earlier) == order.size:
+        order = np.asarray(earlier)[order]
+    return {**(meta or {}), SORT_ORDER: [int(index) for index in order]}
+
+
 def _sorted_copy(
     coordinate: ArrayLike,
     arrays: Mapping[str, ArrayLike | None],
     extra_coords: Mapping[str, ArrayLike] | None = None,
-) -> tuple[Any, dict[str, Any], dict[str, Any] | None]:
+    meta: Mapping[str, Any] | None = None,
+) -> tuple[Any, dict[str, Any], dict[str, Any] | None, Mapping[str, Any] | None]:
     """Sort ``coordinate`` ascending and apply the same permutation everywhere.
 
     Sequences are accepted as well as arrays, so ``from_unsorted`` behaves like
@@ -1150,7 +1175,8 @@ def _sorted_copy(
     ``extra_coords`` are permuted too: they are per-sample labels, and leaving
     them in declaration order while the samples move would silently misalign
     them with the data they annotate — the exact bug class this module exists
-    to end.
+    to end. The permutation itself goes into ``meta``
+    (:func:`record_sort_order`), for whatever is not in the container.
     """
     if not isinstance(coordinate, u.Quantity):
         coordinate = np.asarray(coordinate)
@@ -1164,7 +1190,7 @@ def _sorted_copy(
         if extra_coords is None
         else {name: _permute(value, order) for name, value in extra_coords.items()}
     )
-    return coordinate[order], permuted, extras
+    return coordinate[order], permuted, extras, record_sort_order(meta, order)
 
 
 # ---------------------------------------------------------------------------
@@ -1228,18 +1254,22 @@ class Spectrum(FunctionSamples):
         uncertainty: ArrayLike | None = None,
         mask: ArrayLike | None = None,
         extra_coords: Mapping[str, ArrayLike] | None = None,
+        meta: Mapping[str, Any] | None = None,
         **kwargs: Any,
     ) -> Spectrum:
         """Sort the spectral axis ascending, then construct.
 
         The explicit opt-in for data that arrive in arbitrary order. Duplicated
         coordinates still raise — sorting cannot make them well posed.
-        Uncertainties, mask and extra coordinates all follow the permutation.
+        Uncertainties, mask and extra coordinates all follow the permutation,
+        which is kept in ``meta["sort_order"]`` if it moved anything: a
+        covariance matrix in the original order needs it too.
         """
-        axis, reordered, extras = _sorted_copy(
+        axis, reordered, extras, meta = _sorted_copy(
             spectral_axis,
             {"flux": flux, "uncertainty": uncertainty, "mask": mask},
             extra_coords,
+            meta,
         )
         return cls(
             axis,
@@ -1247,6 +1277,7 @@ class Spectrum(FunctionSamples):
             uncertainty=reordered["uncertainty"],
             mask=reordered["mask"],
             extra_coords=extras,
+            meta=meta,
             **kwargs,
         )
 
@@ -1487,16 +1518,19 @@ class TimeSeries(FunctionSamples):
         uncertainty: ArrayLike | None = None,
         mask: ArrayLike | None = None,
         extra_coords: Mapping[str, ArrayLike] | None = None,
+        meta: Mapping[str, Any] | None = None,
         **kwargs: Any,
     ) -> TimeSeries:
         """Sort by time ascending, then construct.
 
-        Uncertainties, mask and extra coordinates all follow the permutation.
+        Uncertainties, mask and extra coordinates all follow the permutation,
+        which is kept in ``meta["sort_order"]`` if it moved anything.
         """
-        axis, reordered, extras = _sorted_copy(
+        axis, reordered, extras, meta = _sorted_copy(
             time,
             {"values": values, "uncertainty": uncertainty, "mask": mask},
             extra_coords,
+            meta,
         )
         return cls(
             axis,
@@ -1504,6 +1538,7 @@ class TimeSeries(FunctionSamples):
             uncertainty=reordered["uncertainty"],
             mask=reordered["mask"],
             extra_coords=extras,
+            meta=meta,
             **kwargs,
         )
 

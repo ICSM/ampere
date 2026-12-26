@@ -137,6 +137,7 @@ from .exceptions import (
     DatasetError,
     LikelihoodError,
     LoweringError,
+    LoweringFallbackWarning,
     TransformationError,
 )
 from .likelihood import (
@@ -1418,7 +1419,10 @@ class Dataset:
         """
         if identity_aligned(predicted, self.observed):
             self.observed = align_by_identity(
-                predicted, self.observed, censored=self.likelihood.censoring is not None
+                predicted,
+                self.observed,
+                censored=self.likelihood.censoring is not None,
+                covariance=self.likelihood.noise.fixed_covariance is not None,
             )
         self.likelihood.check_alignment(predicted, self.observed)
         self._resolve_mask(predicted)
@@ -4553,6 +4557,7 @@ class _NativeBatch:
         problem = self.problem
         if self.contextual:
             _warn_of_context_base_gaps(problem, self.backend)
+        _warn_of_numpy_covariance_draws(problem, self.backend)
         reference = np.asarray(
             problem._mapping.merged.pack(dict(problem.reference_values)), dtype=float
         ).reshape(1, -1)
@@ -4967,6 +4972,34 @@ def _warn_of_context_base_gaps(problem: FittingProblem, backend: str) -> None:
         # _check_sampler -> _NativeBatch.__init__ -> FittingProblem._native_batch ->
         # the simulate_many generator's own frame -> whoever is iterating it.
         stacklevel=5,
+    )
+
+
+def _warn_of_numpy_covariance_draws(problem: FittingProblem, backend: str) -> None:
+    """Loud, once per ``simulate_many`` call: an estimated covariance draws in numpy (**W8.16**).
+
+    A backend refuses to draw a ``student_t`` :class:`~ampere.core.FixedCovarianceNoise`,
+    and :meth:`_NativeBatch._check_sampler` turns that refusal into the numpy
+    path without a word, as it does the case :func:`_warn_of_context_base_gaps`
+    warns about.
+    """
+    estimated = [
+        label
+        for label, dataset in problem.datasets.items()
+        if (fixed := dataset.likelihood.noise.fixed_covariance) is not None
+        and fixed.family == "student_t"
+    ]
+    if not estimated:
+        return
+    warnings.warn(
+        f"ampere.FixedCovarianceNoise: simulate_many is drawing this batch's observations with "
+        f"numpy, not {backend!r}, because the covariance of dataset(s) {estimated} is "
+        f"family='student_t' and the {backend!r} backend cannot draw that. The draws are "
+        f"correct, only slower; predictions still run on {backend!r}. If the covariance is known "
+        f"rather than estimated, family='gaussian' is drawn natively. "
+        f"provenance['sample_backend'] records which arithmetic drew the batch.",
+        LoweringFallbackWarning,
+        stacklevel=5,  # as in _warn_of_context_base_gaps
     )
 
 

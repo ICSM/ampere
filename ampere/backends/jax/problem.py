@@ -110,6 +110,7 @@ from ampere.core import (
     ComplexGaussianFamily,
     FittingProblem,
     GaussianFamily,
+    FixedCovarianceNoise,
     GaussianProcessNoise,
     IndependentNoise,
     LikelihoodFamily,
@@ -280,6 +281,20 @@ def _is_native_solver(solver: Any) -> bool:
     )
 
 
+def _retained_samples(dataset: Any) -> np.ndarray:
+    """Which samples *dataset* scores: flat, ``True`` where retained.
+
+    The effective mask, resolved once at composition: ``Dataset`` takes the
+    union of the observed and predicted masks there and forbids a
+    parameter-dependent one, so which samples are retained is a fact about the
+    problem rather than about theta and can be a constant here.
+    """
+    excluded = dataset.effective_mask
+    if excluded is None:
+        excluded = ~np.asarray(dataset.observed.valid, dtype=bool).ravel()
+    return ~np.asarray(excluded, dtype=bool).ravel()
+
+
 class _LoweredDataset:
     """One dataset's forward chain and log-likelihood, as jax."""
 
@@ -325,20 +340,27 @@ class _LoweredDataset:
         self.family_log_prob = lower_family(
             family, label, censored=self.likelihood.censoring is not None
         )
-        correlated = bool(getattr(self.noise, "CORRELATED", False))
-        if correlated and not _is_native_solver(self.noise.solver):
-            raise _refuse(
-                type(self.noise.solver).__name__,
-                f"dataset {label!r} uses the {type(self.noise.solver).__name__} solver, which is "
-                f"not this backend's. A jax problem whose GP solve ran in numpy would not be "
-                f"differentiable; pass ampere.backends.jax.DenseGP or "
-                f"ampere.backends.jax.QuasisepGP.",
-            )
-        if not isinstance(self.noise, (IndependentNoise, GaussianProcessNoise)):
+        composable = (IndependentNoise, GaussianProcessNoise, FixedCovarianceNoise)
+        if not isinstance(self.noise, composable):
             raise _refuse(
                 type(self.noise).__name__,
                 f"dataset {label!r} uses a noise model this backend does not know how to "
                 f"compose natively.",
+            )
+        correlated = bool(getattr(self.noise, "CORRELATED", False))
+        self.retain = _retained_samples(dataset)
+        # What an evaluation calls: the noise model's solver, carrying a fixed
+        # covariance on the retained samples where one is declared (W8.16).
+        self.solver: Any = (
+            self.noise.solver_for(dataset.observed, self.retain) if correlated else None
+        )
+        if correlated and not _is_native_solver(self.solver):
+            raise _refuse(
+                type(self.solver).__name__,
+                f"dataset {label!r} uses the {type(self.solver).__name__} solver, which is "
+                f"not this backend's. A jax problem whose GP solve ran in numpy would not be "
+                f"differentiable; pass ampere.backends.jax.DenseGP or "
+                f"ampere.backends.jax.QuasisepGP.",
             )
         self.correlated = correlated
         # Which of the two correlated stories this dataset tells. A family
@@ -372,11 +394,11 @@ class _LoweredDataset:
                     f"does not consume. ampere.core refuses this composition at construction "
                     f"(Likelihood._refuse_unconsumed_latent); reaching it here is a bug.",
                 )
-            if not callable(getattr(self.noise.solver, "latent_transform_jax", None)):
+            if not callable(getattr(self.solver, "latent_transform_jax", None)):
                 raise _refuse(
-                    type(self.noise.solver).__name__,
+                    type(self.solver).__name__,
                     f"dataset {label!r} declares a latent GP, but the "
-                    f"{type(self.noise.solver).__name__} solver has no `latent_transform_jax` — "
+                    f"{type(self.solver).__name__} solver has no `latent_transform_jax` — "
                     f"the traceable, differentiable form of `f = L(theta) z`. Since W2.14 the "
                     f"contract path applies that transform on every latent evaluation, so a "
                     f"realisation without it would disagree with its own oracle and give the "
@@ -386,15 +408,6 @@ class _LoweredDataset:
             self.latent_name = dataset.latent.parameter.name
 
         observed = dataset.observed
-        # The effective mask, resolved once at composition: Dataset takes the
-        # union of the observed and predicted masks there and forbids a
-        # parameter-dependent one, so which samples are retained is a fact
-        # about the problem rather than about theta and can be a constant here.
-        # Public since W2.13 (fold-in 9) precisely because this line read it.
-        excluded = dataset.effective_mask
-        if excluded is None:
-            excluded = ~np.asarray(observed.valid, dtype=bool).ravel()
-        self.retain = ~np.asarray(excluded, dtype=bool).ravel()
         # Complex for a complex family, real otherwise, taken from the
         # container rather than assumed: `check_alignment` has already refused
         # a complex observation under a real family, so the container's own
@@ -446,7 +459,11 @@ class _LoweredDataset:
                 dtype=jnp.float64,
             )
         )
-        if self.gp_marginal and family.REQUIRES_UNCERTAINTY:
+        if self.uncertainty is None and self.noise.fixed_covariance is not None:
+            # W8.16: the matrix may be the whole of the measurement error, and
+            # then the diagonal is zero rather than undefined.
+            self.uncertainty = jnp.zeros(int(self.retain.sum()), dtype=jnp.float64)
+        elif self.gp_marginal and family.REQUIRES_UNCERTAINTY:
             self._check_gp_uncertainty(observed, label)
         #: The Tobit codes for the **retained** samples, or ``None``.
         #: ``Likelihood._retained_limits`` computes exactly this on the numpy
@@ -647,7 +664,7 @@ class _LoweredDataset:
         block = self._dataset_values(routed).get(LATENT_COMPONENT, {})
         whitened = jnp.asarray(block[self.latent_name], dtype=jnp.float64).reshape(-1)
         kernel = self._kernel()
-        return self.noise.solver.latent_transform_jax(
+        return self.solver.latent_transform_jax(
             kernel,
             self.observed_coordinates,
             whitened,
@@ -717,6 +734,14 @@ class _LoweredDataset:
                 "censoring",
                 f"dataset {self.label!r} declares limits on retained samples, which blocks "
                 f"observation drawing on every backend.",
+            )
+        fixed = self.noise.fixed_covariance
+        if fixed is not None and fixed.family == "student_t":
+            return _refuse(
+                "student_t",
+                f"dataset {self.label!r}'s FixedCovarianceNoise is a Student-t, whose draw mixes "
+                f"the whole vector by one chi-square variate per block; that is drawn on the "
+                f"numpy path.",
             )
         if self.latent_name is not None and family.NAME not in ("poisson", "von_mises"):
             return _refuse(
@@ -798,7 +823,7 @@ class _LoweredDataset:
         if self.correlated:
             gp_key, noise_key = jax.random.split(key)
             realisation = realisation + self._gp_realisation(values, gp_key, size)
-            stabiliser = float(getattr(self.noise.solver, "jitter", 0.0) or 0.0)
+            stabiliser = float(getattr(self.solver, "jitter", 0.0) or 0.0)
             if stabiliser:
                 floor = jnp.full((size,), stabiliser, dtype=jnp.float64)
                 sigma = floor if sigma is None else jnp.sqrt(sigma**2 + floor**2)
@@ -865,7 +890,7 @@ class _LoweredDataset:
         # whose modulus statistics the density does not score.
         gp_key, noise_key = jax.random.split(key)
         correlated = self._gp_realisation(values, gp_key, size, components=2)
-        stabiliser = float(getattr(self.noise.solver, "jitter", 0.0) or 0.0)
+        stabiliser = float(getattr(self.solver, "jitter", 0.0) or 0.0)
         scale = sigma if not stabiliser else jnp.sqrt(sigma**2 + stabiliser**2)
         independent = jax.random.normal(noise_key, (size, 2), dtype=jnp.float64)
         components = correlated + scale[:, None] * independent
@@ -916,7 +941,7 @@ class _LoweredDataset:
         shape = (size,) if components == 1 else (size, components)
         whitened = jax.random.normal(key, shape, dtype=jnp.float64)
         kernel = self._kernel()
-        return self.noise.solver.latent_transform_jax(
+        return self.solver.latent_transform_jax(
             kernel,
             self.observed_coordinates,
             whitened,
@@ -949,7 +974,7 @@ class _LoweredDataset:
                 jnp.zeros(jnp.shape(residual)[0], dtype=jnp.float64) if sigma is None else sigma**2
             )
             kernel = self._kernel()
-            value = self.noise.solver.log_marginal_likelihood_jax(
+            value = self.solver.log_marginal_likelihood_jax(
                 kernel,
                 self.observed_coordinates,
                 residual,

@@ -149,6 +149,7 @@ from .noise import (
     GaussianProcessNoise,
     IndependentNoise,
     # W5.9 -- joint noise over a tuple of channels.
+    FixedCovarianceNoise,
     JointGaussianProcessNoise,
 )
 from .parameters import LoweredParameterSet, LoweringFallbackWarning, filter_spec
@@ -180,6 +181,7 @@ __all__ = [
     "ClosurePhase",
     "DenseGP",
     "EpochSample",
+    "FixedCovarianceNoise",
     "ForeignFunction",
     "ForeignModel",
     "FourierSample",
