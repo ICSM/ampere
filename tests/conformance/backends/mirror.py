@@ -573,13 +573,18 @@ class MirrorBackend(ReferenceBackend):
         # W7.9 -- appended.
         return MIRROR_LINE_FLUXES
 
+    def foreign(self) -> ForeignPieces:
+        # W8.0: declared absent (``foreign=False``); a mirror of a wrapper around
+        # one shared callable would test nothing the reference column does not.
+        raise NotImplementedError("the mirror fixture supplies no foreign model.")
+
 
 # W7.9 -- the line-flux vocabulary, appended at the end so a neighbouring
 # item's edits merge cleanly, and declared as this backend's for the same
 # reason as the vocabularies above.
 from ampere.backends.reference import LineIntegration  # noqa: E402
 
-from ..protocol import LineFluxPieces  # noqa: E402
+from ..protocol import ForeignPieces, LineFluxPieces  # noqa: E402
 
 
 class MirrorLineIntegration(LineIntegration):

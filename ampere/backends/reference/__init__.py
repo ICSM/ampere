@@ -23,10 +23,10 @@ implementation is affordable at all. Everything runs in float64, which is
 policy rather than a default (``architecture.md`` §5): GP solves in float32
 fail in ways that read as science bugs.
 
-Nothing here imports an optional dependency. ``pyphot`` — a base dependency —
-is imported lazily inside
-:meth:`~ampere.backends.reference.SyntheticPhotometry.from_library`, because a
-chain with no photometry in it should not pay to open an HDF5 filter library.
+Nothing here imports an optional dependency.
+:meth:`~ampere.backends.reference.SyntheticPhotometry.from_library` imports the
+filter library (:mod:`ampere.photometry.library`) when it is called, because a
+chain with no photometry in it should not pay for it.
 
 What is shipped
 ---------------

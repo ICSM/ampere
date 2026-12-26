@@ -49,14 +49,17 @@ read from the emulator's own R = 11 000 segment.
 The data
 --------
 * ``"photometry"``: the votable's twenty-three points as one
-  :class:`~ampere.core.PhotometricPoints`. Twenty-one filters come from the
-  bundled library through ``SyntheticPhotometry.from_library`` (the four
+  :class:`~ampere.core.PhotometricPoints`. They are read with
+  :func:`~ampere.photometry.read_photometry`, and every filter resolves in one
+  :class:`~ampere.photometry.FilterLibrary` (:func:`.generators.filter_library`)
+  through ``SyntheticPhotometry.from_library``. Twenty-one filters are measured
+  curves imported from ampere's bundled library (the four
   Strömgren ``uvby`` points added by PR #83 on 2026-10-16 under the library's
   upper-case names ``STROMGREN_U`` ... ``STROMGREN_Y``; the legacy reader
   silently drops a name the library does not hold, so the case matters). The other two,
-  ``ALMA/ALMA.B6`` and ``ATCA/ATCA.9mm``, are not in the library and are
-  top-hats (``detector="energy"``): ALMA band 6 as 211-275 GHz (1.090-1.421
-  mm), ATCA 9 mm as 30-38 GHz (7.889-9.993 mm). The legacy comment
+  ``ALMA/ALMA.B6`` and ``ATCA/ATCA.9mm``, have no measured curve and are the
+  filter library's built-in top-hats (``detector="energy"``): ALMA band 6 as
+  211-275 GHz (1.090-1.421 mm), ATCA 9 mm as 30-38 GHz (7.889-9.993 mm). The legacy comment
   approximates the ATCA point this way, and the twin treats both the same.
 * ``"rvs"``: the synthetic Gaia-RVS spectrum of ``star_disc.py`` lines 96-125,
   drawn from the twin's own emulator at the Marshall et al. (2018) parameters
@@ -81,10 +84,12 @@ The data
   ``Censoring.upper_limits(flags)`` on the photometry's ``Likelihood`` makes
   each contribute the probability that the true flux lies below the recorded
   one (``likelihoods.md`` section 9) rather than a Gaussian density. SPIRE 500
-  is the library's ``HERSCHEL_SPIRE_PLW``; LABOCA is not in the library and is
-  a third top-hat (315-375 GHz, 800-952 micron: centred at 345 GHz, 60 GHz wide,
+  is the library's ``HERSCHEL_SPIRE_PLW``; LABOCA is a
+  third built-in top-hat (315-375 GHz, 800-952 micron: centred at 345 GHz, 60 GHz wide,
   Siringo et al. 2009), whose pivot replaces the catalogue's 880 micron as for
-  ALMA and ATCA. The recorded value and uncertainty are the CSV's, exactly.
+  ALMA and ATCA (the energy detector's pivot since W8.5: 869.8 micron here,
+  where the photon counter's formula used before gave 872.0). The recorded
+  value and uncertainty are the CSV's, exactly.
   Both rows are measurements below three times their error (2.1 against 21 mJy
   and 10.7 against 17.7 mJy) that the catalogue flagged, not stated
   3 sigma limits; declaring 3 sigma as the recorded value would
@@ -236,6 +241,7 @@ from ampere.core import (
     ModelResult,
     Spectrum,
 )
+from ampere.photometry import FilterLibrary, TopHat
 from examples.phoenix_star.emulator import (
     EMULATOR_FILE,
     NUMPY_OPS,
@@ -287,23 +293,14 @@ PRIORS: dict[str, Any] = {
     "beta": st.uniform(0.0, 4.0),
 }
 
-#: The three points with no library filter, as top-hats: name ->
-#: (blue edge, red edge) in micron, from 211-275 GHz, 30-38 GHz and, for the
-#: CSV's LABOCA upper limit, 315-375 GHz (centred at 345 GHz, 60 GHz wide;
-#: Siringo et al. 2009, A&A 497, 945).
+#: The three points with no measured curve, which the filter library holds as
+#: top-hats: name -> (blue edge, red edge) in micron, from 211-275 GHz,
+#: 30-38 GHz and, for the CSV's LABOCA upper limit, 315-375 GHz (centred at
+#: 345 GHz, 60 GHz wide; Siringo et al. 2009, A&A 497, 945).
 TOPHATS: dict[str, tuple[float, float]] = {
-    "ALMA/ALMA.B6": (
-        float((275 * u.GHz).to(u.um, u.spectral()).value),
-        float((211 * u.GHz).to(u.um, u.spectral()).value),
-    ),
-    "ATCA/ATCA.9mm": (
-        float((38 * u.GHz).to(u.um, u.spectral()).value),
-        float((30 * u.GHz).to(u.um, u.spectral()).value),
-    ),
-    "APEX/LABOCA.870": (
-        float((375 * u.GHz).to(u.um, u.spectral()).value),
-        float((315 * u.GHz).to(u.um, u.spectral()).value),
-    ),
+    name: (float(item.edges()[0, 0]), float(item.edges()[0, 1]))
+    for name in ("ALMA/ALMA.B6", "ATCA/ATCA.9mm", "APEX/LABOCA.870")
+    if isinstance(item := FilterLibrary()[name], TopHat)
 }
 
 CALIBRATION_PRIOR = st.lognorm(0.10, scale=1.0)
@@ -444,29 +441,8 @@ def build_model() -> StarDisc:
 
 
 def photometry_step(names: list[str]) -> SyntheticPhotometry:
-    """One step for all the named filters: the library's plus the top-hats."""
-    library = [name for name in names if name not in TOPHATS]
-    step = SyntheticPhotometry.from_library(library, GRID)
-    response = np.asarray(step.buffers["response"].array, dtype=float)
-    rows = {name: response[i] for i, name in enumerate(library)}
-    pivots = {name: float(p) for name, p in zip(library, step.pivots(), strict=True)}
-    detectors = dict(zip(library, step.detectors, strict=True))
-    for name, (blue, red) in TOPHATS.items():
-        if name not in names:
-            continue
-        curve = ((GRID >= blue) & (GRID <= red)).astype(float)
-        rows[name] = curve
-        pivots[name] = float(
-            np.sqrt(np.trapezoid(curve * GRID, GRID) / np.trapezoid(curve / GRID, GRID))
-        )
-        detectors[name] = "energy"
-    return SyntheticPhotometry(
-        names,
-        GRID,
-        np.array([rows[name] for name in names]),
-        detector=[detectors[name] for name in names],
-        pivots=np.array([pivots[name] for name in names]),
-    )
+    """One step for all the named filters, measured curves and top-hats alike."""
+    return SyntheticPhotometry.from_library(names, GRID, library=generators.filter_library())
 
 
 def _gp_likelihood(*, gp: bool) -> Likelihood:
