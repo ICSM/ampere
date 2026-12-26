@@ -302,9 +302,9 @@ and **imports no backend**, in any module, at any depth. Ten engines ship
      - base install
      - Nested sampling. Multimodal posteriors, and the only one of the six
        that estimates the marginal likelihood as it samples (:doc:`compare`
-       gets one from the others' draws). ``NautilusEngine``,
-       ``UltranestEngine`` and ``NumpyroEngine(method="nested")`` yield one
-       too.
+       gets one from the others' draws). Outside this table,
+       ``NautilusEngine``, ``UltranestEngine`` and
+       ``NumpyroEngine(method="nested")`` yield one too.
    * - :class:`~ampere.inference.ZeusEngine`
      - ``zeus`` extra
      - Ensemble slice sampling.
