@@ -731,6 +731,42 @@ ampere file's group is what is described here. No schema bump: a new group
 that no run stores by default, and no root attribute (as for `calibration`
 and `marginals`).
 
+*(**Added W8.6**)* **Comparing runs.** `ampere.results.compare` reads several
+runs at once, and stores nothing in any of them unless `attach_evidence` is
+called. The rules a reader can rely on:
+
+- `evidence_table(runs)` accepts any run carrying §9's evidence triple, and
+  compares runs only if their `ampere_data_hash` agree; a disagreement is
+  refused naming the runs and the datasets.
+- A run whose likelihood was evaluated with an approximate GP solver has the
+  approximation's evidence, and the table says so: an asterisk on the method in
+  the printed table, one line below it naming the solvers, and
+  `EvidenceTable.notes` by model name. It is read from `ampere_likelihoods` (§9),
+  where each dataset's `solver` entry records the class's own declaration,
+  `exact`, beside its name and settings; `ampere_solver_config` holds the settings
+  alone. A `ResultsWarning` accompanies the mark unless every model used the same
+  approximate solver with the same settings on the same datasets. Any evidence
+  traceable to such a run is marked: the engine's, one written by
+  `attach_evidence`, and an `Evidence` from `bridge_evidence` or
+  `SavageDickey.evidence` (`Evidence.approximate_solvers` carries it), and those
+  two functions warn when they compute on such a run; an `Evidence` constructed
+  by hand is not. The solver of a
+  `JointGaussianProcessNoise` is in no attribute of a run, so it is not marked
+  either.
+- `bridge_evidence(run, problem)` needs `posterior`, `sample_stats.log_prior` and
+  `sample_stats.log_likelihood`, the problem (by `ampere_problem_hash`) and
+  `ampere_approximation == "none"`. `savage_dickey(run, problem, narrow)` needs
+  `posterior`, the same two conditions, and a narrower problem over the same data
+  whose likelihood and prior match the wider one's at the fixed values.
+- `average_predictives(table, runs)` returns a tree of its own, not a run: one
+  chain of `posterior_predictive` or `predictions` in that group's usual layout,
+  with a `model` coordinate along `draw` naming each draw's model, beside
+  `observed_data` and `constant_data`. It has no `posterior`, and its attributes
+  are `ampere_data_hash`, `ampere_dataset_labels` and `ampere_model_average` (the
+  model probabilities, as canonical JSON).
+
+No schema bump: no group or attribute of an emitted run changes.
+
 ## 8. The plotting surface
 
 Six functions, each taking the emitted run and nothing else. *(Amended W3.6: eight — `diagnostics.md` §11's family D landed with two more, and they take either the emitted run or the `calibration` group on its own, since a study computed and not yet attached is still a thing worth drawing.)*
@@ -1039,6 +1075,24 @@ ruled by Peter 2026-09-10 on the inference-extensions memo §5, §7.1–7.2)*.
   attribute name; the engine's own spelling stays too
   (`ampere_dynesty_logz`/`_logzerr`), unrenamed, for a reader who already
   knows to look for it.
+
+  *(Amended W8.6.)* The vocabulary of `ampere_evidence_method` is closed and
+  defined once, in `ampere.results.compare`: `EVIDENCE_METHODS` holds
+  `"nested_sampling"`, `"bridge"`, `"savage_dickey"` and `"harmonic"` (the last
+  reserved for the learnt harmonic mean, not implemented), and
+  `PLANNED_EVIDENCE_METHODS` the words named for later producers,
+  `"importance_sampling"` and `"enfr"`. A new producer adds its word there; the
+  nested engines import theirs from it. The triple need no longer come from the
+  engine: `attach_evidence(run, evidence)` writes an estimate made afterwards from
+  the stored draws, refusing one for another problem or with a method outside the
+  vocabulary, and refusing to replace an existing one unless told to. It then
+  writes `ampere_evidence_source` too, naming itself (absent, the triple is the
+  engine's own), and keeps the evidence it replaced in
+  `ampere_evidence_previous_log_evidence`,
+  `ampere_evidence_previous_log_evidence_err` and
+  `ampere_evidence_previous_method`, the last one replaced only. A reader takes
+  the three attributes together or not at all, and `evidence_table` warns about a
+  method it does not know in an archived run rather than refusing it.
 
 None of the four is an input to `problem_fingerprint` — each describes how a
 run was produced, not what problem it was over — but the schema constant is,

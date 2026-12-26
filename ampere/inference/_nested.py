@@ -113,6 +113,7 @@ import numpy as np
 
 from ampere.core.dataset import FittingProblem
 from ampere.core.exceptions import OptionalDependencyError
+from ampere.results.compare import NESTED_SAMPLING
 
 from .engine import DEFAULT_CACHE_SIZE, Engine, default_live_points, global_seed
 from .exceptions import EngineError
@@ -126,7 +127,7 @@ __all__ = ["NESTED_ENGINES", "NautilusEngine", "UltranestEngine"]
 #: against. The family is kept — ``ampere_engine`` already names the engine,
 #: so spelling it twice would buy nothing, while the family is what tells a
 #: reader whether two archived evidences were estimated the same way.
-EVIDENCE_METHOD = "nested_sampling"
+EVIDENCE_METHOD = NESTED_SAMPLING
 
 
 @dataclasses.dataclass(frozen=True)

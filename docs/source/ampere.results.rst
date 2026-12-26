@@ -244,6 +244,21 @@ out-of-sample predictions; ampere's holds no noise.)
    add_predictions(run, problem, channels=True)
    to_netcdf(run, "run.nc")
 
+**W8.6**: model comparison across runs of the same data, with :doc:`compare` as
+the guide. :func:`~ampere.results.evidence_table` tabulates evidences, log Bayes
+factors and model probabilities; :func:`~ampere.results.bridge_evidence`
+estimates an evidence from stored draws,
+:func:`~ampere.results.savage_dickey` checks a nested model against the wider
+one's draws, and
+:func:`~ampere.results.average_predictives` mixes the models' predictives by
+them. ``EVIDENCE_METHODS`` is the vocabulary of ``ampere_evidence_method``, and
+``PLANNED_EVIDENCE_METHODS`` the words reserved for methods to come.
+
+.. autodata:: ampere.results.compare.EVIDENCE_METHODS
+.. autodata:: ampere.results.compare.PLANNED_EVIDENCE_METHODS
+.. autodata:: ampere.results.compare.MAX_ONE_SIDED
+.. autodata:: ampere.results.compare.MIN_BRIDGE_DRAWS
+.. autodata:: ampere.results.compare.MIN_DRAWS_NEAR_POINT
 .. autodata:: ampere.results.diagnostics.WHITENESS_STREAM
 .. autodata:: ampere.results.diagnostics.GP_LOCALISATION_PROVENANCE
 .. autodata:: ampere.results.plots.GP_LOCALISATION_CAVEAT

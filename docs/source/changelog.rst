@@ -39,6 +39,14 @@ Unreleased
   no longer drops a predictive check already stored in that group.
   :meth:`~ampere.inference.SBIEngine.calibrate` runs the check on the run given
   by ``attach_to`` unless ``predictive=False``.
+* **Models can be compared across runs of the same data.**
+  :func:`~ampere.results.evidence_table` gives evidences, Bayes factors and model
+  probabilities with their errors; :func:`~ampere.results.bridge_evidence`
+  estimates the evidence of an emcee, zeus or NUTS run from its stored draws;
+  :func:`~ampere.results.savage_dickey` tests a parameter fixed at a value from the
+  wider model's run alone; and :func:`~ampere.results.average_predictives`
+  averages predictions over the models. The new page :doc:`compare` says when to
+  trust each.
 
 1.0.0b2 — the second beta
 -------------------------
