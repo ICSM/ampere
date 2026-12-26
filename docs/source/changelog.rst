@@ -7,6 +7,16 @@ can do with each release, not which pull requests made it.
 Unreleased
 ----------
 
+* **The PHOENIX example's emulator was retrained and its flux constant
+  corrected.** ``examples/phoenix_star`` and ``examples/star_disc`` now give
+  :math:`F_\nu` ten times fainter than before (the old conversion constant was
+  wrong) and a spectral shape that keeps its temperature dependence between
+  log g nodes: a behaviour change for anyone comparing numbers from these
+  examples.
+* **The legacy page records two known defects:** the kernel truncation of
+  ``ampere.data.Spectrum`` and the flux constant of ``QuickSEDModel`` (which
+  also revises the factor between legacy and twin luminosities to
+  :math:`4\pi/10`); see :doc:`legacy`.
 * **Your own routine in a native problem.** ``ForeignModel`` and
   ``ForeignFunction``, on torch and jax, put a numpy, C or Fortran routine
   inside a model that NUTS and VI can fit, given a ``jacobian=``: your own, or

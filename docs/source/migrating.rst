@@ -662,11 +662,12 @@ Three things changed, ruled and recorded in the twin's docstring. There is
 **no Starfish**: the emulator is ampere's own, a PCA plus one Gaussian
 process per weight, committed as ``phoenix_emulator.npz``, because Starfish
 on PyPI still needs Python below 3.10. The legacy divides by :math:`4\pi d^2`
-a second time after a flux that already carries the :math:`4\pi`, so its
-fluxes are :math:`4\pi` too faint; the twin does not reproduce that, and a
-luminosity fitted with the legacy script is :math:`4\pi` times the twin's for
-the same photometry (the note under :ref:`migrating-twin-star-disc` has the
-detail). And CCM89 is implemented inside the model, so it is
+a second time after a flux that already carries the :math:`4\pi`, and converts
+to :math:`F_\nu` with a constant ten times too large, so its fluxes are
+:math:`10/4\pi \approx 0.80` of the correct ones; the twin reproduces neither,
+and a luminosity fitted with the legacy script is :math:`4\pi/10 \approx 1.26`
+times the twin's for the same photometry (the note under
+:ref:`migrating-twin-star-disc` has the detail). And CCM89 is implemented inside the model, so it is
 differentiable on every backend, instead of calling the ``extinction``
 package. The trained posterior is cached by an
 :class:`~ampere.results.ArtefactStore`, keyed on the problem's hashes.
@@ -761,8 +762,9 @@ legacy never used; :ref:`the worked example <photometry-spectra-limits>` shows i
 
 .. note::
 
-   **The legacy scripts divide by** :math:`4\pi d^2` **twice, so their fluxes
-   are** :math:`4\pi` **too faint.** ``examples/examples_paper/phoenixstar.py``
+   **The legacy scripts divide by** :math:`4\pi d^2` **twice and use a flux
+   constant ten times too large, so their fluxes are** :math:`10/4\pi \approx
+   0.80` **of the correct ones.** ``examples/examples_paper/phoenixstar.py``
    divides the emulator's flux by :math:`4\pi d^2` in the model (line 53) after
    scaling the bolometric flux by :math:`1/4\pi (1\,\mathrm{pc})^2` (line 25),
    and its stand-alone post-processing function repeats the same pair at
@@ -770,10 +772,12 @@ legacy never used; :ref:`the worked example <photometry-spectra-limits>` shows i
    forms ``fbol_1l1p / (4π (1 pc)²)`` (line 43) and passes it to
    ``ampere/legacy/models/QuickSED.py``, which divides by :math:`4\pi d_\star^2`
    a second time (line 148), so for ``QuickSED`` the second division is the
-   example feeding the model as much as the model itself. A luminosity fitted
-   with either legacy script is :math:`4\pi` times the twin's for the same
-   photometry. The twins use the correct law. The legacy code is frozen (D11),
-   so this note is the only fix.
+   example feeding the model as much as the model itself. The
+   :math:`F_\lambda` to :math:`F_\nu` constant (:doc:`legacy`, "Known defects")
+   pulls the other way. A luminosity fitted with either legacy script is
+   :math:`4\pi/10 \approx 1.26` times the twin's for the same photometry. The
+   twins use the correct law and constant. The legacy code is frozen (D11),
+   so the documentation is the only fix.
 
 .. _migrating-post-processing:
 
