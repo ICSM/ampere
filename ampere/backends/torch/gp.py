@@ -100,6 +100,7 @@ from ampere.core.hsgp import (
     spectral_values,
 )
 from ampere.core.kernels import lookup_quasiseparable_term, refuse_warped_composite
+from ampere.core.likelihood import attach_fixed_covariance, fixed_covariance_of
 
 from . import _celerite
 from ._config import (
@@ -590,7 +591,19 @@ class DenseGP(GPSolver):
         if not math.isfinite(self.jitter) or self.jitter < 0.0:
             raise LikelihoodError(f"DenseGP's jitter must be finite and >= 0, got {self.jitter!r}.")
 
+    def with_fixed_covariance(self, matrix: np.ndarray) -> DenseGP:
+        """A copy whose covariance is ``Σ + K + diag(variance)`` (**W8.16**)."""
+        return attach_fixed_covariance(self, matrix)
+
     # -- factorisation ---------------------------------------------------------
+
+    def _kernel_matrix(
+        self, kernel: Kernel, coordinates: Any, values: Mapping[str, Any]
+    ) -> torch.Tensor:
+        """``K(θ)``, plus the fixed covariance this solver carries, if any."""
+        matrix = self._tensor(kernel.matrix(coordinates, coordinates, values))
+        fixed = fixed_covariance_of(self)
+        return matrix if fixed is None else matrix + self._tensor(fixed)
 
     def _tensor(self, value: Any) -> torch.Tensor:
         return as_tensor(value, dtype=self.TENSOR_DTYPE, device=self.TENSOR_DEVICE)
@@ -612,7 +625,7 @@ class DenseGP(GPSolver):
         this line used to do is precisely why W2.4's GP hyperparameters got no
         gradient.
         """
-        matrix = self._tensor(kernel.matrix(coordinates, coordinates, values))
+        matrix = self._kernel_matrix(kernel, coordinates, values)
         diagonal = self._tensor(variance) + self.jitter**2
         return matrix + torch.diag(diagonal)
 
@@ -896,7 +909,7 @@ class DenseGP(GPSolver):
         ``torch.linalg.cholesky_ex`` is again what makes it possible: ``info``
         is read as a value rather than caught as an exception.
         """
-        covariance = self._tensor(kernel.matrix(coordinates, coordinates, values))
+        covariance = self._kernel_matrix(kernel, coordinates, values)
         # The reference solver's ``float(...) or 1.0``, kept as a value so a
         # fitted amplitude survives it.
         mean_variance = torch.diagonal(covariance).mean()
@@ -924,7 +937,7 @@ class DenseGP(GPSolver):
         :meth:`latent_transform_native` returns NaN.
         """
         points = _as_points(coordinates, "data coordinates")
-        covariance = self._tensor(kernel.matrix(points, points, values))
+        covariance = self._kernel_matrix(kernel, points, values)
         if not bool(torch.all(torch.isfinite(covariance))):
             raise LikelihoodError(
                 "the kernel matrix K contains non-finite entries, so the whitening transform "
@@ -951,6 +964,9 @@ def _configured(solver: Any, dtype: Any, device: Any) -> Any:
     ``__post_init__`` would take.
     """
     copy = dataclasses.replace(solver)
+    fixed = fixed_covariance_of(solver)
+    if fixed is not None:  # not a dataclass field, so replace() leaves it behind
+        copy = attach_fixed_covariance(copy, fixed)
     if dtype is not None:
         try:
             resolved = resolve_dtype(dtype)

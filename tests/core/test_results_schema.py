@@ -479,6 +479,27 @@ class TestOrdering:
         )
         assert stamped.extra_coords["visit"].tolist() == [1, 2]
 
+    @pytest.mark.parametrize(
+        "build",
+        [
+            lambda axis, **kw: Spectrum.from_unsorted(axis * u.um, [1.0, 2.0, 3.0] * u.Jy, **kw),
+            lambda axis, **kw: TimeSeries.from_unsorted(axis * u.day, [1.0, 2.0, 3.0] * u.Jy, **kw),
+        ],
+    )
+    def test_from_unsorted_records_the_permutation(self, build) -> None:
+        """What is indexed by sample but held elsewhere needs it (W8.16)."""
+        unsorted, ordered = np.array([3.0, 1.0, 2.0]), np.array([1.0, 2.0, 3.0])
+        tidy = build(unsorted, meta={"note": "raw"})
+        assert dict(tidy.meta) == {"note": "raw", "sort_order": [1, 2, 0]}
+        assert unsorted[tidy.meta["sort_order"]].tolist() == [1.0, 2.0, 3.0]
+        for copy in (tidy.to_unit(u.mJy), tidy.with_values(np.ones(3), mask=[True, False, False])):
+            assert copy.meta["sort_order"] == [1, 2, 0]
+        # Nothing moved, nothing recorded; an earlier record is composed with.
+        assert "sort_order" not in build(ordered).meta
+        assert build(ordered, meta=tidy.meta).meta["sort_order"] == [1, 2, 0]
+        again = build(unsorted, meta={"sort_order": [2, 0, 1]})
+        assert again.meta["sort_order"] == [0, 1, 2]
+
     def test_from_unsorted_converts_a_declared_unit(self) -> None:
         tidy = Spectrum.from_unsorted([3.0, 1.0] * u.um, [2000.0, 1000.0] * u.mJy, unit=u.Jy)
         assert tidy.flux.tolist() == [1.0, 2.0]
