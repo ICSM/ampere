@@ -102,11 +102,13 @@ noise at the votable's own uncertainties. That is the coverage run's truth.
 
 What changed in the translation
 -------------------------------
-* **The inverse-square law.** The legacy divides the star by ``4 pi d**2``
-  (``QuickSED.py`` line 148) although ``fbol_1l1p`` already carries the
-  ``4 pi``, so its photosphere is ``4 pi`` too faint. The twin does not
-  reproduce that. A luminosity fitted by the legacy is ``4 pi`` times the
-  twin's.
+* **The inverse-square law and the flux constant.** The legacy divides the
+  star by ``4 pi d**2`` (``QuickSED.py`` line 148) although ``fbol_1l1p``
+  already carries the ``4 pi``, and converts to ``F_nu`` with ``3.34e5``
+  (line 147), ten times the constant. Together its photosphere is
+  ``10 / (4 pi)``, about 0.80, of the correct one. The twin reproduces
+  neither. A luminosity fitted by the legacy is ``4 pi / 10``, about 1.26,
+  times the twin's.
 * **The bolometric normalisation** integrates the emulated spectrum over
   500 A-5.5 micron. The legacy integrates over an extension to 1 cm, and the
   Rayleigh-Jeans tail beyond 5.5 micron adds about 0.1 % for these stars.
@@ -121,6 +123,11 @@ What changed in the translation
 
 Coverage run (Accept criterion)
 -------------------------------
+**Recorded with the previous emulator and the previous flux constant** (before
+2026-12-24, when the emulator was retrained and ``FNU_FACTOR`` corrected from
+3.34e5 to 3.34e4, which makes the photosphere ten times fainter): the run and
+its table have not been re-run.
+
 *Measured on the votable as it stood on 2026-10-08, nineteen points, before
 the four Strömgren rows of PR #83 (2026-10-16); the counts below are that
 run's and it has not been re-run on the twenty-three.*
@@ -162,7 +169,11 @@ GP length scale             9.1e-3     [4.7e-4, 2.4e-2]                         
 
 The real data's limits (measurement, 2026-10-08)
 ------------------------------------------------
-*Also measured on the nineteen-point votable, before PR #83's Strömgren rows.*
+*Also measured on the nineteen-point votable, before PR #83's Strömgren rows,
+and* **with the previous emulator and flux constant** *(before 2026-12-24):
+the photosphere was then ten times too bright for the real data, so the
+table and the posterior-median fluxes below do not describe the present
+model and have not been re-run.*
 
 Real HD 105 data, ``gp=True``, 40 walkers x 800 steps (200 burn-in), prior
 start, three seeds, without then with the declaration; posterior medians. The
@@ -179,10 +190,11 @@ seed       ``t_dust``          ``beta``            ``lambda_0``          ``log_a
 The posterior-median model flux at 500 and 880 micron is 0.29 and 0.09 mJy,
 1.10 and 0.15 mJy, and 0.42 and 0.13 mJy at the three seeds, with and without
 the limits alike: below both recorded values (2.1 and 10.7 mJy), where the
-Tobit term is nearly flat. At a point that sits above them the limits do bind:
-at the synthetic truth the two terms are -65.8 and -1.8, and they fall
-monotonically as ``t_dust`` rises (-17 at 35 K, -68 at 60 K, -180 at 90 K, the
-other parameters at the truth), which is the direction they imply, a cooler
+Tobit term is nearly flat. At a point that sits above them the limits do bind
+(the figures for the synthetic truth recomputed on 2026-12-24 with the present
+emulator and constant): at the synthetic truth the two terms are -65.1 and -1.8, and their
+sum falls monotonically as ``t_dust`` rises (-16 at 35 K, -67 at 60 K, -179 at
+90 K, the other parameters at the truth), which is the direction they imply, a cooler
 disc; ``tests/examples/test_star_disc.py`` pins that sign. A 40 x 3000
 independent-noise run moves ``t_dust`` from 53.64 to 53.64 (seed 20260930) and
 from 34.45 to 33.91 (seed 20260931), and importance-reweighting the
