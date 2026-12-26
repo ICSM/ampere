@@ -5549,6 +5549,24 @@ changelog and the decision-log table are touched by most of them, so expect
 small conflicts there and keep both sides. Which of them `1.0.0b3` waits for
 is W8.15's **Depends**: Peter's to say.
 
+**Ruled by Peter on the follow-ups' open questions (2026-12-26)**; each
+overrides the matching "question the record does not settle" above.
+**W8.23:** `harmonic` is acceptable as an optional extra, so the item stays
+in Phase 8; what the extra does on Python 3.14 and which environment tests
+it remain the item's to propose. **The lock:** the reformat that pixi 0.82.0
+makes to `pixi.lock` is committed once, in a PR of its own that changes
+nothing else; dependency changes (`h5py`, the `harmonic` extra) come after
+it. **W8.21:** a finite-difference Jacobian is approximate, always: engines
+with no accept step warn loudly on it, with a way to silence the warning by
+name; and a bare `ForeignFunction` takes an explicit `bounds=`. **W8.25:**
+the measured table goes to Peter before any verdict is switched on.
+**W8.26:** the synthetic data are regenerated on the extended grids with the
+same seeds. **W8.28 before W8.29:** the derivation first; W8.29 is
+dispatched only if the moment-matched form survives it. **`1.0.0b3` waits
+for** W8.20, W8.26, W8.27, W8.30 (without its held part) and W8.31; the
+other follow-ups may land after the release. **Still open:** W8.20's
+question of how an author declares a routine's arguments fixed.
+
 **Held by Peter — recorded here, not items, not to be started without his
 word** (2026-12-25):
 
