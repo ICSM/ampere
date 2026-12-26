@@ -5340,7 +5340,7 @@ matched form from the exact one, since that depends on whether other errors
 were present — if not, what is added, conditionally; and whether the warning
 is quiet when every model shares the approximation, as the solver's is,
 although this level error depends on ν and need not cancel (recommended: not
-quiet). **Depends:** W8.16 (PR #95) and W8.6 (PR #101), both merged.
+quiet). **Depends:** W8.16 (PR #95) and W8.6 (PR #101), both to be merged first.
 **Accept:** a table with a matched run marked, one with the exact form not,
 and one with a matched run and an approximate solver carrying both notes,
 told apart; the table's text byte-identical where neither applies; both
@@ -5578,9 +5578,12 @@ word** (2026-12-25):
   byte-identical numbers and passes on others, and
   `TestAmortisationOverTheObservationContext::test_it_stays_calibrated_at_a_rescale_the_prior_covers`
   fails on the development machine and passes on CI. Peter ruled "measure
-  first": a run of about ten seeds at the present and larger budgets is in
-  progress, and the budget or the tolerance is set from its spread. No
-  tolerance is loosened before that.
+  first". Measured 2026-12-26: the first fails on 12 of 100 seeds and the
+  second on 11 of 21 (on that machine by torch's thread count), and the
+  limit on TARP's area fails 28 per cent of exact posteriors at 100
+  simulations. Peter ruled the report's repairs be tried: a branch
+  (`sbi-fragile-rows`) is in progress, and its rows are re-measured before
+  anything merges.
 
 **Decisions for Peter (D1–D12).** Each with a recommendation; the
 reasoning is the horizon memo's §11 and the user-journeys memo's §5–§6.
