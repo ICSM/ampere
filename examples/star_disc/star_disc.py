@@ -49,14 +49,17 @@ read from the emulator's own R = 11 000 segment.
 The data
 --------
 * ``"photometry"``: the votable's twenty-three points as one
-  :class:`~ampere.core.PhotometricPoints`. Twenty-one filters come from the
-  bundled library through ``SyntheticPhotometry.from_library`` (the four
+  :class:`~ampere.core.PhotometricPoints`. They are read with
+  :func:`~ampere.photometry.read_photometry`, and every filter resolves in one
+  :class:`~ampere.photometry.FilterLibrary` (:func:`.generators.filter_library`)
+  through ``SyntheticPhotometry.from_library``. Twenty-one filters are measured
+  curves imported from ampere's bundled library (the four
   Strömgren ``uvby`` points added by PR #83 on 2026-10-16 under the library's
   upper-case names ``STROMGREN_U`` ... ``STROMGREN_Y``; the legacy reader
   silently drops a name the library does not hold, so the case matters). The other two,
-  ``ALMA/ALMA.B6`` and ``ATCA/ATCA.9mm``, are not in the library and are
-  top-hats (``detector="energy"``): ALMA band 6 as 211-275 GHz (1.090-1.421
-  mm), ATCA 9 mm as 30-38 GHz (7.889-9.993 mm). The legacy comment
+  ``ALMA/ALMA.B6`` and ``ATCA/ATCA.9mm``, have no measured curve and are the
+  filter library's built-in top-hats (``detector="energy"``): ALMA band 6 as
+  211-275 GHz (1.090-1.421 mm), ATCA 9 mm as 30-38 GHz (7.889-9.993 mm). The legacy comment
   approximates the ATCA point this way, and the twin treats both the same.
 * ``"rvs"``: the synthetic Gaia-RVS spectrum of ``star_disc.py`` lines 96-125,
   drawn from the twin's own emulator at the Marshall et al. (2018) parameters
@@ -81,10 +84,12 @@ The data
   ``Censoring.upper_limits(flags)`` on the photometry's ``Likelihood`` makes
   each contribute the probability that the true flux lies below the recorded
   one (``likelihoods.md`` section 9) rather than a Gaussian density. SPIRE 500
-  is the library's ``HERSCHEL_SPIRE_PLW``; LABOCA is not in the library and is
-  a third top-hat (315-375 GHz, 800-952 micron: centred at 345 GHz, 60 GHz wide,
+  is the library's ``HERSCHEL_SPIRE_PLW``; LABOCA is a
+  third built-in top-hat (315-375 GHz, 800-952 micron: centred at 345 GHz, 60 GHz wide,
   Siringo et al. 2009), whose pivot replaces the catalogue's 880 micron as for
-  ALMA and ATCA. The recorded value and uncertainty are the CSV's, exactly.
+  ALMA and ATCA (the energy detector's pivot since W8.5: 869.8 micron here,
+  where the photon counter's formula used before gave 872.0). The recorded
+  value and uncertainty are the CSV's, exactly.
   Both rows are measurements below three times their error (2.1 against 21 mJy
   and 10.7 against 17.7 mJy) that the catalogue flagged, not stated
   3 sigma limits; declaring 3 sigma as the recorded value would
@@ -102,11 +107,13 @@ noise at the votable's own uncertainties. That is the coverage run's truth.
 
 What changed in the translation
 -------------------------------
-* **The inverse-square law.** The legacy divides the star by ``4 pi d**2``
-  (``QuickSED.py`` line 148) although ``fbol_1l1p`` already carries the
-  ``4 pi``, so its photosphere is ``4 pi`` too faint. The twin does not
-  reproduce that. A luminosity fitted by the legacy is ``4 pi`` times the
-  twin's.
+* **The inverse-square law and the flux constant.** The legacy divides the
+  star by ``4 pi d**2`` (``QuickSED.py`` line 148) although ``fbol_1l1p``
+  already carries the ``4 pi``, and converts to ``F_nu`` with ``3.34e5``
+  (line 147), ten times the constant. Together its photosphere is
+  ``10 / (4 pi)``, about 0.80, of the correct one. The twin reproduces
+  neither. A luminosity fitted by the legacy is ``4 pi / 10``, about 1.26,
+  times the twin's.
 * **The bolometric normalisation** integrates the emulated spectrum over
   500 A-5.5 micron. The legacy integrates over an extension to 1 cm, and the
   Rayleigh-Jeans tail beyond 5.5 micron adds about 0.1 % for these stars.
@@ -121,6 +128,11 @@ What changed in the translation
 
 Coverage run (Accept criterion)
 -------------------------------
+**Recorded with the previous emulator and the previous flux constant** (before
+2026-12-24, when the emulator was retrained and ``FNU_FACTOR`` corrected from
+3.34e5 to 3.34e4, which makes the photosphere ten times fainter): the run and
+its table have not been re-run.
+
 *Measured on the votable as it stood on 2026-10-08, nineteen points, before
 the four Strömgren rows of PR #83 (2026-10-16); the counts below are that
 run's and it has not been re-run on the twenty-three.*
@@ -162,7 +174,11 @@ GP length scale             9.1e-3     [4.7e-4, 2.4e-2]                         
 
 The real data's limits (measurement, 2026-10-08)
 ------------------------------------------------
-*Also measured on the nineteen-point votable, before PR #83's Strömgren rows.*
+*Also measured on the nineteen-point votable, before PR #83's Strömgren rows,
+and* **with the previous emulator and flux constant** *(before 2026-12-24):
+the photosphere was then ten times too bright for the real data, so the
+table and the posterior-median fluxes below do not describe the present
+model and have not been re-run.*
 
 Real HD 105 data, ``gp=True``, 40 walkers x 800 steps (200 burn-in), prior
 start, three seeds, without then with the declaration; posterior medians. The
@@ -179,10 +195,11 @@ seed       ``t_dust``          ``beta``            ``lambda_0``          ``log_a
 The posterior-median model flux at 500 and 880 micron is 0.29 and 0.09 mJy,
 1.10 and 0.15 mJy, and 0.42 and 0.13 mJy at the three seeds, with and without
 the limits alike: below both recorded values (2.1 and 10.7 mJy), where the
-Tobit term is nearly flat. At a point that sits above them the limits do bind:
-at the synthetic truth the two terms are -65.8 and -1.8, and they fall
-monotonically as ``t_dust`` rises (-17 at 35 K, -68 at 60 K, -180 at 90 K, the
-other parameters at the truth), which is the direction they imply, a cooler
+Tobit term is nearly flat. At a point that sits above them the limits do bind
+(the figures for the synthetic truth recomputed on 2026-12-24 with the present
+emulator and constant): at the synthetic truth the two terms are -65.1 and -1.8, and their
+sum falls monotonically as ``t_dust`` rises (-16 at 35 K, -67 at 60 K, -179 at
+90 K, the other parameters at the truth), which is the direction they imply, a cooler
 disc; ``tests/examples/test_star_disc.py`` pins that sign. A 40 x 3000
 independent-noise run moves ``t_dust`` from 53.64 to 53.64 (seed 20260930) and
 from 34.45 to 33.91 (seed 20260931), and importance-reweighting the
@@ -224,6 +241,7 @@ from ampere.core import (
     ModelResult,
     Spectrum,
 )
+from ampere.photometry import FilterLibrary, TopHat
 from examples.phoenix_star.emulator import (
     EMULATOR_FILE,
     NUMPY_OPS,
@@ -275,23 +293,14 @@ PRIORS: dict[str, Any] = {
     "beta": st.uniform(0.0, 4.0),
 }
 
-#: The three points with no library filter, as top-hats: name ->
-#: (blue edge, red edge) in micron, from 211-275 GHz, 30-38 GHz and, for the
-#: CSV's LABOCA upper limit, 315-375 GHz (centred at 345 GHz, 60 GHz wide;
-#: Siringo et al. 2009, A&A 497, 945).
+#: The three points with no measured curve, which the filter library holds as
+#: top-hats: name -> (blue edge, red edge) in micron, from 211-275 GHz,
+#: 30-38 GHz and, for the CSV's LABOCA upper limit, 315-375 GHz (centred at
+#: 345 GHz, 60 GHz wide; Siringo et al. 2009, A&A 497, 945).
 TOPHATS: dict[str, tuple[float, float]] = {
-    "ALMA/ALMA.B6": (
-        float((275 * u.GHz).to(u.um, u.spectral()).value),
-        float((211 * u.GHz).to(u.um, u.spectral()).value),
-    ),
-    "ATCA/ATCA.9mm": (
-        float((38 * u.GHz).to(u.um, u.spectral()).value),
-        float((30 * u.GHz).to(u.um, u.spectral()).value),
-    ),
-    "APEX/LABOCA.870": (
-        float((375 * u.GHz).to(u.um, u.spectral()).value),
-        float((315 * u.GHz).to(u.um, u.spectral()).value),
-    ),
+    name: (float(item.edges()[0, 0]), float(item.edges()[0, 1]))
+    for name in ("ALMA/ALMA.B6", "ATCA/ATCA.9mm", "APEX/LABOCA.870")
+    if isinstance(item := FilterLibrary()[name], TopHat)
 }
 
 CALIBRATION_PRIOR = st.lognorm(0.10, scale=1.0)
@@ -432,29 +441,8 @@ def build_model() -> StarDisc:
 
 
 def photometry_step(names: list[str]) -> SyntheticPhotometry:
-    """One step for all the named filters: the library's plus the top-hats."""
-    library = [name for name in names if name not in TOPHATS]
-    step = SyntheticPhotometry.from_library(library, GRID)
-    response = np.asarray(step.buffers["response"].array, dtype=float)
-    rows = {name: response[i] for i, name in enumerate(library)}
-    pivots = {name: float(p) for name, p in zip(library, step.pivots(), strict=True)}
-    detectors = dict(zip(library, step.detectors, strict=True))
-    for name, (blue, red) in TOPHATS.items():
-        if name not in names:
-            continue
-        curve = ((GRID >= blue) & (GRID <= red)).astype(float)
-        rows[name] = curve
-        pivots[name] = float(
-            np.sqrt(np.trapezoid(curve * GRID, GRID) / np.trapezoid(curve / GRID, GRID))
-        )
-        detectors[name] = "energy"
-    return SyntheticPhotometry(
-        names,
-        GRID,
-        np.array([rows[name] for name in names]),
-        detector=[detectors[name] for name in names],
-        pivots=np.array([pivots[name] for name in names]),
-    )
+    """One step for all the named filters, measured curves and top-hats alike."""
+    return SyntheticPhotometry.from_library(names, GRID, library=generators.filter_library())
 
 
 def _gp_likelihood(*, gp: bool) -> Likelihood:

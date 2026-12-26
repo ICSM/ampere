@@ -14,9 +14,11 @@ import numpy as np
 import pytest
 import scipy.stats as st
 
+from ampere.backends.reference import SyntheticPhotometry
 from examples.linear_sed.generators import IRS_FILE, deduplicated_grids
 from examples.star_disc import generators
 from examples.star_disc.star_disc import (
+    GRID,
     PARALLAX,
     QUALIFIED_TRUTH,
     TOPHATS,
@@ -50,6 +52,32 @@ class TestTheData:
         l_blue, l_red = TOPHATS["APEX/LABOCA.870"]
         assert np.allclose([l_blue, l_red], [799.5, 951.7], rtol=1e-3)
 
+    def test_the_library_reproduces_the_hand_stitched_step(self) -> None:
+        # What photometry_step did by hand before W8.5: the library's rows, and a
+        # top-hat on the grid for each of the three it lacked.
+        names = [*generators.read_votable()[0], *generators.read_limits()[0]]
+        step = photometry_step(names)
+        response = step.buffers["response"].array
+        by_hand = {
+            "ALMA/ALMA.B6": (299792.458 / 275, 299792.458 / 211),
+            "ATCA/ATCA.9mm": (299792.458 / 38, 299792.458 / 30),
+            "APEX/LABOCA.870": (299792.458 / 375, 299792.458 / 315),
+        }
+        pivots = {
+            "ALMA/ALMA.B6": 1244.84,
+            "ATCA/ATCA.9mm": 8873.58,
+            "APEX/LABOCA.870": 869.78,
+        }
+        for name, (blue, red) in by_hand.items():
+            row = names.index(name)
+            curve = ((GRID >= blue) & (GRID <= red)).astype(float)
+            alone = SyntheticPhotometry([name], GRID, curve[None, :], detector="energy")
+            assert np.abs(response[row] - curve).max() <= 1e-12
+            weights = step.buffers["weights"].array[row] - alone.buffers["weights"].array[0]
+            assert np.abs(weights).max() <= 1e-12
+            # Both routes label the point at the energy detector's pivot.
+            assert step.pivots()[row] == alone.pivots()[0] == pytest.approx(pivots[name], abs=5e-3)
+
     def test_the_csv_limits_are_the_two_flagged_rows(self) -> None:
         names, wavelength, flux, error = generators.read_limits()
         assert names == ["HERSCHEL_SPIRE_PLW", "APEX/LABOCA.870"]
@@ -72,6 +100,23 @@ class TestTheData:
 
 
 class TestTheModel:
+    def test_the_photosphere_at_marshall_matches_the_observed_near_infrared(self) -> None:
+        # An absolute check of the flux scale against data the emulator never
+        # saw: at HD 105's published parameters and Gaia distance the star
+        # alone gives the observed V, J, H and Ks to a few per cent. With the
+        # conversion constant ten times too large (3.34e5) it was 10x bright.
+        names, flux, _ = generators.read_votable()
+        problem = build_problem(gp=False, limits=False)
+        values = {
+            **QUALIFIED_TRUTH,
+            "rvs.instrument.calibration_scale.scale": 1.0,
+            "model.log_area": -3.0,
+        }
+        predicted = problem.simulate(values).predicted["photometry"].values
+        for band in ("GROUND_JOHNSON_V", "2MASS_J", "2MASS_H", "2MASS_Ks"):
+            index = names.index(band)
+            assert predicted[index] == pytest.approx(flux[index], rel=0.05)
+
     def test_the_dust_term_matches_a_hand_written_reference(self) -> None:
         import astropy.units as u
         from astropy.modeling.physical_models import BlackBody
