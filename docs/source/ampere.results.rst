@@ -39,6 +39,7 @@ The group and dimension names
 .. autodata:: ampere.results.emission.CONSTANT_DATA_GROUP
 .. autodata:: ampere.results.derived.POSTERIOR_PREDICTIVE_GROUP
 .. autodata:: ampere.results.derived.RESIDUALS_GROUP
+.. autodata:: ampere.results.derived.PREDICTIONS_GROUP
 .. autodata:: ampere.results.derived.POINTWISE_LOG_LIKELIHOOD_GROUP
 .. autodata:: ampere.results.derived.FACTORISED_DECOMPOSITION
 .. autodata:: ampere.results.derived.CONDITIONAL_LOO_DECOMPOSITION
@@ -115,6 +116,15 @@ rather than a network. Both return the same :class:`xarray.Dataset`,
 :func:`~ampere.results.plot_coverage` draw it.
 ``examples/wstat_comparison.py``'s ``--coverage`` study is the worked example.
 
+**W8.17**: :func:`~ampere.results.predictive_check` is the family's check on one
+observation rather than across the prior (:doc:`sbi`), written into the same
+group and drawn by :func:`~ampere.results.plot_predictive_check`.
+
+.. autodata:: ampere.results.predictive.PREDICTIVE_P_THRESHOLD
+.. autodata:: ampere.results.predictive.PREDICTIVE_FAILURE_FRACTION
+.. autodata:: ampere.results.predictive.PREDICTIVE_MIN_DRAWS
+.. autodata:: ampere.results.predictive.PREDICTIVE_STREAM
+.. autodata:: ampere.results.predictive.TOTAL_LABEL
 .. autodata:: ampere.results.calibration.CALIBRATION_STREAM
 .. autodata:: ampere.results.calibration.DEFAULT_LEVELS
 .. autodata:: ampere.results.calibration.SBI_ROUTE
@@ -211,6 +221,44 @@ default, evenly spaced, with the retained indices as the group's ``draw``
 coordinate; ``thin=1`` restores every draw. :func:`~ampere.results.add_pointwise_log_likelihood` keeps every draw:
 its consumer, ``arviz.loo``, treats the draws as the sample.
 
+**W8.19**: :func:`~ampere.results.add_predictions` stores the model's
+noise-free prediction for each retained draw in the derived group
+``predictions``: one variable per dataset, named as ``residuals`` names them,
+at the observed coordinates and in the data's own units, so that for real data,
+and for ``component="real"`` or ``"imag"``, ``observed_data - predictions`` is
+the unstandardised residual (for ``"abs"`` and ``"phase"`` the residual is that
+view of the complex difference). Samples masked
+only in the data carry the predicted value, samples masked by the model or an
+instrument step are NaN, and a draw the forward model could not complete is a
+NaN row. With ``channels=True`` each model channel is stored too, as
+``<model>.<channel>`` on the model's own grid with its coordinates, which is the
+intrinsic curve for a "model over data" figure. A file carrying the group can be
+read with xarray alone, and :func:`~ampere.results.plot_posterior_predictive`
+draws the model band when it is there. (ArviZ uses the same group name for
+out-of-sample predictions; ampere's holds no noise.)
+
+.. code-block:: python
+
+   from ampere.results import add_predictions, to_netcdf
+
+   add_predictions(run, problem, channels=True)
+   to_netcdf(run, "run.nc")
+
+**W8.6**: model comparison across runs of the same data, with :doc:`compare` as
+the guide. :func:`~ampere.results.evidence_table` tabulates evidences, log Bayes
+factors and model probabilities; :func:`~ampere.results.bridge_evidence`
+estimates an evidence from stored draws,
+:func:`~ampere.results.savage_dickey` checks a nested model against the wider
+one's draws, and
+:func:`~ampere.results.average_predictives` mixes the models' predictives by
+them. ``EVIDENCE_METHODS`` is the vocabulary of ``ampere_evidence_method``, and
+``PLANNED_EVIDENCE_METHODS`` the words reserved for methods to come.
+
+.. autodata:: ampere.results.compare.EVIDENCE_METHODS
+.. autodata:: ampere.results.compare.PLANNED_EVIDENCE_METHODS
+.. autodata:: ampere.results.compare.MAX_ONE_SIDED
+.. autodata:: ampere.results.compare.MIN_BRIDGE_DRAWS
+.. autodata:: ampere.results.compare.MIN_DRAWS_NEAR_POINT
 .. autodata:: ampere.results.diagnostics.WHITENESS_STREAM
 .. autodata:: ampere.results.diagnostics.GP_LOCALISATION_PROVENANCE
 .. autodata:: ampere.results.plots.GP_LOCALISATION_CAVEAT

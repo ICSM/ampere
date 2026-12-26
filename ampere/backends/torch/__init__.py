@@ -205,6 +205,7 @@ from .astrometry import (
     EpochSample,
     ReflexOrbit,
 )
+from .foreign import ForeignFunction
 from .image import (
     PSFConvolution,
     TorchImageStep,
@@ -245,6 +246,7 @@ from .models import (
     COORDINATE_UNIT,
     FLUX_UNIT,
     BlackBody,
+    ForeignModel,
     ModifiedBlackBody,
     PortableModel,
     PowerLaw,
@@ -257,6 +259,7 @@ from .noise import (
     GaussianProcessNoise,
     IndependentNoise,
     # W5.9 -- joint noise over a tuple of channels.
+    FixedCovarianceNoise,
     JointGaussianProcessNoise,
 )
 from .parameters import LoweredParameters, TorchParameterSpace
@@ -291,6 +294,9 @@ __all__ = [
     "DenseGP",
     "DistributedSharder",
     "EpochSample",
+    "FixedCovarianceNoise",
+    "ForeignFunction",
+    "ForeignModel",
     "FourierSample",
     "FractionalModelGPNoise",
     "FractionalModelNoise",
