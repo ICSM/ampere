@@ -5986,4 +5986,5 @@ reasoning is the horizon memo's §11 and the user-journeys memo's §5–§6.
 | SBI leftovers | merged 2026-12-27 at `df9ee9d` (PR #105). The visibilities coverage row is the median of five fits at 1000 simulations; the narrowed arms assert spread, not a p-value; `sbi.rst`'s `c2st_ranks` passage corrected |
 | CI docs-only skip | merged 2026-12-27 at `a1b9130` (PR #104). A push to master that touches only prose or the site skips the heavy suites; pushes to master no longer cancel one another |
 | CI option 1 | merged 2026-12-27 at `e392d24` (PR #106, on Peter's word): the sbi `backends` cell runs its own rows, torch's is two cells. Longest job 39 and 33 min on its two runs (before: 54–55 median, 74–80 worst). The new check `new-namespace suites (torch, backends-nuts)` is **not required until Peter adds it to branch protection** |
+| pixi lock reformat | merged 2026-12-27 at `bfce8f7` (PR #107): `pixi.lock` as pixi 0.82.0 writes it, no package or version change; dependency changes may now follow |
 | W8.35, W8.36 | **drafted 2026-12-27** from the rulings on PR #98; neither started |
