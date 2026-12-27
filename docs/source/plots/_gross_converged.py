@@ -14,7 +14,10 @@ which 1000 are burn-in, from ``optimise``), and the GP fit with NUTS on the
 jax backend (4 chains of 4000 draws after 1000 warm-up, dense mass matrix,
 target acceptance 0.9, started around ``optimise``'s mode). Checked against
 ``--seed 2`` and against ``--engine emcee`` (32 walkers, 12000 steps, 2000
-burn-in; about half an hour), which needs no jax. The GP posterior has long
+burn-in; about half an hour), which needs no jax. ``--prior advised`` fits the
+GP under the tighter prior of the page's worked example (half-normal scales
+0.003 Jy and 3 um) with the same NUTS budget, about five minutes with
+``--skip-independent``. The GP posterior has long
 tails in ``norm`` and ``index``, so the page quotes medians and 16 to 84 per
 cent intervals: the means and standard deviations are not stable between seeds.
 The last digits of a sampled number depend on the machine.
@@ -41,6 +44,11 @@ from ampere.inference import EmceeEngine, NUTSEngine, optimise
 from ampere.results import add_residuals, gp_localisation, residual_whiteness, summary
 
 
+# Half-normal scales (GP amplitude in Jy, length scale in um): the gross case's
+# prior, and the one the page's worked example advises.
+PRIORS = {"permissive": _irs.WIDE, "advised": (0.003, 3.0)}
+
+
 def fit(likelihood, seed, walkers, steps, burn_in):
     """One emcee run from the optimiser's mode, with its summary printed."""
     problem = _irs._problem(likelihood, seed=seed)
@@ -58,7 +66,7 @@ def fit(likelihood, seed, walkers, steps, burn_in):
     return tree, problem
 
 
-def fit_gp_nuts(seed, chains, draws_, warmup):
+def fit_gp_nuts(seed, chains, draws_, warmup, prior):
     """The GP problem composed from jax's pieces and sampled with NUTS."""
     import jax
 
@@ -68,14 +76,14 @@ def fit_gp_nuts(seed, chains, draws_, warmup):
 
     likelihood = Likelihood(
         GaussianFamily(),
-        backend.GaussianProcessNoise(_irs._kernel(backend.Matern32), backend.QuasisepGP()),
+        backend.GaussianProcessNoise(_irs._kernel(backend.Matern32, prior), backend.QuasisepGP()),
     )
     problem = _irs._problem(likelihood, seed=seed, backend=backend)
     # The start is the optimiser's mode, found on the reference backend's copy of
     # the problem: `optimise` on jax wants a Hessian, and celerite2's jax ops
     # have no batching rule.
     twin = _irs._problem(
-        Likelihood(GaussianFamily(), GaussianProcessNoise(_irs._kernel(), QuasisepGP())),
+        Likelihood(GaussianFamily(), GaussianProcessNoise(_irs._kernel(prior=prior), QuasisepGP())),
         seed=seed,
     )
     optimum = optimise(twin)
@@ -120,11 +128,14 @@ def main():
     parser.add_argument("--chains", type=int, default=4)
     parser.add_argument("--draws", type=int, default=4000)
     parser.add_argument("--warmup", type=int, default=1000)
-    parser.add_argument("--skip-independent", action="store_true")
+    parser.add_argument("--prior", choices=tuple(PRIORS), default="permissive")
+    parser.add_argument("--skip-independent", action="store_true", help="--seed 1 only")
     parser.add_argument("--walkers", type=int, default=32)
     parser.add_argument("--steps", type=int, default=12000)
     parser.add_argument("--burn-in", type=int, default=2000)
     args = parser.parse_args()
+    if args.skip_independent and args.seed != 1:
+        parser.error("--skip-independent reuses seed 1's independent fit: drop it for other seeds")
     wavelength, flux, error = _irs.spectrum()
     print(
         f"{wavelength.size} points, {wavelength.min():.2f} to {wavelength.max():.2f} um, "
@@ -136,7 +147,7 @@ def main():
     else:
         args.independent_half_width = independent(args, wavelength, flux, error)
 
-    print("\n== GP, permissive prior ==")
+    print(f"\n== GP, {args.prior} prior ==")
     gp_report(args, wavelength, flux)
 
 
@@ -157,11 +168,12 @@ def independent(args, wavelength, flux, error):
 
 def gp_report(args, wavelength, flux):
     independent_half_width = args.independent_half_width
+    prior = PRIORS[args.prior]
     if args.engine == "nuts":
-        tree, problem = fit_gp_nuts(args.seed, args.chains, args.draws, args.warmup)
+        tree, problem = fit_gp_nuts(args.seed, args.chains, args.draws, args.warmup, prior)
     else:
         likelihood = Likelihood(
-            GaussianFamily(), GaussianProcessNoise(_irs._kernel(), QuasisepGP())
+            GaussianFamily(), GaussianProcessNoise(_irs._kernel(prior=prior), QuasisepGP())
         )
         tree, problem = fit(likelihood, args.seed, args.walkers, args.steps, args.burn_in)
     report(tree)
@@ -174,7 +186,15 @@ def gp_report(args, wavelength, flux):
     )
     print(f"correlation of log(norm) and index: {np.corrcoef(np.log(norm), index)[0, 1]:.3f}")
     print(f"amplitude / median flux, at the median: {np.median(amplitude) / np.median(flux):.2f}")
-    # The prior on norm is log-uniform from 1e-3 to 10 Jy.
+    print(f"amplitude / its prior's scale, at the median: {np.median(amplitude) / prior[0]:.1f}")
+    # The tails. norm's prior is log-uniform from 1e-3 to 10 Jy, index's uniform
+    # from -3 to 6.
+    print(
+        f"norm draws above 0.03 Jy: {np.mean(norm > 0.03):.4f}; index draws below 0: "
+        f"{np.mean(index < 0):.4f}"
+    )
+    per_chain = np.mean(np.asarray(tree.posterior["model.index"].values) < 0, axis=1)
+    print("index draws below 0, chain by chain:", " ".join(f"{x:.4f}" for x in per_chain[:8]))
     print(
         f"norm draws below 0.0015 Jy: {np.mean(norm < 1.5e-3):.4f}; below 0.002: "
         f"{np.mean(norm < 2e-3):.4f}"

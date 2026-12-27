@@ -76,8 +76,8 @@ def _problem(likelihood: Likelihood, seed: int = 1, backend=reference) -> Fittin
     return FittingProblem(model, {"irs": data}, seed=seed)
 
 
-def _kernel(matern=Matern32):
-    amplitude, length = WIDE
+def _kernel(matern=Matern32, prior=WIDE):
+    amplitude, length = prior
     return matern(
         st.halfnorm(scale=amplitude),
         st.halfnorm(scale=length),
