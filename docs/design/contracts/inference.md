@@ -1371,7 +1371,11 @@ anything duck-typed into `capability_parts`.
 `ForeignFunction` that no gradient passes through is not `differentiable`,
 whatever its flag says, and `FittingProblem` asks the same of the families and
 joint noise groups, which are not capability parts. `lowering.md` §8.1 is the
-rule; `capabilities=` still overrides it, as it does every flag.
+rule; `capabilities=` still overrides it, as it does every flag. The gradient
+engines ask again when they are built, for a function that a piece created or was
+given after the problem was composed, and refuse it by name in the same words. A
+`ForeignModel` inside another piece is accepted when its own parameters are all
+fixed, and composing the problem then holds its function to one set of arguments.
 
 ### Non-native parts in a native problem
 

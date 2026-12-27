@@ -218,6 +218,13 @@ Anywhere else, say so where you wrap the routine::
 AMPERE checks it as the fit runs: a call with other arguments than the first one's stops the run, naming the argument.
 For a second fit at another fixed value, wrap the routine again.
 
+.. warning::
+
+   ``fixed_arguments=True`` says nothing about the *grid*.
+   If your code shifts the grid by a fitted parameter, such as a redshift, and cuts it from the graph on the way (``detach``, ``stop_gradient``, or a copy into numpy), the gradient of that parameter is wrong and no error says so.
+   AMPERE warns once when such a routine has been called on more than 64 different grids.
+   Pass the parameter to the routine as an argument, with a ``jacobian=``, and shift the grid inside it.
+
 ``examples/foreign_opacity/`` is that model in full: a grain-size quadrature with a Fortran calling convention, its ``ctypes`` wrapper, one-line twins on both backends and a NUTS fit.
 
 **What it costs.** Every evaluation leaves the compiled computation.
@@ -233,9 +240,10 @@ A hash of a wrapper cannot see the compiled library behind it, so say which vers
 
 **It is found wherever you hold it**: on a model, an instrument step or a noise model, in a list or a dictionary, or in a helper object any of them holds.
 The record says where, as ``instrument.gain.helper.routine`` under the dataset's label.
-What is *not* found is a ``ForeignFunction`` that you build afresh inside a method, or reach through another module's function, and a routine that you call without wrapping it.
+What is *not* found is a ``ForeignFunction`` that you build afresh inside a method, reach through another module's function, get from a mapping that makes its values on request, or attach to an array or a tensor, and a routine that you call without wrapping it.
 Swapping one of those changes the fit and no hash, and ``version=`` does not help there.
-Hold the wrapped routine on the piece that calls it; if you cannot, register a number that you change with the routine, ``self.register_buffer("routine_version", 2.0)``, which the hashes do include.
+If AMPERE meets an object that it cannot look into, it says so in a warning and carries on.
+Hold the wrapped routine on the piece that calls it, wrapped once for each place that uses it; if you cannot, register a number that you change with the routine, ``self.register_buffer("routine_version", 2.0)``, which the hashes do include.
 
 
 Very slow models
