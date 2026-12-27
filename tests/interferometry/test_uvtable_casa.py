@@ -175,8 +175,9 @@ def expected(files: Path, name: str, got: VisibilitySet, stokes: str | None) -> 
         for key, values in zip(("vis", "weight", "good", "size"), one, strict=True):
             out[key][:, w] = values
     assert rows > 0
+    seen = out["good"].any(axis=(0, 2))
     empty = ~(np.abs(out["vis"]) > 0).any(axis=(0, 2))
-    assert not empty.any(), "a window of zeros would agree with anything"
+    assert not (seen & empty).any(), "a window of zeros would agree with anything"
     return {k: v.reshape(-1, 3) if k == "uvw" else v.reshape(-1) for k, v in out.items()}
 
 
@@ -243,7 +244,7 @@ ROUND_TRIPS = [
     *[(n, ("I", "XX")) for n in ("continuum", "continuum_one")],
     ("vla_continuum", ("I", "RR")),
     ("unequal_nchan_one", ("I",)),
-    *[(n, ("I", "YY")) for n in ("falling", "mixed", "staggered_padded", "iram_pdb_one")],
+    *[(n, ("I", "YY")) for n in ("falling", "mixed", "iram_pdb_one")],
     ("vla_falling", ("I",)),
     ("linear2", ("I", "XX", "YY")),
     ("linear4", ("I", "XX", "XY", "YX", "YY")),
@@ -413,9 +414,26 @@ class TestWindows:
         with pytest.raises(UVTableError, match="no AIPS FQ table"):
             read(files, "staggered", "I")
 
-    def test_padding_is_masked(self, files: Path) -> None:
-        data = read(files, "staggered_padded", "I")
-        assert data.mask.mean() == 0.5
+    def test_padding_is_masked_but_casa_copies_a_row(self, files: Path) -> None:
+        """Windows observed in turn: where the second takes over, CASA writes its first row twice.
+
+        The copy sits in the last row of the first window, at that row's (u, v), with
+        its full weight. The fault is ``exportuvfits``'s (6.4.4 and 6.7.6) and the reader
+        returns what the file says, so the documentation advises one file per window.
+        """
+        data = read(files, "staggered_padded", "I", conjugate=False)
+        want = expected(files, "staggered_padded", data, "I")
+        good = want["good"]
+        assert good.mean() == 0.5
+        assert not data.mask[good].any()
+        np.testing.assert_allclose(data.visibility[good], want["vis"][good], rtol=3e-7)
+        copied = (~data.mask & ~good).reshape(-1, 2, 4)
+        ((group,),) = [np.unique(np.nonzero(copied)[0])]
+        assert copied[group].tolist() == [[False] * 4, [True] * 4]
+        vis = data.visibility.reshape(-1, 2, 4)
+        np.testing.assert_array_equal(vis[group, 1], vis[group + 1, 1])
+        uu = data.u.values.reshape(-1, 2, 4)
+        assert (uu[group, 1] != uu[group + 1, 1]).all()
 
     def test_channel_directions_the_file_states_wrongly_are_refused(self, files: Path) -> None:
         with pytest.raises(UVTableError, match="direction of the channels"):

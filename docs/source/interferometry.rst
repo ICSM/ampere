@@ -593,7 +593,7 @@ and these are the two steps that matter there:
         fitsfile="source.uvfits",
         datacolumn="data",  # or "corrected": whichever holds the calibrated data
         field="0",  # one source per file
-        padwithflags=True,  # for windows whose rows do not all match
+        padwithflags=True,  # for windows observed together that lack a few rows
     )
 
 The prediction side is the same as above:
@@ -634,7 +634,10 @@ The prediction side is the same as above:
 * **Spectral windows** become IFs in the order of the measurement set, each with
   its own frequencies. CASA itself refuses windows with different channel counts
   or widths: export those one per file (``spw="2"``). A file written with
-  ``combinespw=False`` and more than one window is refused here. For telescopes
+  ``combinespw=False`` and more than one window is refused here. Windows observed
+  at different times should also go one per file: ``padwithflags=True`` combines
+  them, but where one tuning takes over from another CASA can write the first row
+  of the new one twice, the second time at the ``(u, v)`` of the row before. For telescopes
   other than ALMA, CASA gives every IF the channel direction of the first, so do
   not combine windows that run in opposite directions.
 * **Polarisation.** A UVFITS with several products is refused until ``stokes=``

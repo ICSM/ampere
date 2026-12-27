@@ -216,7 +216,7 @@ def read_uvtable(
     summing the weights (a flagged hand contributes nothing; this assumes an
     unpolarised source). A file holding several sources or frequency setups is
     refused (export one with ``field=``, and windows as IFs with
-    ``combinespw=True``). A ``BUNIT`` of ``UNCALIB``, which CASA writes for any
+    ``combinespw=True`` or one per file). A ``BUNIT`` of ``UNCALIB``, which CASA writes for any
     column without a unit, is read as jansky with a warning. ``extra_coords``
     carry ``channel`` and, when the file has them, ``mjd`` and ``baseline``
     (``"DA41-DA42"``; CASA's ``writestation=False`` gives antenna names, its default
@@ -1053,9 +1053,9 @@ def _if_setup(
     selections = _parameter(data, "FREQSEL")
     if selections is not None and np.unique(selections).size > 1:
         raise UVTableError(
-            f"read_uvtable: {file.name} holds several frequency setups (FREQSEL). Export the "
-            f"windows as IFs (exportuvfits with combinespw=True, and padwithflags=True when they "
-            f"were not all observed together), or one spectral window per file (spw=)."
+            f"read_uvtable: {file.name} holds several frequency setups (FREQSEL). Export one "
+            f"spectral window per file (exportuvfits' spw=) or, if they were observed together, "
+            f"all of them as IFs (combinespw=True)."
         )
     tables = [h for h in hdus[1:] if h.name == "AIPS FQ"]
     if not tables:
