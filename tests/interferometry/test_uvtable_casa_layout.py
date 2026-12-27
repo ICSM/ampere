@@ -301,3 +301,9 @@ class TestAntennas:
         data = read_uvtable(path, stokes="I", conjugate=True)
         labels = data.extra_coords["baseline"][: 6 * 4 : 4]
         assert list(labels) == ["W09-2", "W09-3", "W09-4", "2-3", "2-4", "3-4"]
+
+
+@pytest.mark.parametrize("multisource", [True, False])
+def test_the_target_is_the_source(tmp_path: Path, multisource: bool) -> None:
+    path, *_ = write_casa(tmp_path / "v.uvfits", multisource=multisource)
+    assert read_uvtable(path, stokes="I", conjugate=True).meta["target"] == "field0"

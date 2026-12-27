@@ -996,7 +996,7 @@ def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool | None) -> V
             )
         meta = {
             "format": "uvfits",
-            "target": str(header.get("OBJECT", "")).strip() or None,
+            "target": _target(hdus, header, sources),
             "stokes": product,
         }
 
@@ -1013,6 +1013,19 @@ def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool | None) -> V
         meta=meta,
         auto=auto,
     )
+
+
+def _target(hdus: fits.HDUList, header: fits.Header, sources: np.ndarray | None) -> str | None:
+    """The source's name: ``OBJECT``, or the ``AIPS SU`` table's in a multi-source file."""
+    name = str(header.get("OBJECT", "")).strip()
+    if name.upper() in ("", "MULTI") and sources is not None and sources.size:
+        for table in (h for h in hdus[1:] if h.name == "AIPS SU"):
+            if not {"ID. NO.", "SOURCE"} <= set(table.columns.names):
+                continue
+            for number, source in zip(table.data["ID. NO."], table.data["SOURCE"], strict=True):
+                if int(number) == int(sources[0]):
+                    return str(source).partition("\0")[0].strip() or None
+    return name or None
 
 
 def _if_setup(
