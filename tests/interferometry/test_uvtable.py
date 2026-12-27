@@ -622,7 +622,57 @@ class TestRefusals:
         np.testing.assert_array_equal(np.flatnonzero(got.mask), [0, 1])
         assert (got.meta["n_flagged"], got.meta["n_nonfinite"]) == (1, 1)
 
-    @pytest.mark.parametrize("header", ["wavelength = 0.0013", "freq = 230 (GHz)"])
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            "rest frequency = 345.796 GHz",
+            "Rest-frequency: 345.796 GHz",
+            "reference frequency[GHz] = 345.796",
+            "source HD 1, max freq = 345.796 GHz",
+            "min wavelength = 0.8 mm",
+        ],
+    )
+    def test_a_qualified_header_value_is_not_the_observing_one(
+        self, tmp_path: Path, statement: str
+    ) -> None:
+        path = write_text(tmp_path / "uv.txt", columns(), f"# {statement}\n")
+        with pytest.raises(UVTableError, match=r"no observing wavelength .*is not taken for it"):
+            read_uvtable(path, uv_unit="lambda")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            got = read_uvtable(path, uv_unit="lambda", wavelength=WAVE * u.m, conjugate=False)
+        check(got)
+        both = f"# {statement}\n# frequency = {C / WAVE / 1e9} GHz\n"
+        check(read_uvtable(write_text(path, columns(), both), uv_unit="lambda"))
+
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            "Observing wavelength[mm] = 1.3",
+            "mean wavelength: 1.3 mm.",
+            "wavelength[mm] = 1.3 mm, spectral setup: continuum",
+            "source: HD 1; wavelength = 1.3e-3 m; bandwidth = 2 GHz",
+        ],
+    )
+    def test_one_plain_header_value_is_read(self, tmp_path: Path, statement: str) -> None:
+        path = write_text(tmp_path / "uv.txt", columns(), f"# {statement}\n")
+        check(read_uvtable(path, uv_unit="lambda"))
+
+    @pytest.mark.parametrize(
+        "header",
+        [
+            "wavelength = 0.0013",
+            "freq = 230 (GHz)",
+            "frequency[GHz] = 230, 231, 232",
+            "frequency[GHz] = 230-346",
+            "frequency[GHz] = 230 to 346",
+            "frequency[GHz] = 230,538",
+            "frequency = 230 GHz - 346 GHz",
+            "frequency = 230 GHz, and 346 GHz",
+            "frequency = 230 GHz; 346 GHz",
+            "frequency[GHz] = 230 MHz",
+        ],
+    )
     def test_an_unread_header_value_gives_way_to_the_argument(
         self, tmp_path: Path, header: str
     ) -> None:

@@ -162,9 +162,12 @@ def read_uvtable(
     ``wavelength`` or ``freq`` column (``.npz``: a ``wavelength`` key in metres or a
     ``frequency`` key in hertz, scalar or per row; a wavelength outside 100 nm to
     100 m, or a frequency outside 3 MHz to 3000 THz, is refused). One source is required, and
-    two that disagree are refused. A header statement with no unit, or one that
-    cannot be parsed, is refused unless *wavelength* is given, when it is ignored
-    with a warning. A continuum table is therefore one channel;
+    two that disagree are refused. A header statement with no unit, or one that is
+    not a single number (a list, a range, ``230,538``), is refused unless *wavelength*
+    is given, when it is ignored with a warning. Only the observing wavelength or
+    frequency counts: after a word other than observing, observed, mean, average or
+    central (``rest frequency``, ``max frequency``) a statement is passed over, and
+    *wavelength* is needed. A continuum table is therefore one channel;
     a per-row column or a UVFITS file with several channels or IFs gives several.
     A text column takes its unit from the column line (``freq[GHz]``,
     ``wavelength[mm]``), whether or not *columns* names the columns. Without one it is
@@ -412,6 +415,8 @@ class _Table:
         self.header_wavelength: float | None = None
         #: Why header statements of the wavelength could not be read.
         self.unread: list[str] = []
+        #: Header statements of some other wavelength or frequency, such as the rest one.
+        self.other: list[str] = []
 
 
 #: The keys of an ``.npz`` archive that are read; the others are never loaded, so
@@ -555,7 +560,20 @@ def _check_lone_w(file: Path, w: np.ndarray, present: Sequence[str]) -> None:
 
 _HEADER_SPECTRAL = re.compile(
     r"\b(wavelength|wle|frequency|freq)\b\s*(?:[\[(]\s*([^\])]+?)\s*[\])])?\s*[=:]\s*"
-    r"([-+]?[0-9.]+(?:[eE][-+]?[0-9]+)?)\s*([A-Za-zµμ]+)?",
+    r"(?=[-+]?\.?[0-9])",
+    re.IGNORECASE,
+)
+#: What must follow: one number, perhaps a unit, and then the end of the line or, after a
+#: separator, another ``name = value`` statement. A list or a range does not match.
+_HEADER_VALUE = re.compile(
+    r"([-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?)\s*([A-Za-zµμ]+)?\s*\.?\s*"
+    r"(?:$|[,;|]\s*(?:$|[A-Za-z][^=:0-9]*[=:]))"
+)
+#: The words that may stand before the name and leave it the observing wavelength or
+#: frequency. After any other (rest, reference, max) it is some other quantity.
+_HEADER_QUALIFIER = re.compile(
+    r"\s*(?:(?:and|the|observing|observed|observation|obs|mean|average|central|centre|center)"
+    r"\b\.?[\s-]*)*",
     re.IGNORECASE,
 )
 _HEADER_TOKEN = re.compile(
@@ -655,8 +673,21 @@ def _header_units(
     return units
 
 
-def _header_quantity(file: Path, kind: str, unit: str | None, number: str) -> float:
-    """A header's wavelength or frequency statement as a wavelength in metres."""
+def _header_quantity(file: Path, kind: str, bracketed: str | None, rest: str) -> float:
+    """A header's wavelength or frequency statement as a wavelength in metres.
+
+    *rest* is the line from the number on.
+    """
+    value = _HEADER_VALUE.match(rest)
+    number, trailing = value.groups() if value is not None else ("", None)
+    if value is None or (bracketed and trailing and trailing != bracketed):
+        raise UVTableError(
+            f"read_uvtable: {file.name}'s header gives a {kind} of {rest.strip()!r}"
+            f"{f' in {bracketed!r}' if bracketed else ''}, which is not one number with one "
+            f"unit. Write it as, say, 'frequency = 230 GHz' with nothing after it (a line that "
+            f"means something else can be deleted), or pass wavelength=."
+        )
+    unit = bracketed or trailing
     if unit is None:
         raise UVTableError(
             f"read_uvtable: {file.name}'s header gives a {kind} of {number} with no unit. "
@@ -696,9 +727,13 @@ def _read_text(file: Path, columns: Sequence[str] | None) -> _Table:
             continue
         comment = stripped.lstrip("#! \t")
         for match in _HEADER_SPECTRAL.finditer(comment):
-            kind, bracketed, number, trailing = match.groups()
+            before = re.split(r"[,;|]", comment[: match.start()])[-1]
+            if _HEADER_QUALIFIER.fullmatch(before) is None:
+                table.other.append(comment[match.start() - len(before) :].strip())
+                continue
+            kind, bracketed = match.groups()
             try:
-                stated.append(_header_quantity(file, kind, bracketed or trailing, number))
+                stated.append(_header_quantity(file, kind, bracketed, comment[match.end() :]))
             except UVTableError as exc:
                 table.unread.append(str(exc))
         found = _column_line(comment)
@@ -897,9 +932,10 @@ def _wavelengths(file: Path, table: _Table, wavelength: u.Quantity | None) -> np
             )
         return per_row
     if single is None:
+        other = f" ({table.other[0]!r} is not taken for it)" if table.other else ""
         raise UVTableError(
-            f"read_uvtable: {file.name} states no observing wavelength. Pass wavelength= (a "
-            f"Quantity of length or frequency) or head the file with 'wavelength[m] = ...'."
+            f"read_uvtable: {file.name} states no observing wavelength{other}. Pass wavelength= "
+            f"(a Quantity of length or frequency) or head the file with 'wavelength[m] = ...'."
         )
     return np.full(n, single)
 

@@ -612,6 +612,10 @@ The prediction side is the same as above:
 * **The spectral axis** comes from a header line (``# wavelength[m] = ...`` or
   ``# frequency = 230 GHz``), from ``wavelength=``, or from a per-row column; a
   continuum table is one channel, a UVFITS file one per IF and channel.
+  A header line must give one number and its unit: a list, a range or ``230,538`` is
+  refused, unless ``wavelength=`` is given to replace it. A qualified name (``rest
+  frequency``, ``reference frequency``, ``max frequency``) is passed over, because it
+  is not the observing one; ``observing``, ``mean`` and ``central`` are accepted.
   State the unit of a text column in the line that names the columns
   (``# u[m] v[m] Re Im weight freq[GHz]``), which works beside ``columns=`` too. A
   column without one is read in hertz or metres, and the file is refused when a
