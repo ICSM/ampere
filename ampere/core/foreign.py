@@ -69,6 +69,9 @@ FINITE_DIFFERENCE = "finite-difference"
 #: How many units in the last place a fixed argument may differ by between two
 #: calls: what the same arithmetic gives compiled and uncompiled, and no more.
 _FIXED_ULPS = 64
+#: What the same arithmetic may leave where the other call has an exact zero (1 - 0.9 - 0.1).
+_FIXED_ZERO = 1e-15
+_PRECISION = {"float16": 2.0**-10, "bfloat16": 2.0**-7, "float32": 2.0**-23}
 
 
 class ForeignDerivativeError(TransformationError):
@@ -236,8 +239,10 @@ class ForeignFunction:
         checked as the fit runs. The first call's arguments are kept, and a later
         call with others raises :class:`~ampere.core.TransformationError` (a
         gradient asked of it raises :class:`ForeignDerivativeError`), so a fit at
-        another fixed value needs a function of its own. The grid is not
-        compared: it may differ between channels, and has no derivative anyway.
+        another fixed value needs a function of its own. Values that differ only by
+        rounding are the same, in the coarser of the two calls' dtypes, and so
+        are an exact zero and anything below 1e-15. The grid is
+        not compared: it may differ between channels.
         A :class:`~ampere.core.ForeignModel` works this out from its parameters
         and does not take it.
 
@@ -398,30 +403,55 @@ class ForeignFunction:
     # not mapped (jax's vmap_method="expand_dims"). *ndims* are the unbatched
     # ranks, grid first, which is how many of the axes are the call's own.
 
-    def host_values(self, ndims: Sequence[int], grid: Any, *values: Any) -> np.ndarray:
-        """The output, float64, over whatever leading batch axes the arrays carry."""
+    def host_values(
+        self,
+        ndims: Sequence[int],
+        grid: Any,
+        *values: Any,
+        given: Sequence[float] | None = None,
+    ) -> np.ndarray:
+        """The output, float64, over whatever leading batch axes the arrays carry.
+
+        *given* is :meth:`precisions` of the values as the caller passed them.
+        """
         if self.fixed_arguments:
-            self._check_fixed(ndims, values)
+            self._check_fixed(ndims, values, given)
         lead, grids, shared, stacks = self._unstack(ndims, grid, values)
         result = self._rows(grids, shared, stacks)
         return result.reshape(lead + result.shape[1:])
 
-    def _check_fixed(self, ndims: Sequence[int], values: Sequence[Any]) -> None:
-        """Refuse a call whose arguments are not the first call's, whatever the batch axes."""
-        for name, value, rank in zip(self.arguments, values, ndims[1:], strict=True):
-            array = np.asarray(value)
+    @staticmethod
+    def precisions(values: Sequence[Any]) -> tuple[float, ...]:
+        """How coarse each value's own dtype is, for a backend to ask before it casts them."""
+        kinds = (str(getattr(value, "dtype", "")).rpartition(".")[2] for value in values)
+        return tuple(_PRECISION.get(kind, 2.0**-52) for kind in kinds)
+
+    def _check_fixed(
+        self, ndims: Sequence[int], values: Sequence[Any], given: Sequence[float] | None
+    ) -> None:
+        """Refuse a call whose arguments are not the first call's, whatever the batch axes.
+
+        Finite values may differ by rounding, in the coarser of the two precisions they
+        came in (*given*, before a backend's cast); infinities and NaN may not differ at all.
+        """
+        arrays = [np.asarray(value) for value in values]
+        cast = self.precisions(arrays)
+        coarse = [max(pair) for pair in zip(given or cast, cast, strict=True)]
+        for name, array, rank, mine in zip(self.arguments, arrays, ndims[1:], coarse, strict=True):
             if not array.size:
                 continue
-            precision = float(np.finfo(array.dtype).eps) if array.dtype.kind == "f" else 0.0
             rows = array.astype(np.float64).reshape((-1, *array.shape[array.ndim - int(rank) :]))
             # setdefault, because a callback may arrive on more than one thread.
-            first, kept = self._first.setdefault(name, (rows[0].copy(), precision))
+            first, kept = self._first.setdefault(name, (rows[0].copy(), mine))
             same = rows.shape[1:] == first.shape
             if same:
-                with np.errstate(invalid="ignore"):
-                    slack = _FIXED_ULPS * max(precision, kept) * np.abs(first)
-                    near = np.abs(rows - first) <= slack
-                same = bool(np.all(near | (rows == first) | (np.isnan(rows) & np.isnan(first))))
+                finite = np.isfinite(rows) & np.isfinite(first)
+                with np.errstate(invalid="ignore", over="ignore"):
+                    apart = np.abs(rows - first)
+                    near = apart <= _FIXED_ULPS * max(mine, kept) * np.abs(first)
+                    zero = ((rows == 0.0) | (first == 0.0)) & (apart <= _FIXED_ZERO)
+                equal = (rows == first) | (np.isnan(rows) & np.isnan(first))
+                same = bool(np.all(equal | (finite & (near | zero))))
             if not same:
                 raise TransformationError(self.argument_moved(name, first, rows))
 

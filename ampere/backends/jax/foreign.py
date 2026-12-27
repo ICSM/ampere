@@ -34,17 +34,19 @@ def _ranks(grid: Any, values: tuple[Any, ...]) -> tuple[int, ...]:
     return (grid.ndim, *(value.ndim for value in values))
 
 
-@functools.partial(jax.custom_jvp, nondiff_argnums=(0,))
-def _call(function: Any, grid: Any, values: tuple[Any, ...]) -> jax.Array:
+@functools.partial(jax.custom_jvp, nondiff_argnums=(0, 1))
+def _call(function: Any, given: tuple[float, ...], grid: Any, values: tuple[Any, ...]) -> jax.Array:
     shape = jax.ShapeDtypeStruct(function.output_shape(grid.shape), jnp.float64)
-    host = functools.partial(function.host_values, _ranks(grid, values))
+    host = functools.partial(function.host_values, _ranks(grid, values), given=given)
     return jax.pure_callback(host, shape, grid, *values, vmap_method="expand_dims")
 
 
 @functools.partial(_call.defjvp, symbolic_zeros=True)
-def _call_jvp(function: Any, primals: Any, tangents: Any) -> tuple[jax.Array, Any]:
+def _call_jvp(
+    function: Any, given: tuple[float, ...], primals: Any, tangents: Any
+) -> tuple[jax.Array, Any]:
     (grid, values), (grid_dot, value_dots) = primals, tangents
-    output = _call(function, grid, values)
+    output = _call(function, given, grid, values)
     if not isinstance(grid_dot, SymbolicZero):
         raise ForeignDerivativeError(function.no_grid_derivative())
     active = tuple(not isinstance(dot, SymbolicZero) for dot in value_dots)
@@ -100,8 +102,10 @@ class ForeignFunction(_CoreForeignFunction):
 
     def __call__(self, grid: Any, values: Mapping[str, Any]) -> Any:
         points = jnp.asarray(grid, dtype=jnp.float64)
-        arrays = tuple(jnp.asarray(v, dtype=jnp.float64) for v in self._select(values))
+        passed = self._select(values)
+        given = self.precisions(passed)
+        arrays = tuple(jnp.asarray(v, dtype=jnp.float64) for v in passed)
         if any(isinstance(array, jax.core.Tracer) for array in (points, *arrays)):
-            return _call(self, points, arrays)
-        result = self.host_values(_ranks(points, arrays), points, *arrays)
+            return _call(self, given, points, arrays)
+        result = self.host_values(_ranks(points, arrays), points, *arrays, given=given)
         return jax.device_put(jnp.asarray(result, dtype=jnp.float64), points.sharding)

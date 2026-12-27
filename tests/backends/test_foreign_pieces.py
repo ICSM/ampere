@@ -368,3 +368,20 @@ def test_a_registry_or_a_project_does_not_spread_the_flag(native: Native) -> Non
     other.routine = native.module.ForeignFunction(level, ["value"])
     assert problem(native, clean).differentiable is True
     assert problem(native, other).differentiable is False
+
+
+def test_the_caller_s_own_precision_sets_the_tolerance(native: Native) -> None:
+    """Both backends cast to float64 on the way in, which hides where a value came from."""
+    grid = native.asarray(GRID.copy())
+    single = native.asarray(np.array(0.1, dtype=np.float32))
+    for first, second in [(0.1, single), (single, 0.1)]:
+        call = native.module.ForeignFunction(level, ["value"], fixed_arguments=True)
+        call(grid, {"value": first})
+        native.jit(lambda value, call=call: call(grid, {"value": value}))(second)
+    call = native.module.ForeignFunction(level, ["value"], fixed_arguments=True)
+    call(grid, {"value": 0.1})
+    with pytest.raises(TransformationError, match="'value' changed"):
+        call(grid, {"value": float(np.float32(0.1))})
+    call(grid, {"value": single})
+    with pytest.raises(TransformationError, match="'value' changed"):
+        call(grid, {"value": float(np.float32(0.1))})
