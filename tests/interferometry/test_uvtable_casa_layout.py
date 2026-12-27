@@ -211,3 +211,42 @@ class TestSky:
         path, *_ = write_casa(tmp_path / "v.uvfits")
         with pytest.warns(UserWarning, match="exportuvfits wrote.*needs conjugate=True"):
             read_uvtable(path, stokes="I")
+
+
+class TestWindows:
+    def test_one_channel_has_no_direction(self, tmp_path: Path) -> None:
+        """CASA writes SIDEBAND = -1 with a positive CH WIDTH for averaged ALMA windows."""
+        windows = ((230.0e9,), (244.0e9,), (218.0e9,))
+        path, *_ = write_casa(tmp_path / "v.uvfits", windows)
+        with fits.open(path) as hdus:
+            assert (hdus["AIPS FQ"].data["SIDEBAND"] == -1).all()
+        data = read_uvtable(path, stokes="I", conjugate=True)
+        frequency = C / data.spectral_axis.values[:3] * 1e6
+        np.testing.assert_allclose(frequency, np.ravel(windows), rtol=1e-12)
+        np.testing.assert_allclose(data.visibility, model(data, 1.0), atol=1e-5)
+
+    def test_rising_and_falling_windows(self, tmp_path: Path) -> None:
+        falling = (245.5e9, 245.0e9, 244.5e9, 244.0e9)
+        for number, windows in enumerate(((*ALMA_BAND, falling), (falling, *ALMA_BAND))):
+            path, *_ = write_casa(tmp_path / f"{number}.uvfits", windows)
+            data = read_uvtable(path, stokes="I", conjugate=True)
+            frequency = C / data.spectral_axis.values[:8] * 1e6
+            np.testing.assert_allclose(frequency, np.ravel(windows), rtol=1e-12)
+            np.testing.assert_allclose(data.visibility, model(data, 1.0), atol=1e-5)
+
+    def test_padding_and_flags_are_masked(self, tmp_path: Path) -> None:
+        weights = np.full((30, 1, 1, 2, 4, 2), 25.0)
+        weights[::2, 0, 0, 1] = 0.0  # a window that was not observed then: padwithflags
+        weights[1, 0, 0, 0, 2] = -25.0  # a flagged channel
+        weights[3, 0, 0, 0, 1, 1] = -25.0  # one flagged hand
+        windows = (*ALMA_BAND, (244.0e9, 244.5e9, 245.0e9, 245.5e9))
+        path, *_ = write_casa(tmp_path / "v.uvfits", windows, weights=weights)
+        data = read_uvtable(path, stokes="I", conjugate=True)
+        assert data.meta["n_flagged"] == 15 * 4 + 1
+        good = ~data.mask
+        flux = np.ones(good.size)
+        flux[3 * 8 + 1] = PRODUCTS[-5].real  # XX alone
+        np.testing.assert_allclose(
+            data.visibility[good], (flux * model(data, 1.0))[good], atol=1e-5
+        )
+        assert data.uncertainty[3 * 8 + 1] == pytest.approx(0.2)

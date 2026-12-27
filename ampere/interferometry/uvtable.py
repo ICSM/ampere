@@ -928,8 +928,9 @@ def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool | None) -> V
                 f"in CASA and export one per file."
             )
         axis = dims["FREQ"][0]
-        offsets, widths = _if_setup(file, hdus, data, n_if, float(header.get(f"CDELT{axis}", 1.0)))
         pixels = np.arange(n_freq) + 1.0 - float(header.get(f"CRPIX{axis}", 1.0))
+        cdelt = float(header.get(f"CDELT{axis}", 1.0))
+        offsets, widths = _if_setup(file, hdus, data, n_if, cdelt, one_channel=not pixels.any())
         channel_freqs = (
             float(header.get(f"CRVAL{axis}", 0.0))
             + offsets[:, np.newaxis]
@@ -1000,7 +1001,7 @@ def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool | None) -> V
 
 
 def _if_setup(
-    file: Path, hdus: fits.HDUList, data: Any, n_if: int, cdelt: float
+    file: Path, hdus: fits.HDUList, data: Any, n_if: int, cdelt: float, *, one_channel: bool
 ) -> tuple[np.ndarray, np.ndarray]:
     """The frequency offset and channel width of each IF, from the ``AIPS FQ`` table."""
     selections = _parameter(data, "FREQSEL")
@@ -1031,6 +1032,9 @@ def _if_setup(
             f"read_uvtable: {file.name}'s AIPS FQ table gives {offsets.size} IF frequencies for "
             f"{n_if} IFs."
         )
+    if one_channel:
+        # No direction to tell; CASA's SIDEBAND is arbitrary for one channel (ALMA).
+        return offsets, np.full(n_if, cdelt)
     return offsets, _if_widths(file, rows, n_if, cdelt)
 
 
