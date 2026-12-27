@@ -231,7 +231,8 @@ def read_uvtable(
     **UVFITS.** One sample per random group, IF and channel. Frequencies are in
     hertz unless a ``CUNIT`` card, or the unit of an ``AIPS FQ`` column, says kHz,
     MHz, GHz or THz; any other unit is refused, and so is a channel outside 3 MHz to
-    3000 THz. Each IF's channels
+    3000 THz. Several IFs all at one frequency are refused, whatever the telescope:
+    their own frequencies may have been lost on export. Each IF's channels
     are spaced by its own ``CH WIDTH`` from the ``AIPS FQ`` table, signed; a table
     whose width and ``SIDEBAND`` leave the direction unclear is refused, as are
     ``UU-L``/``VV-L`` parameters (wavelengths, not seconds). Autocorrelations
@@ -1329,16 +1330,18 @@ def _if_setup(
                     f"and its AIPS FQ column {name} states no unit, so which one it is in cannot "
                     f"be told. Give that column a unit (TUNIT)."
                 )
-    if n_if > 1 and telescope.upper() in ("IRAM PDB", "IRAM_PDB") and not offsets.any():
-        raise UVTableError(
-            f"read_uvtable: {file.name} gives all {n_if} IFs the same frequency, as CASA's "
-            f"exportuvfits does for {telescope}, so theirs are lost. Export one spectral window "
-            f"per file (spw=)."
-        )
     if offsets.size != n_if:
         raise UVTableError(
             f"read_uvtable: {file.name}'s AIPS FQ table gives {offsets.size} IF frequencies for "
             f"{n_if} IFs."
+        )
+    if n_if > 1 and (offsets == offsets[0]).all():
+        # Windows truly tuned alike look the same as ones whose frequencies were lost.
+        raise UVTableError(
+            f"read_uvtable: {file.name} (telescope {telescope or 'not stated'}) gives all {n_if} "
+            f"IFs the same frequency. CASA's exportuvfits writes that for the IRAM PdBI whatever "
+            f"the frequencies were, so they cannot be trusted. Export one spectral window per "
+            f"file (spw=)."
         )
     if one_channel:
         # No direction to tell; CASA's SIDEBAND is arbitrary for one channel (ALMA).

@@ -652,7 +652,9 @@ The prediction side is the same as above:
 * **Spectral windows** become IFs in the order of the measurement set, each with
   its own frequencies. CASA itself refuses windows with different channel counts
   or widths: export those one per file (``spw="2"``). A file written with
-  ``combinespw=False`` and more than one window is refused here. Windows observed
+  ``combinespw=False`` and more than one window is refused here, and so is one whose
+  IFs all have the same frequency, because CASA writes that for the IRAM PdBI when it
+  has lost the real ones: export those one per file as well. Windows observed
   at different times should also go one per file: ``padwithflags=True`` combines
   them, but where one tuning takes over from another CASA can write the first row
   of the new one twice, the second time at the ``(u, v)`` of the row before. For telescopes
