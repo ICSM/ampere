@@ -38,6 +38,7 @@ import astropy.units as astropy_units
 import numpy as np
 
 from ampere.core import (
+    FixedCovarianceNoise,
     GPSolver,
     Kernel,
     Model,
@@ -809,6 +810,14 @@ class ConformanceBackend(Protocol):
         backend on which ``sigma_eff² = (scale·sigma_data)² + jitter²`` means
         something else. ``None`` (the default) registers no such parameter,
         which is what every row written before this keyword existed asks for.
+        """
+
+    def fixed_covariance_noise(self, matrix: Any, **declaration: Any) -> FixedCovarianceNoise:
+        """This backend's ``FixedCovarianceNoise`` over *matrix* (**W8.16**).
+
+        *declaration* is ``family=`` and ``n_realisations=``, passed through. The
+        rows also add the result to :meth:`gp_noise`'s, so the two must come
+        from one backend.
         """
 
     def joint_gp_noise(

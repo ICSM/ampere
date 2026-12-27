@@ -69,6 +69,7 @@ from ampere.backends.reference import (
 )
 from ampere.core import DenseGP as _CoreDenseGP
 from ampere.core import HilbertSpaceGP as _CoreHilbertSpaceGP
+from ampere.core import FixedCovarianceNoise as _CoreFixedCovarianceNoise
 from ampere.core import GaussianProcessNoise as _CoreGaussianProcessNoise
 from ampere.core import JointGaussianProcessNoise as _CoreJointGaussianProcessNoise
 from ampere.core import IndependentNoise as _CoreIndependentNoise
@@ -116,6 +117,7 @@ __all__ = [
     "MIRROR_ASTROMETRY",
     "MIRROR_INTERFEROMETRY",
     "DenseGP",
+    "FixedCovarianceNoise",
     "GaussianProcessNoise",
     "IndependentNoise",
     "JointGaussianProcessNoise",
@@ -414,6 +416,12 @@ class GaussianProcessNoise(_CoreGaussianProcessNoise):
     BACKEND: ClassVar[str] = BACKEND
 
 
+class FixedCovarianceNoise(_CoreFixedCovarianceNoise):
+    """The given-covariance component, declared as this backend's (W8.16)."""
+
+    BACKEND: ClassVar[str] = BACKEND
+
+
 class JointGaussianProcessNoise(_CoreJointGaussianProcessNoise):
     """The joint noise composition, declared as this backend's (W5.9)."""
 
@@ -545,6 +553,10 @@ class MirrorBackend(ReferenceBackend):
 
     def gp_noise(self, kernel: Kernel, solver: GPSolver, *, jitter: Any = None) -> NoiseModel:
         return GaussianProcessNoise(kernel, solver, jitter=jitter)
+
+    def fixed_covariance_noise(self, matrix: Any, **declaration: Any) -> FixedCovarianceNoise:
+        # W8.16 -- appended.
+        return FixedCovarianceNoise(matrix, **declaration)
 
     def joint_gp_noise(
         self,

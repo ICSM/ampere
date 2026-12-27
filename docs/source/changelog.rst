@@ -56,6 +56,13 @@ Unreleased
   engines keep the optimiser's start there. At the upper end of such a box the
   flagged zone is wider than before.
 
+* **A covariance you already have.** ``FixedCovarianceNoise(matrix)`` takes a
+  given covariance over a dataset's samples, full or block-diagonal, as its
+  noise model on every backend, alone or added to a ``GaussianProcessNoise``
+  with ``+``. ``family="student_t", n_realisations=N`` is for a covariance
+  estimated from a finite sample; beside independent errors that density is a
+  moment-matched approximation, and with a Gaussian process it is refused. See :doc:`sed_composition`.
+
 1.0.0b2 — the second beta
 -------------------------
 

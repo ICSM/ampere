@@ -935,7 +935,7 @@ def _decomposition_of(problem: FittingProblem, label: str) -> str:
         )
     if problem.datasets.group_of(label) is not None:
         return JOINT_DECOMPOSITION
-    if isinstance(likelihood.noise, GaussianProcessNoise):
+    if likelihood.noise.CORRELATED:  # a GP, or a FixedCovarianceNoise (W8.16)
         return CONDITIONAL_LOO_DECOMPOSITION
     return FACTORISED_DECOMPOSITION
 

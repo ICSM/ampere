@@ -98,6 +98,7 @@ from .exceptions import (
     TransformationError,
     TyingError,
 )
+from .fixed_covariance import FixedCovarianceNoise
 from .likelihood import (
     DTYPE,
     SHO,
@@ -370,6 +371,7 @@ __all__ = [
     "Failure",
     "FailureReason",
     "FittingProblem",
+    "FixedCovarianceNoise",
     "ForeignDerivativeError",
     "ForeignFunction",
     "ForeignModel",

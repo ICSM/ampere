@@ -133,6 +133,7 @@ from ampere.core import (
     ComplexGaussianFamily,
     FittingProblem,
     GaussianFamily,
+    FixedCovarianceNoise,
     GaussianProcessNoise,
     IndependentNoise,
     LikelihoodFamily,
@@ -311,7 +312,25 @@ _TWINNED_FAMILIES: dict[str, type[LikelihoodFamily]] = {
 #: realised density would quietly use the base quadrature instead — a different
 #: likelihood from the contract path's, arrived at without a word. See
 #: :meth:`_LoweredDataset._check_noise_surface`.
-_TRANSCRIBED_SIGMA = (IndependentNoise.sigma, GaussianProcessNoise.sigma)
+_TRANSCRIBED_SIGMA = (
+    IndependentNoise.sigma,
+    GaussianProcessNoise.sigma,
+    FixedCovarianceNoise.sigma,
+)
+
+
+def _retained_samples(dataset: Any) -> np.ndarray:
+    """Which samples *dataset* scores: flat, ``True`` where retained.
+
+    The effective mask, resolved once at composition: ``Dataset`` takes the
+    union of the observed and predicted masks there and forbids a
+    parameter-dependent one, so which samples are retained is a fact about the
+    problem rather than about theta and can be a constant here.
+    """
+    excluded = dataset.effective_mask
+    if excluded is None:
+        excluded = ~np.asarray(dataset.observed.valid, dtype=bool).ravel()
+    return ~np.asarray(excluded, dtype=bool).ravel()
 
 
 class _LoweredDataset:
@@ -380,41 +399,48 @@ class _LoweredDataset:
         self.latent_name: str | None = (
             None if dataset.latent is None else dataset.latent.parameter.name
         )
-        correlated = bool(getattr(self.noise, "CORRELATED", False))
-        if correlated and getattr(self.noise.solver, "BACKEND", "reference") != BACKEND:
+        composable = (IndependentNoise, GaussianProcessNoise, FixedCovarianceNoise)
+        if not isinstance(self.noise, composable):
             raise _refuse(
-                type(self.noise.solver).__name__,
-                f"dataset {label!r} uses the {type(self.noise.solver).__name__} solver, which is "
+                type(self.noise).__name__,
+                f"dataset {label!r} uses a noise model this backend does not know how to "
+                f"compose natively.",
+            )
+        correlated = bool(getattr(self.noise, "CORRELATED", False))
+        self.retain = _retained_samples(dataset)
+        # What an evaluation calls: the noise model's solver, carrying a fixed
+        # covariance on the retained samples where one is declared (W8.16).
+        self.solver: Any = (
+            self.noise.solver_for(dataset.observed, self.retain) if correlated else None
+        )
+        if correlated and getattr(self.solver, "BACKEND", "reference") != BACKEND:
+            raise _refuse(
+                type(self.solver).__name__,
+                f"dataset {label!r} uses the {type(self.solver).__name__} solver, which is "
                 f"not this backend's. A torch problem whose GP solve ran in numpy would not be "
                 f"differentiable; pass ampere.backends.torch.DenseGP or "
                 f"ampere.backends.torch.QuasisepGP.",
             )
-        if correlated and not hasattr(self.noise.solver, "log_marginal_likelihood_native"):
+        if correlated and not hasattr(self.solver, "log_marginal_likelihood_native"):
             raise _refuse(
-                type(self.noise.solver).__name__,
-                f"dataset {label!r} uses the {type(self.noise.solver).__name__} solver, which "
+                type(self.solver).__name__,
+                f"dataset {label!r} uses the {type(self.solver).__name__} solver, which "
                 f"declares this backend but has no `log_marginal_likelihood_native` -- the "
                 f"non-raising, differentiable surface a realised density needs (inference.md "
                 f"§10a). A user-written solver joins the native path by supplying it.",
             )
         if self.latent_name is not None and not callable(
-            getattr(self.noise.solver, "latent_transform_native", None)
+            getattr(self.solver, "latent_transform_native", None)
         ):
             raise _refuse(
-                type(self.noise.solver).__name__,
+                type(self.solver).__name__,
                 f"dataset {label!r} declares a latent GP, but the "
-                f"{type(self.noise.solver).__name__} solver has no `latent_transform_native` -- "
+                f"{type(self.solver).__name__} solver has no `latent_transform_native` -- "
                 f"the non-raising, differentiable form of `f = L(theta) z`. Since W2.14 the "
                 f"contract path applies that transform on every latent evaluation, so a "
                 f"realisation without it would disagree with its own oracle and would give the "
                 f"kernel hyperparameters no gradient. A user-written solver joins the latent "
                 f"path by supplying it.",
-            )
-        if not isinstance(self.noise, (IndependentNoise, GaussianProcessNoise)):
-            raise _refuse(
-                type(self.noise).__name__,
-                f"dataset {label!r} uses a noise model this backend does not know how to "
-                f"compose natively.",
             )
         self._check_noise_surface()
         self.correlated = correlated
@@ -428,14 +454,6 @@ class _LoweredDataset:
         self.gp_marginal = correlated and self.likelihood.family.ANALYTIC_WITH_GP
 
         observed = dataset.observed
-        # The effective mask, resolved once at composition: Dataset takes the
-        # union of the observed and predicted masks there and forbids a
-        # parameter-dependent one, so which samples are retained is a fact
-        # about the problem rather than about theta and can be a constant here.
-        excluded = dataset.effective_mask
-        if excluded is None:
-            excluded = ~np.asarray(observed.valid, dtype=bool).ravel()
-        self.retain = ~np.asarray(excluded, dtype=bool).ravel()
         # Complex data stay complex (W2.4 slice 3). ``dtype=float`` here was
         # what made ``complex_gaussian`` unreachable, and it would not have
         # failed loudly if it had been reached: numpy 2.5 *warns*
@@ -493,7 +511,11 @@ class _LoweredDataset:
                 np.asarray(observed.uncertainty, dtype=float).ravel()[self.retain], device=device
             )
         )
-        if self.gp_marginal and self.likelihood.family.REQUIRES_UNCERTAINTY:
+        if self.uncertainty is None and self.noise.fixed_covariance is not None:
+            # W8.16: the matrix may be the whole of the measurement error, and
+            # then the diagonal is zero rather than undefined.
+            self.uncertainty = _tensor(np.zeros(int(self.retain.sum())), device=device)
+        elif self.gp_marginal and self.likelihood.family.REQUIRES_UNCERTAINTY:
             self._check_gp_uncertainty(observed, label)
         # Which samples are limits is a fact about the data, so the three
         # groups are resolved once here rather than per evaluation. A limit on
@@ -741,7 +763,7 @@ class _LoweredDataset:
         block = self._dataset_values(routed).get(LATENT_COMPONENT, {})
         whitened = _tensor(block[self.latent_name], device=self.device).reshape(-1)
         kernel = self._kernel()
-        return self.noise.solver.latent_transform_native(
+        return self.solver.latent_transform_native(
             kernel,
             self.observed_coordinates,
             whitened,
@@ -794,6 +816,14 @@ class _LoweredDataset:
                 "censoring",
                 f"dataset {self.label!r} declares limits on retained samples, which blocks "
                 f"observation drawing on every backend.",
+            )
+        fixed = self.noise.fixed_covariance
+        if fixed is not None and fixed.family == "student_t":
+            return _refuse(
+                "student_t",
+                f"dataset {self.label!r}'s FixedCovarianceNoise is a Student-t, whose draw mixes "
+                f"the whole vector by one chi-square variate per block; that is drawn on the "
+                f"numpy path.",
             )
         if self.latent_name is not None and family.NAME not in ("poisson", "von_mises"):
             return _refuse(
@@ -947,7 +977,7 @@ class _LoweredDataset:
             # the parts, whose modulus statistics the density does not score.
             whitened = torch.stack([normals[0], normals[1]], dim=-1)
             correlated = self._gp_realisation(values, whitened)
-            stabiliser = float(getattr(self.noise.solver, "jitter", 0.0) or 0.0)
+            stabiliser = float(getattr(self.solver, "jitter", 0.0) or 0.0)
             scale = sigma if not stabiliser else torch.sqrt(sigma**2 + stabiliser**2)
             independent = torch.stack([normals[2], normals[3]], dim=-1)
             components = correlated + scale.unsqueeze(-1) * independent
@@ -955,7 +985,7 @@ class _LoweredDataset:
         realisation = predicted
         if self.correlated:
             realisation = realisation + self._gp_realisation(values, normals[0])
-            stabiliser = float(getattr(self.noise.solver, "jitter", 0.0) or 0.0)
+            stabiliser = float(getattr(self.solver, "jitter", 0.0) or 0.0)
             if stabiliser:
                 floor = torch.full_like(normals[1], stabiliser)
                 sigma = floor if sigma is None else torch.sqrt(sigma**2 + floor**2)
@@ -1094,7 +1124,7 @@ class _LoweredDataset:
     def _gp_realisation(self, values: Mapping[str, Any], whitened: torch.Tensor) -> torch.Tensor:
         """``L(θ) z``, from the solver's own native whitening transform."""
         kernel = self._kernel()
-        return self.noise.solver.latent_transform_native(
+        return self.solver.latent_transform_native(
             kernel,
             self.observed_coordinates,
             whitened,
@@ -1136,7 +1166,7 @@ class _LoweredDataset:
                 else sigma**2
             )
             kernel = self._kernel()
-            value = self.noise.solver.log_marginal_likelihood_native(
+            value = self.solver.log_marginal_likelihood_native(
                 kernel,
                 self.observed_coordinates,
                 residual,

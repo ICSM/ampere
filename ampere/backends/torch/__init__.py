@@ -259,6 +259,7 @@ from .noise import (
     GaussianProcessNoise,
     IndependentNoise,
     # W5.9 -- joint noise over a tuple of channels.
+    FixedCovarianceNoise,
     JointGaussianProcessNoise,
 )
 from .parameters import LoweredParameters, TorchParameterSpace
@@ -293,6 +294,7 @@ __all__ = [
     "DenseGP",
     "DistributedSharder",
     "EpochSample",
+    "FixedCovarianceNoise",
     "ForeignFunction",
     "ForeignModel",
     "FourierSample",

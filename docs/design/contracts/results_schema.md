@@ -336,7 +336,9 @@ ampere.core.exceptions.SchemaError: Spectrum requires its 'spectral_axis' coordi
 arbitrary order. It sorts, carrying uncertainties, mask and extra coordinates
 along with the permutation — a per-sample label left in declaration order
 while its sample moved would be a silent misalignment; duplicates still
-raise.
+raise. When the sort moved anything, `meta["sort_order"]` keeps the permutation
+(sample `i` was sample `order[i]` of the input; *Added W8.16*), for what is
+indexed by sample but held outside the container, such as a covariance matrix.
 
 ```pycon
 >>> tidy = Spectrum.from_unsorted(
