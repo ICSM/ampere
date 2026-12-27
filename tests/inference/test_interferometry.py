@@ -48,7 +48,7 @@ import importlib
 import math
 import pathlib
 import sys
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 
 import numpy as np
 import pytest
@@ -612,11 +612,18 @@ SBI_BUDGET = 1200
 SBI_EPOCHS = 300
 SBI_DRAWS = 200
 
-#: ``sbi``'s own floor for ``check_sbc`` and ``run_tarp``: both warn below a
-#: hundred. Re-conditioning an amortised posterior is free, so the whole check
-#: costs one simulation batch beside the fit's own.
-CALIBRATION_COUNT = 100
+#: Enough simulations for the calibration statistics to say something about the
+#: network rather than about their own noise: at ``sbi``'s floor of a hundred,
+#: the area-to-curve of an *exact* posterior scatters by 0.02, at a thousand by
+#: 0.005. Re-conditioning is free, so this costs a few seconds beside a fit.
+CALIBRATION_COUNT = 1000
 CALIBRATION_DRAWS = 100
+
+#: The calibration rows take the median over this many fits. About one training
+#: in ten fails outright at this budget (a posterior two to three times too
+#: wide), whatever the code does; the median of three meets two such fits too
+#: often, and a larger budget was measured to be no better.
+SBI_FITS = 5
 
 
 class _Narrowed:
@@ -645,18 +652,74 @@ class _Narrowed:
         return self._squeeze(self.inner.sample(sample_shape, x=x, **kwargs))
 
 
-@pytest.fixture(scope="module")
-def npe_engine(problem: Any) -> Any:
+class _CalibrationStatistics(NamedTuple):
+    #: Per parameter, the mean SBC rank as a fraction of the draws: 0.5 is unbiased.
+    mean_rank: np.ndarray
+    #: Per parameter, the ranks' standard deviation in units of a uniform's:
+    #: above one is over-confident, below one is under-confident.
+    spread: np.ndarray
+    #: TARP's area-to-curve: 0 is calibrated, negative is over-confident.
+    atc: float
+
+
+def _median_statistics(calibrations: list[Any]) -> _CalibrationStatistics:
+    """Each statistic's median over the fits, parameter by parameter."""
+    ranks = [
+        np.asarray(each["ranks"].values) / int(each.attrs["ampere_calibration_posterior_draws"])
+        for each in calibrations
+    ]
+    return _CalibrationStatistics(
+        mean_rank=np.median([each.mean(axis=0) for each in ranks], axis=0),
+        spread=np.median([each.std(axis=0) * math.sqrt(12.0) for each in ranks], axis=0),
+        atc=float(
+            np.median([float(each.attrs["ampere_calibration_tarp_atc"]) for each in calibrations])
+        ),
+    )
+
+
+def _assert_calibrated(calibrations: list[Any]) -> None:
+    """Unbiased, the right width, and jointly covering, in the median fit.
+
+    ``tests/inference/test_sbi.py``'s ``_assert_calibrated`` says why these
+    three effect sizes and not the KS p-values, ``c2st_ranks`` or TARP's own
+    p-value. The limits are three times the scatter of single sound fits at
+    this budget, measured on 44 fits, rounded up, and no tighter than that
+    helper's. They reject a posterior of half the right width and one shifted
+    by its own width.
+    """
+    statistics = _median_statistics(calibrations)
+    each = [_median_statistics([one]) for one in calibrations]
+    assert np.all(np.abs(statistics.mean_rank - 0.5) < 0.15), (statistics, each)
+    assert np.all((statistics.spread > 0.75) & (statistics.spread < 1.25)), (statistics, each)
+    assert abs(statistics.atc) < 0.05, (statistics, each)
+
+
+def _npe_engine(kit: Kit, seed_offset: int = 0) -> Any:
     from ampere.inference import SBIEngine
 
+    problem = source.two_dataset_problem(kit.backend, kit.itf, seed_offset=seed_offset)
     engine = SBIEngine(problem, method="npe", budget=SBI_BUDGET, layout="set", embedding="set")
     engine.run(draws=SBI_DRAWS, training={"max_num_epochs": SBI_EPOCHS})
     return engine
 
 
 @pytest.fixture(scope="module")
-def calibration(npe_engine: Any) -> Any:
-    return npe_engine.calibrate(count=CALIBRATION_COUNT, posterior_draws=CALIBRATION_DRAWS)
+def npe_engine(kit: Kit) -> Any:
+    return _npe_engine(kit)
+
+
+@pytest.fixture(scope="module")
+def npe_engines(kit: Kit, npe_engine: Any) -> list[Any]:
+    """The same fit at :data:`SBI_FITS` problem seeds; ``npe_engine`` is the first."""
+    return [npe_engine, *(_npe_engine(kit, offset) for offset in range(1, SBI_FITS))]
+
+
+@pytest.fixture(scope="module")
+def calibrations(npe_engines: list[Any]) -> list[Any]:
+    return [
+        engine.calibrate(count=CALIBRATION_COUNT, posterior_draws=CALIBRATION_DRAWS)
+        for engine in npe_engines
+    ]
 
 
 @pytest.mark.sbi_training
@@ -684,40 +747,27 @@ class TestSBIOnVisibilitiesAndClosurePhases:
         assert npe_engine.encoding.labels == ("vis", "t3")
         assert npe_engine.encoding.complex_columns is True
 
-    def test_the_trained_posterior_passes_the_coverage_check(self, calibration: Any) -> None:
+    def test_the_trained_posterior_passes_the_coverage_check(self, calibrations: list[Any]) -> None:
         """The acceptance row: **calibrated** at the smoke budget.
 
-        TARP is the statistic quoted, because it is the *joint* coverage
+        TARP is among the statistics because it is the *joint* coverage
         diagnostic and the marginal rank histograms cannot stand in for it: a
         posterior correct in each margin and wrong in their correlation passes
-        SBC and fails TARP. Measured here (torch, seed fixed): expected-coverage
-        area-to-curve +0.034 against a nominal zero, its KS p-value 0.997, the
-        coverage curve 0.63 and 0.69 at the nominal 0.68, and the C2ST between
-        the SBC ranks and a uniform baseline 0.54 and 0.52 where 0.5 is
-        "indistinguishable".
-
-        The marginal SBC KS p-values are **not** given a 0.05 threshold here, and
-        that is deliberate rather than a weakening: at a hundred simulations and
-        a hundred draws they are 0.06 and 0.68 at this budget and 0.02 at a third
-        of it, so a 0.05 gate would be a row about the training budget and the
-        seed. The floor below catches a *catastrophically* non-uniform rank
-        histogram, and the C2ST — which is stable across every budget measured —
-        carries the uniformity claim.
+        SBC and fails TARP. Read as effect sizes over the median of five fits:
+        a single fit misses the limits at about one seed in ten, mostly by a
+        failed training, and rounding alone (another CPU, another thread
+        count) draws again from that distribution. The median missed at none
+        of 20 fresh seeds; from their hundred fits it would at about one in
+        two hundred.
         """
-        assert calibration.sizes["simulation"] == CALIBRATION_COUNT
-        ranks = np.asarray(calibration["ranks"].values)
-        assert ranks.min() >= 0 and ranks.max() <= CALIBRATION_DRAWS
-        assert float(np.max(calibration["c2st_ranks"].values)) < 0.7
-        assert float(np.min(calibration["ks_pvalue"].values)) > 0.005
-        assert abs(float(calibration.attrs["ampere_calibration_tarp_atc"])) < 0.08
-        assert float(calibration.attrs["ampere_calibration_tarp_ks_pvalue"]) > 0.05
-        levels = np.asarray(calibration.coords["level"].values)
-        curve = np.asarray(calibration["coverage"].values)
-        for index in range(curve.shape[1]):
-            assert abs(float(np.interp(0.68, levels, curve[:, index])) - 0.68) < 0.12
+        for calibration in calibrations:
+            assert calibration.sizes["simulation"] == CALIBRATION_COUNT
+            ranks = np.asarray(calibration["ranks"].values)
+            assert ranks.min() >= 0 and ranks.max() <= CALIBRATION_DRAWS
+        _assert_calibrated(calibrations)
 
     def test_the_calibration_records_the_layout_it_was_packed_under(
-        self, calibration: Any, npe_engine: Any
+        self, calibrations: list[Any], npe_engine: Any
     ) -> None:
         """The one thing that could go silently wrong on a complex problem.
 
@@ -727,22 +777,30 @@ class TestSBIOnVisibilitiesAndClosurePhases:
         modulus median, so the difference would be real — and would then report a
         different network as calibrated.
         """
+        calibration = calibrations[0]
         assert calibration.attrs["ampere_calibration_route"] == "sbi"
         assert calibration.attrs["ampere_calibration_encoding_hash"] == npe_engine.encoding.hash
         assert calibration.attrs["ampere_calibration_parameterisation"] == "unconstrained"
 
     def test_a_temperature_scaled_posterior_fails_the_same_check(
-        self, npe_engine: Any, calibration: Any
+        self, npe_engines: list[Any], calibrations: list[Any]
     ) -> None:
-        """The arm that proves the check can fail — same engine, same batch size."""
-        narrowed = npe_engine.calibrate(
-            count=CALIBRATION_COUNT,
-            posterior_draws=CALIBRATION_DRAWS,
-            posterior=_Narrowed(npe_engine.posterior),
+        """The arm that proves the check can fail — same engines, same batch size."""
+        narrowed = _median_statistics(
+            [
+                engine.calibrate(
+                    count=CALIBRATION_COUNT,
+                    posterior_draws=CALIBRATION_DRAWS,
+                    posterior=_Narrowed(engine.posterior),
+                )
+                for engine in npe_engines
+            ]
         )
-        assert float(np.min(narrowed["ks_pvalue"].values)) < 0.01
+        assert np.all(narrowed.spread > 1.25), narrowed
         # Under-dispersion is a *negative* area-to-curve in TARP's convention.
-        assert float(narrowed.attrs["ampere_calibration_tarp_atc"]) < -0.05
+        # The limit is half of what a posterior this narrow measures (-0.09).
+        assert narrowed.atc < -0.04, narrowed
+        assert narrowed.atc < _median_statistics(calibrations).atc
 
 
 # ---------------------------------------------------------------------------
