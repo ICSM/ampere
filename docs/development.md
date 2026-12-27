@@ -138,9 +138,10 @@ dispatching agents. Agents themselves should start from `AGENTS.md`.
     item's scope to touch test budgets. `dev`'s own `typecheck` job is
     unchanged (it already ran on its own).
   - **W4.10 — path gating.** A `changes` job runs first and computes, from
-    a pull request's changed files, which of six buckets are touched —
+    the changed files, which of seven flags are set —
     `run_dev`, `run_torch`, `run_jax`, `run_sbi`, `run_nested`
-    (W5.14), `run_docs` — using
+    (W5.14), `run_docs`, `run_doctests` (the `core` group alone, for the
+    pages' examples) — using
     `.github/scripts/path_filters.py` as the single executable source of
     the rule table (reproduced as a comment at the top of `ci.yml` and
     below). Every job in the workflow always runs; a bucket controls
@@ -150,10 +151,17 @@ dispatching agents. Agents themselves should start from `AGENTS.md`.
     `on.push.paths`/`on.pull_request.paths` filter would produce (the
     workflow never triggers at all on an unaffected PR, so a required
     check named in branch protection never gets a status and the merge
-    button hangs waiting for it). Push to master, `workflow_dispatch` and
-    `schedule` runs are never gated — path gating only narrows a
-    *pull_request* diff's turnaround time, never what lands on master or
-    what a human explicitly asked to run.
+    button hangs waiting for it; a job-level `if:` has the same fault for a
+    matrix job, which reports under its unexpanded name when skipped).
+
+    A **push to master** is narrowed in one case only (Peter, 2026-12-26):
+    every path in the push is in the two documentation rows below, the
+    repository prose and `docs/source/**`. Any other push runs everything,
+    as does every tag, `workflow_dispatch` and `schedule` run. Each push
+    keeps its own run (the concurrency group carries the commit), so a
+    handoff push no longer cancels the run of the merge before it. **The
+    gate of record of a merge is therefore the run on the merge's own
+    commit**; a green prose-only run above it says nothing about the code.
 
     The path-filter table (buckets are exclusive; a path is classified by
     the first rule that matches — see the script's module docstring for
@@ -170,7 +178,9 @@ dispatching agents. Agents themselves should start from `AGENTS.md`.
     | `examples/sbi/**` | dev, sbi |
     | `examples/interferometry/**` (W4.4, not landed at W4.10 — a marked slot) | dev, torch, jax, sbi (conservative; W4.4 should narrow this to the backend(s) each example file actually exercises) |
     | `examples/**` (remainder), `tests/examples/**` | dev only |
-    | `docs/**`, any `*.md` | dev, docs |
+    | repository prose, an exact allow-list: `AGENTS.md`, `CLAUDE.md`, `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `DEVELOPMENT_PLAN.md`, `SECURITY.md`, `WORK_ITEMS.md`, `docs/{development,handoff-archive,orchestration}.md`, `docs/design/**/*.md` except `docs/design/contracts/**` | nothing beyond the always-on lint and actionlint |
+    | `docs/source/**` | docs, and the `core` group in dev, torch and jax (`tests/core` runs the pages' `pycon` blocks) |
+    | `docs/**` (remainder — the contract pages, whose examples are tests, and scripts), any other `*.md` | dev, docs, and the same `core` groups |
     | anything unrecognised | everything (same as the first row) |
 
     Locally: `python .github/scripts/path_filters.py --paths <files...>`

@@ -16,7 +16,8 @@ Usage
 In CI (``ci.yml``'s ``changes`` job)::
 
     python .github/scripts/path_filters.py \\
-        --event-name "$EVENT_NAME" --base "$BASE_SHA" --head "$HEAD_SHA" \\
+        --event-name "$EVENT_NAME" --ref "$REF" \\
+        --base "$BASE_SHA" --head "$HEAD_SHA" \\
         --github-output "$GITHUB_OUTPUT"
 
 Locally, against a synthetic diff (this is the acceptance evidence for
@@ -100,8 +101,26 @@ matches it):
               exercises rather than widen it further.
   EXAMPLES -- ``examples/**`` (anything not caught above),
               ``tests/examples/**``. Runs dev only.
-  DOCS     -- ``docs/**``, any ``*.md`` file anywhere. Runs dev and the
-              docs build.
+  PROSE    -- the repository's own prose, which no test, build or job
+              reads: an exact list of root files (``AGENTS.md``,
+              ``CLAUDE.md``, ``CODE_OF_CONDUCT.md``, ``CONTRIBUTING.md``,
+              ``DEVELOPMENT_PLAN.md``, ``SECURITY.md``, ``WORK_ITEMS.md``),
+              ``docs/{development,handoff-archive,orchestration}.md``, and
+              ``docs/design/**/*.md`` **except** ``docs/design/contracts/**``.
+              Runs nothing beyond the always-on lint and actionlint jobs.
+              This is an allow-list: a new prose file runs the heavier
+              DOCS row until somebody adds it here.
+              ``tests/core/test_path_filters.py`` fails if a test names one
+              of these files.
+  SITE     -- ``docs/source/**``, the published pages. Runs the docs build
+              and the doctest legs: ``tests/core/test_spec_doctests.py``
+              executes every ``.. code-block:: pycon`` of
+              ``docs/source/*.rst``, some of them only where torch (or jax)
+              is installed, so the ``core`` group runs in dev, torch and jax.
+  DOCS     -- the rest of ``docs/**`` and any other ``*.md``: the contract
+              pages (every example in them is a test), ``README.md`` (the
+              distribution's metadata), the harvested scripts. Runs dev,
+              the doctest legs and the docs build.
   OTHER    -- anything not matched above (root files with no extension,
               etc.) -- an unrecognised path is exactly the case this table
               cannot afford to get wrong, so it is treated like CORE and
@@ -117,14 +136,25 @@ matches it):
 ``run_jax``    = CORE | JAX | EX_IFM | BLACKJAX | OTHER
 ``run_sbi``    = CORE | TORCH | EX_SBI | EX_IFM | OTHER
 ``run_nested`` = CORE | NESTED | OTHER
-``run_docs``   = CORE | DOCS | OTHER
+``run_docs``   = CORE | SITE | DOCS | OTHER
+``run_doctests`` = CORE | SITE | DOCS | OTHER (the ``core`` group alone, in
+                 dev, torch and jax, where the leg's own flag is not set)
 
-Non-pull_request events (push to master, workflow_dispatch, schedule) and
-any failure to compute a diff (missing base/head, git error, or a genuinely
-empty diff) fall back to "everything", by design -- see the module
-docstring's "Safety" note below repeated at the call site. Path gating only
-narrows *pull_request* runs; a push to master (post-merge confidence) and
-the weekly/manual runs always exercise every leg.
+Pushes
+------
+A push to ``master`` is narrowed in one case only: **every** path it changes
+is PROSE or SITE. Anything else in the push -- one line of code, a merge that
+brings code in, an unrecognised path -- runs everything, as every push did
+before. The diff is ``github.event.before..github.sha``, i.e. all the commits
+of the push and not just its last. That is sound only because each push to
+``master`` keeps its own run: ``ci.yml``'s concurrency group includes the
+commit for a push, so a prose-only push cannot cancel the run of the code
+pushed before it and then report green without having tested it.
+
+Tag pushes, workflow_dispatch, schedule and any failure to compute a diff
+(missing base/head, a base that is not an ancestor of the head -- a forced
+push -- a git error, or a genuinely empty diff) fall back to "everything", by
+design.
 """
 
 from __future__ import annotations
@@ -171,6 +201,10 @@ SBI_JOBS = ["typecheck (pyrefly, sbi)", *_suite_jobs("sbi")]
 # affordable rather than folding two nested samplers into `dev`.
 NESTED_JOBS = ["typecheck (pyrefly, nested)", *_suite_jobs("nested")]
 DOCS_JOBS = ["docs build"]
+# The documentation's own tests live in the `core` group (see the SITE entry
+# of the module docstring); `needs-torch`/`needs-jax` blocks run only where
+# the library is, hence three environments and not one.
+DOCTEST_JOBS = [f"new-namespace suites ({env}, core)" for env in ("dev", "torch", "jax")]
 # Note: `characterisation suite (with sbi extra)` (sbi-characterisation) is
 # not listed here -- it is never path-gated (see ci.yml's job comment); it
 # keeps its own schedule/workflow_dispatch-only `if:`, independent of this
@@ -185,9 +219,28 @@ DEV_ONLY = "DEV_ONLY"
 EX_SBI = "EX_SBI"
 EX_IFM = "EX_IFM"
 EXAMPLES = "EXAMPLES"
+PROSE = "PROSE"
+SITE = "SITE"
 DOCS = "DOCS"
 OTHER = "OTHER"
 
+#: The buckets a push to master may be narrowed for (module docstring, "Pushes").
+DOCUMENTATION_ONLY = frozenset({PROSE, SITE})
+
+# Allow-list, exact names on purpose: no `*.md` glob, so a file added at the
+# root or directly under docs/ is not skippable until it is listed.
+_PROSE_EXACT = {
+    "AGENTS.md",
+    "CLAUDE.md",
+    "CODE_OF_CONDUCT.md",
+    "CONTRIBUTING.md",
+    "DEVELOPMENT_PLAN.md",
+    "SECURITY.md",
+    "WORK_ITEMS.md",
+    "docs/development.md",
+    "docs/handoff-archive.md",
+    "docs/orchestration.md",
+}
 _CORE_EXACT = {
     "pyproject.toml",
     "pixi.lock",
@@ -261,6 +314,18 @@ def classify(path: str) -> str:
     if posix.startswith("examples/") or posix.startswith("tests/examples/"):
         return EXAMPLES
 
+    # The contract pages are executed as doctests by tests/core and
+    # tests/results: never prose, whatever their suffix.
+    if posix in _PROSE_EXACT or (
+        posix.startswith("docs/design/")
+        and not posix.startswith("docs/design/contracts/")
+        and posix.endswith(".md")
+    ):
+        return PROSE
+
+    if posix.startswith("docs/source/"):
+        return SITE
+
     if posix.startswith("docs/") or posix.endswith(".md"):
         return DOCS
 
@@ -276,7 +341,8 @@ def compute_flags(buckets: set[str]) -> dict[str, bool]:
         "run_jax": bool(buckets & {CORE, JAX, EX_IFM, BLACKJAX, OTHER}),
         "run_sbi": bool(buckets & {CORE, TORCH, EX_SBI, EX_IFM, OTHER}),
         "run_nested": bool(buckets & {CORE, NESTED, OTHER}),
-        "run_docs": bool(buckets & {CORE, DOCS, OTHER}),
+        "run_docs": bool(buckets & {CORE, SITE, DOCS, OTHER}),
+        "run_doctests": bool(buckets & {CORE, SITE, DOCS, OTHER}),
     }
 
 
@@ -293,21 +359,43 @@ def job_list(flags: dict[str, bool]) -> tuple[list[str], list[str]]:
         ("run_docs", DOCS_JOBS),
     )
     for key, jobs in buckets_and_jobs:
-        if flags[key]:
-            running.extend(jobs)
-        else:
-            skipped.extend(jobs)
+        for job in jobs:
+            if flags[key] or (flags["run_doctests"] and job in DOCTEST_JOBS):
+                running.append(job)
+            else:
+                skipped.append(job)
     return running, skipped
 
 
 def git_diff_paths(base: str, head: str) -> list[str]:
+    # `--no-renames`: with rename detection on (git's default), `--name-only`
+    # prints the new name alone, so `ampere/core/x.py` moved under docs/ would
+    # look like a documentation change. `-z`: no quoting of unusual names.
     result = subprocess.run(
-        ["git", "diff", "--name-only", base, head],
+        ["git", "diff", "--name-only", "--no-renames", "-z", base, head],
         capture_output=True,
         text=True,
         check=True,
     )
-    return [line for line in result.stdout.splitlines() if line.strip()]
+    return [path for path in result.stdout.split("\0") if path]
+
+
+def is_ancestor(base: str, head: str) -> bool:
+    """Whether ``base`` is in ``head``'s history (False too if it is not in the clone)."""
+    command = ["git", "merge-base", "--is-ancestor", base, head]
+    return subprocess.run(command, capture_output=True, check=False).returncode == 0
+
+
+def decide(paths: list[str] | None, *, push: bool = False) -> dict[str, bool]:
+    """The flags for a set of changed paths; ``None`` or nothing runs everything."""
+    if not paths:
+        # An empty diff is unusual (an empty commit) and not worth a special
+        # case that skips everything -- run everything rather than nothing.
+        return run_all_flags()
+    buckets = {classify(p) for p in paths}
+    if push and not buckets <= DOCUMENTATION_ONLY:
+        return run_all_flags()
+    return compute_flags(buckets)
 
 
 def run_all_flags() -> dict[str, bool]:
@@ -318,6 +406,7 @@ def run_all_flags() -> dict[str, bool]:
         "run_sbi": True,
         "run_nested": True,
         "run_docs": True,
+        "run_doctests": True,
     }
 
 
@@ -353,8 +442,11 @@ def main() -> int:
         default="",
         help="github.event_name, e.g. pull_request, push, schedule, workflow_dispatch",
     )
-    parser.add_argument("--base", default="", help="base SHA to diff from (pull_request only)")
-    parser.add_argument("--head", default="", help="head SHA to diff to (pull_request only)")
+    parser.add_argument("--ref", default="", help="github.ref; a push is narrowed on master only")
+    parser.add_argument(
+        "--base", default="", help="SHA to diff from: the PR's base, or a push's `before`"
+    )
+    parser.add_argument("--head", default="", help="SHA to diff to")
     parser.add_argument(
         "--stdin",
         action="store_true",
@@ -375,6 +467,9 @@ def main() -> int:
 
     paths: list[str] | None
     reason: str
+    # With --stdin/--paths too, so `--event-name push` shows what a push would do.
+    push = args.event_name == "push"
+    pull_request = args.event_name == "pull_request"
 
     if args.stdin:
         paths = [line.strip() for line in sys.stdin if line.strip()]
@@ -382,10 +477,16 @@ def main() -> int:
     elif args.paths is not None:
         paths = args.paths
         reason = "synthetic diff via --paths"
-    elif args.event_name == "pull_request" and args.base and args.head:
+    elif push and args.ref != "refs/heads/master":
+        paths = None
+        reason = f"push to {args.ref or '(unset)'} -- not master, running everything"
+    elif push and not (args.base and args.head and is_ancestor(args.base, args.head)):
+        paths = None
+        reason = "push whose previous head is unknown or not an ancestor -- running everything"
+    elif (push or pull_request) and args.base and args.head:
         try:
             paths = git_diff_paths(args.base, args.head)
-            reason = f"pull_request diff {args.base[:12]}..{args.head[:12]}"
+            reason = f"{args.event_name} diff {args.base[:12]}..{args.head[:12]}"
         except subprocess.CalledProcessError as exc:
             msg = f"warning: git diff failed ({exc}); falling back to 'everything'"
             print(msg, file=sys.stderr)
@@ -394,18 +495,9 @@ def main() -> int:
     else:
         event = args.event_name or "(unset)"
         paths = None
-        reason = f"event_name={event} -- not a pull_request diff, running everything"
+        reason = f"event_name={event} -- not a diff to narrow, running everything"
 
-    if paths is None:
-        flags = run_all_flags()
-    elif not paths:
-        # An empty diff on a pull_request is unusual (an empty commit) and not
-        # worth a special case that skips everything -- run everything rather
-        # than nothing.
-        flags = run_all_flags()
-    else:
-        buckets = {classify(p) for p in paths}
-        flags = compute_flags(buckets)
+    flags = decide(paths, push=push)
 
     report(paths, flags, reason)
 
