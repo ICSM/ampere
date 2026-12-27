@@ -308,8 +308,7 @@ def _warn_sign(file: Path, *, uvfits: bool) -> None:
     )
     if uvfits:
         message += (
-            " The sign of a CASA exportuvfits file relative to ampere's has not been verified "
-            "against a real file."
+            " A file CASA's exportuvfits wrote also has the opposite sign: it needs conjugate=True."
         )
     warnings.warn(message, UserWarning, stacklevel=3)
 

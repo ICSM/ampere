@@ -668,5 +668,5 @@ class TestSign:
 
     def test_an_unstated_sign_warns_for_uvfits(self, tmp_path: Path) -> None:
         path, _ = write_uvfits(tmp_path / "v.uvfits")
-        with pytest.warns(UserWarning, match="exportuvfits.*not been verified"):
+        with pytest.warns(UserWarning, match=r"exportuvfits wrote.*needs conjugate=True"):
             read_uvtable(path)

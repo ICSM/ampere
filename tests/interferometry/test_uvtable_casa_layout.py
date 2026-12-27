@@ -189,3 +189,25 @@ class TestFlux:
         path, *_ = write_casa(tmp_path / "v.uvfits", origin="AIPSelsewhere")
         with pytest.raises(UVTableError, match="UNCALIB"):
             read_uvtable(path, stokes="XX", conjugate=True)
+
+
+class TestSky:
+    @pytest.mark.parametrize("codes", [(-5, -6), (-5, -6, -7, -8), (-1, -2), (-1, -2, -3, -4)])
+    def test_the_source_is_at_its_offset(self, tmp_path: Path, codes: tuple[int, ...]) -> None:
+        path, *_ = write_casa(tmp_path / "v.uvfits", codes=codes)
+        names = {-1: "RR", -2: "LL", -3: "RL", -4: "LR", -5: "XX", -6: "YY", -7: "XY", -8: "YX"}
+        for code in codes:
+            data = read_uvtable(path, stokes=names[code], conjugate=True)
+            # Conjugating the visibilities conjugates a cross-hand's flux too.
+            want = model(data, np.conj(PRODUCTS[code]))
+            np.testing.assert_allclose(data.visibility, want, atol=1e-5)
+        both = read_uvtable(path, stokes="I", conjugate=True)
+        np.testing.assert_allclose(both.visibility, model(both, 1.0), atol=1e-5)
+        np.testing.assert_allclose(both.uncertainty, 1.0 / np.sqrt(50.0))
+        mirrored = read_uvtable(path, stokes="I", conjugate=False)
+        assert np.abs(mirrored.visibility - model(mirrored, 1.0)).max() > 1.0
+
+    def test_the_warning_says_what_a_casa_file_needs(self, tmp_path: Path) -> None:
+        path, *_ = write_casa(tmp_path / "v.uvfits")
+        with pytest.warns(UserWarning, match="exportuvfits wrote.*needs conjugate=True"):
+            read_uvtable(path, stokes="I")
