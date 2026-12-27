@@ -49,6 +49,12 @@ Unreleased
   from 1252.41 to 1244.84 micron, ATCA 9 mm from 8912.16 to 8873.58, LABOCA from
   872.03 to 869.78. Predicted fluxes are unchanged: the pivot is where a point is
   labelled and plotted.
+* **The at-a-bound check measures a logarithmic box in its logarithm.**
+  :func:`~ampere.inference.saturated_bounds` no longer reports a well-measured
+  value low in a positive box spanning a decade or more (a ``loguniform``
+  scale) as sitting at its bound, so ``optimise`` warns less and the ensemble
+  engines keep the optimiser's start there. At the upper end of such a box the
+  flagged zone is wider than before.
 
 1.0.0b2 — the second beta
 -------------------------
