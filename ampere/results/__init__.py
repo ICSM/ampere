@@ -24,7 +24,8 @@ The contract is ``docs/design/contracts/results.md``. In outline:
     ``results_schema.md`` §17 question 6.
 ``derived``
     The groups a run does *not* store by default (posterior-predictive
-    replicates, signed residuals) and the documented rule for computing them.
+    replicates, signed residuals, noise-free model predictions) and the
+    documented rule for computing them.
 ``diagnostics``
     ``diagnostics.md``'s post-fit families, as numbers rather than pictures:
     family B's separation-binned, permutation-calibrated residual-whiteness
@@ -97,9 +98,11 @@ from .derived import (
     MAX_DERIVED_DRAWS,
     POINTWISE_LOG_LIKELIHOOD_GROUP,
     POSTERIOR_PREDICTIVE_GROUP,
+    PREDICTIONS_GROUP,
     RESIDUALS_GROUP,
     add_pointwise_log_likelihood,
     add_posterior_predictive,
+    add_predictions,
     add_residuals,
     base_label,
     component_variable,
@@ -251,6 +254,7 @@ __all__ = [
     "POINTWISE_LOG_LIKELIHOOD_GROUP",
     "POSTERIOR_GROUP",
     "POSTERIOR_PREDICTIVE_GROUP",
+    "PREDICTIONS_GROUP",
     "PROVENANCE_SCHEMA_VERSION",
     "REFIT_ROUTE",
     "RESIDUALS_GROUP",
@@ -281,6 +285,7 @@ __all__ = [
     "WhitenessTest",
     "add_pointwise_log_likelihood",
     "add_posterior_predictive",
+    "add_predictions",
     "add_residuals",
     "append_training_set",
     "artefact_key",

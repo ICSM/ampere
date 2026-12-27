@@ -139,7 +139,7 @@ observed containers with different coordinates and different units.
 | `canonical_json`, `hash_of`, `hash_container`, `problem_fingerprint` | The hashing recipe (§9) |
 | `describe_likelihood` | Family + noise + solver + kernel + censoring, which no other spec serialises (§12, Q8) |
 | `container_to_dict` / `model_result_to_dict` and their inverses | `results_schema.md` §17.6's unclaimed serialisation (§11) |
-| `add_posterior_predictive`, `add_residuals`, `gp_localisation`, `add_pointwise_log_likelihood` | Groups computed on demand, never stored by default (§7; the last of the four is §6's, added W2.8) |
+| `add_posterior_predictive`, `add_residuals`, `gp_localisation`, `add_pointwise_log_likelihood`, `add_predictions` | Groups computed on demand, never stored by default (§7; the fourth is §6's, added W2.8; `add_predictions` added W8.19) |
 | `write_training_set` / `append_training_set` / `read_training_set` | §11 layer 2's on-disk training set (added W2.8) |
 | `plot_*` | The plotting surface (§8) |
 | `ResultsError` | This contract's error; a `ContractError`, hence a `ValueError` |
@@ -672,6 +672,40 @@ mean for every other engine. The truncation history rides in the attrs
 (`ampere_sbi_truncation`), not in a group: it is one small record per round,
 which is provenance's shape and not an array's.)*
 
+*(**Added W8.19**, 2026-12-24)* **What did the model predict, without the
+data?** In the reserved group `predictions`, on demand, computed by
+`add_predictions`, on the same terms as the two groups above: not stored by
+default, the same problem-hash check, the same `thin` rule and `draw`
+coordinate, and a NaN row for a draw the forward model cannot complete.
+
+- One variable per dataset, named as `residuals` names its own, holding
+  `predicted_d(θ_k)` — the quantity `add_residuals` forms and discards — at the
+  observed coordinates and in the data's own units (the variable's `units`
+  attribute). **Samples masked only on the observed side are carried with their
+  predicted value, not NaN**: that mask says nobody measured them, not that the
+  model has nothing there. A sample masked in the predicted container's own mask
+  (by the model or an instrument step) is stored as NaN, as is a channel sample
+  masked in the channel's own mask. For real-valued data, and for `component="real"` or `"imag"`,
+  `observed − predictions` is the unstandardised residual wherever the latter is
+  defined; for `"abs"` and `"phase"` the residual is that view of the complex
+  difference, which the views of the observation and of the prediction do not
+  reproduce. `component=` applies as for the other three, stored as
+  `<label>_<component>` (`phase` in radians).
+- With `channels=True`, one variable per model channel, `<model>.<channel>`
+  (§11's naming), on the model's own grid and before any instrument step, with
+  its coordinates beside it under the dimension names §11's training sets use.
+  `component=` does not apply to these: a complex channel is stored as both
+  `<model>.<channel>_real` and `<model>.<channel>_imag` (§4's split). A
+  channel is stored in the first successful draw's unit, converting later draws
+  where they can be and refusing where they cannot. A
+  channel whose grid moves between draws is refused, and so is a request for
+  channels when no draw could be evaluated.
+
+ArviZ uses the group name `predictions` for out-of-sample predictions; an
+ampere file's group is what is described here. No schema bump: a new group
+that no run stores by default, and no root attribute (as for `calibration`
+and `marginals`).
+
 ## 8. The plotting surface
 
 Six functions, each taking the emitted run and nothing else. *(Amended W3.6: eight — `diagnostics.md` §11's family D landed with two more, and they take either the emitted run or the `calibration` group on its own, since a study computed and not yet attached is still a thing worth drawing.)*
@@ -680,7 +714,7 @@ Six functions, each taking the emitted run and nothing else. *(Amended W3.6: eig
 |---|---|---|
 | `plot_corner` | — | selects by merged parameter name; an array-valued block is one variable, and a corner plot of a 10⁵-element latent block must be paged, with a warning *(Amended W3.10; was "refused loudly rather than attempted")* |
 | `plot_trace` | — | reads `sample_stats` too, so a prior-rejected draw shows as a gap (NaN), not as zero; pages above its own cap exactly as `plot_corner` does *(Amended W3.10)* |
-| `plot_posterior_predictive` | B | consumes `posterior_predictive`; its precondition is `add_posterior_predictive`, and its refusal must say so rather than reporting a missing group; `coordinate=`/`component=` *(Amended W5.3)* |
+| `plot_posterior_predictive` | B | consumes `posterior_predictive`; its precondition is `add_posterior_predictive`, and its refusal must say so rather than reporting a missing group; `coordinate=`/`component=` *(Amended W5.3)*; where the run also carries `predictions`, the model's noise-free band is drawn beside the replicates' *(Amended W8.19)* |
 | `plot_residuals` | B | consumes `residuals`; warns when the run's likelihood provenance says a GP was fitted, because `diagnostics.md` §3.1 scopes family B to standard-likelihood fits; `coordinate=`/`component=` *(Amended W5.3)* |
 | `plot_gp_localisation` | C | carries the degeneracy caveat by construction; `coordinate=`/`component=` *(Amended W5.3)* |
 | `plot_anomaly_score` | A and C | one renderer, both provenances |

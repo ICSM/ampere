@@ -55,6 +55,11 @@ Unreleased
   scale) as sitting at its bound, so ``optimise`` warns less and the ensemble
   engines keep the optimiser's start there. At the upper end of such a box the
   flagged zone is wider than before.
+* **The model's prediction can be stored per draw.**
+  :func:`~ampere.results.add_predictions` writes the derived group
+  ``predictions`` (noise-free, per dataset and, with ``channels=True``, per
+  model channel on the model's grid), and
+  :func:`~ampere.results.plot_posterior_predictive` draws it when present.
 
 * **A covariance you already have.** ``FixedCovarianceNoise(matrix)`` takes a
   given covariance over a dataset's samples, full or block-diagonal, as its
