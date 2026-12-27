@@ -10,6 +10,7 @@ depend on the telescope. The sky has CASA's sign, ``exp(+2 pi i (u x + v y))``.
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -183,7 +184,7 @@ class TestFlux:
     def test_uncalib_from_casa_is_read_with_a_warning(self, tmp_path: Path) -> None:
         path, um, vm = write_casa(tmp_path / "v.uvfits")
         with pytest.warns(UserWarning, match="UNCALIB.*datacolumn"):
-            data = read_uvtable(path, stokes="XX", conjugate=True)
+            data = read_uvtable(path, stokes="XX")
         assert data.unit == u.Jy
         frequency = np.tile(ALMA_BAND[0], um.size)
         np.testing.assert_allclose(C / data.spectral_axis.values * 1e6, frequency, rtol=1e-12)
@@ -203,20 +204,105 @@ class TestSky:
         path, *_ = write_casa(tmp_path / "v.uvfits", codes=codes)
         names = {-1: "RR", -2: "LL", -3: "RL", -4: "LR", -5: "XX", -6: "YY", -7: "XY", -8: "YX"}
         for code in codes:
-            data = read_uvtable(path, stokes=names[code], conjugate=True)
+            data = read_uvtable(path, stokes=names[code])
             # Conjugating the visibilities conjugates a cross-hand's flux too.
             want = model(data, np.conj(PRODUCTS[code]))
             np.testing.assert_allclose(data.visibility, want, atol=1e-5)
-        both = read_uvtable(path, stokes="I", conjugate=True)
+        both = read_uvtable(path, stokes="I")
         np.testing.assert_allclose(both.visibility, model(both, 1.0), atol=1e-5)
         np.testing.assert_allclose(both.uncertainty, 1.0 / np.sqrt(50.0))
-        mirrored = read_uvtable(path, stokes="I", conjugate=False)
+        with pytest.warns(UserWarning, match="contradicts the header"):
+            mirrored = read_uvtable(path, stokes="I", conjugate=False)
         assert np.abs(mirrored.visibility - model(mirrored, 1.0)).max() > 1.0
 
-    def test_the_warning_says_what_a_casa_file_needs(self, tmp_path: Path) -> None:
+
+def messages(caught: list[warnings.WarningMessage]) -> list[str]:
+    """The warnings about the sign: every file here also draws the one about BUNIT."""
+    return [text for text in (str(w.message) for w in caught) if "BUNIT" not in text]
+
+
+def same(one: VisibilitySet, other: VisibilitySet) -> None:
+    np.testing.assert_array_equal(one.visibility, other.visibility)
+    np.testing.assert_array_equal(one.u.values, other.u.values)
+    np.testing.assert_array_equal(one.v.values, other.v.values)
+    np.testing.assert_array_equal(one.uncertainty, other.uncertainty)
+    np.testing.assert_array_equal(one.mask, other.mask)
+    np.testing.assert_array_equal(one.spectral_axis.values, other.spectral_axis.values)
+    assert one.unit == other.unit
+
+
+class TestConvention:
+    def test_the_header_is_enough(self, tmp_path: Path) -> None:
         path, *_ = write_casa(tmp_path / "v.uvfits")
-        with pytest.warns(UserWarning, match="exportuvfits wrote.*needs conjugate=True"):
-            read_uvtable(path, stokes="I")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            data = read_uvtable(path, stokes="I")
+        assert messages(caught) == []
+        np.testing.assert_allclose(data.visibility, model(data, 1.0), atol=1e-5)
+        assert data.meta["convention"] == "casa"
+        assert data.meta["convention_source"] == "header"
+        assert data.meta["conjugated"] is True
+        assert data.meta["conjugate_stated"] is False
+
+    def test_the_keyword_does_what_the_header_does(self, tmp_path: Path) -> None:
+        """Including the unit: UNCALIB from an unnamed program is refused without it."""
+        casas, *_ = write_casa(tmp_path / "casa.uvfits")
+        other, *_ = write_casa(tmp_path / "other.uvfits", origin="elsewhere")
+        with pytest.raises(UVTableError, match=r"UNCALIB.*convention='casa'"):
+            read_uvtable(other, stokes="I")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            stated = read_uvtable(other, stokes="I", convention="casa")
+        assert messages(caught) == []
+        assert ["BUNIT" in str(w.message) for w in caught] == [True]
+        same(stated, read_uvtable(casas, stokes="I"))
+        assert stated.meta["convention"] == "casa"
+        assert stated.meta["convention_source"] == "convention"
+        assert stated.meta["conjugated"] is True
+        assert stated.meta["conjugate_stated"] is True
+
+    @pytest.mark.parametrize(
+        "keywords",
+        [{"convention": "casa"}, {"conjugate": True}, {"convention": "casa", "conjugate": True}],
+    )
+    def test_a_keyword_that_agrees_with_the_header_is_quiet(
+        self, tmp_path: Path, keywords: dict[str, Any]
+    ) -> None:
+        path, *_ = write_casa(tmp_path / "v.uvfits")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            data = read_uvtable(path, stokes="I", **keywords)
+        assert messages(caught) == []
+        same(data, read_uvtable(path, stokes="I"))
+        assert data.meta["convention_source"] == next(iter(keywords))
+
+    @pytest.mark.parametrize(
+        ("keywords", "named"),
+        [
+            ({"convention": "ampere"}, "convention='ampere'"),
+            ({"conjugate": False}, "conjugate=False"),
+            ({"convention": "ampere", "conjugate": False}, "convention='ampere'"),
+        ],
+    )
+    def test_a_keyword_wins_over_the_header_loudly(
+        self, tmp_path: Path, keywords: dict[str, Any], named: str
+    ) -> None:
+        path, *_ = write_casa(tmp_path / "v.uvfits")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            data = read_uvtable(path, stokes="I", **keywords)
+        (message,) = messages(caught)
+        assert message.startswith("ampere:")
+        assert named in message
+        assert "contradicts the header of v.uvfits" in message
+        assert all(w.filename == __file__ for w in caught)
+        np.testing.assert_array_equal(
+            data.visibility, np.conj(read_uvtable(path, stokes="I").visibility)
+        )
+        assert data.meta["conjugated"] is False
+        assert data.meta["conjugate_stated"] is True
+        assert data.meta["convention"] == keywords.get("convention")
+        assert data.meta["convention_source"] == next(iter(keywords))
 
 
 class TestWindows:
@@ -226,7 +312,7 @@ class TestWindows:
         path, *_ = write_casa(tmp_path / "v.uvfits", windows)
         with fits.open(path) as hdus:
             assert (hdus["AIPS FQ"].data["SIDEBAND"] == -1).all()
-        data = read_uvtable(path, stokes="I", conjugate=True)
+        data = read_uvtable(path, stokes="I")
         frequency = C / data.spectral_axis.values[:3] * 1e6
         np.testing.assert_allclose(frequency, np.ravel(windows), rtol=1e-12)
         np.testing.assert_allclose(data.visibility, model(data, 1.0), atol=1e-5)
@@ -235,7 +321,7 @@ class TestWindows:
         falling = (245.5e9, 245.0e9, 244.5e9, 244.0e9)
         for number, windows in enumerate(((*ALMA_BAND, falling), (falling, *ALMA_BAND))):
             path, *_ = write_casa(tmp_path / f"{number}.uvfits", windows)
-            data = read_uvtable(path, stokes="I", conjugate=True)
+            data = read_uvtable(path, stokes="I")
             frequency = C / data.spectral_axis.values[:8] * 1e6
             np.testing.assert_allclose(frequency, np.ravel(windows), rtol=1e-12)
             np.testing.assert_allclose(data.visibility, model(data, 1.0), atol=1e-5)
@@ -247,7 +333,7 @@ class TestWindows:
         weights[3, 0, 0, 0, 1, 1] = -25.0  # one flagged hand
         windows = (*ALMA_BAND, (244.0e9, 244.5e9, 245.0e9, 245.5e9))
         path, *_ = write_casa(tmp_path / "v.uvfits", windows, weights=weights)
-        data = read_uvtable(path, stokes="I", conjugate=True)
+        data = read_uvtable(path, stokes="I")
         assert data.meta["n_flagged"] == 15 * 4 + 1
         good = ~data.mask
         flux = np.ones(good.size)
@@ -262,25 +348,25 @@ class TestWindows:
         windows = (*ALMA_BAND, (245.5e9, 245.0e9, 244.5e9, 244.0e9))
         path, *_ = write_casa(tmp_path / "v.uvfits", windows, codes=(-1, -2), telescope="VLA")
         with pytest.raises(UVTableError, match="direction of the channels"):
-            read_uvtable(path, stokes="I", conjugate=True)
+            read_uvtable(path, stokes="I")
 
     def test_frequencies_casa_leaves_out_are_refused(self, tmp_path: Path) -> None:
         windows = (*ALMA_BAND, (244.0e9, 244.5e9, 245.0e9, 245.5e9))
         path, *_ = write_casa(tmp_path / "two.uvfits", windows, telescope="IRAM_PDB")
         with pytest.raises(UVTableError, match=r"IRAM_PDB.*one spectral window"):
-            read_uvtable(path, stokes="I", conjugate=True)
+            read_uvtable(path, stokes="I")
         path, *_ = write_casa(tmp_path / "one.uvfits", telescope="IRAM_PDB")
-        data = read_uvtable(path, stokes="I", conjugate=True)
+        data = read_uvtable(path, stokes="I")
         np.testing.assert_allclose(data.visibility, model(data, 1.0), atol=1e-5)
 
     def test_uncombined_windows_and_partial_files_are_refused(self, tmp_path: Path) -> None:
         path, *_ = write_casa(tmp_path / "separate.uvfits", freqsel=(1, 2))
         with pytest.raises(UVTableError, match="combinespw=True"):
-            read_uvtable(path, stokes="I", conjugate=True)
+            read_uvtable(path, stokes="I")
         windows = (*ALMA_BAND, (244.0e9, 244.5e9, 245.0e9, 245.5e9))
         path, *_ = write_casa(tmp_path / "partial.uvfits", windows, tables=False)
         with pytest.raises(UVTableError, match="no AIPS FQ table"):
-            read_uvtable(path, stokes="I", conjugate=True)
+            read_uvtable(path, stokes="I")
 
 
 class TestAntennas:
@@ -290,7 +376,7 @@ class TestAntennas:
         path, *_ = write_casa(
             tmp_path / "v.uvfits", names=names, pairs=((1, 1), (1, 2), (3, 260), (258, 260))
         )
-        data = read_uvtable(path, stokes="XX", conjugate=True)
+        data = read_uvtable(path, stokes="XX")
         labels = data.extra_coords["baseline"][:16:4]
         assert list(labels) == ["T000-T000", "T000-T001", "T002-T259", "T257-T259"]
         assert data.meta["n_autocorrelation"] == 5 * 4
@@ -298,13 +384,13 @@ class TestAntennas:
 
     def test_a_table_per_observation(self, tmp_path: Path) -> None:
         path, *_ = write_casa(tmp_path / "v.uvfits", observations=2)
-        data = read_uvtable(path, stokes="I", conjugate=True)
+        data = read_uvtable(path, stokes="I")
         assert data.extra_coords["baseline"][0] == "A001-A002"
 
     def test_names_that_do_not_name_one_antenna(self, tmp_path: Path) -> None:
         names = (b"W09\0!", b"", b"E02", b"E02")
         path, *_ = write_casa(tmp_path / "v.uvfits", names=names)
-        data = read_uvtable(path, stokes="I", conjugate=True)
+        data = read_uvtable(path, stokes="I")
         labels = data.extra_coords["baseline"][: 6 * 4 : 4]
         assert list(labels) == ["W09-2", "W09-3", "W09-4", "2-3", "2-4", "3-4"]
 
@@ -312,4 +398,4 @@ class TestAntennas:
 @pytest.mark.parametrize("multisource", [True, False])
 def test_the_target_is_the_source(tmp_path: Path, multisource: bool) -> None:
     path, *_ = write_casa(tmp_path / "v.uvfits", multisource=multisource)
-    assert read_uvtable(path, stokes="I", conjugate=True).meta["target"] == "field0"
+    assert read_uvtable(path, stokes="I").meta["target"] == "field0"

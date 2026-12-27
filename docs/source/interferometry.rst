@@ -575,11 +575,12 @@ optionally gzipped), and UVFITS:
     from ampere.interferometry import read_uvtable
 
     frank = read_uvtable(
-        "disc.npz", uv_unit="lambda", wavelength=1.3 * u.mm, conjugate=True
+        "disc.npz", uv_unit="lambda", wavelength=1.3 * u.mm, convention="casa"
     )
     # header: u[m] v[m] ... and wavelength[m] = 0.00089
-    galario = read_uvtable("uvtable.txt", conjugate=True)
-    casa = read_uvtable("source.uvfits", stokes="I", conjugate=True)
+    galario = read_uvtable("uvtable.txt", convention="casa")
+    # written by CASA: its header says so, and no convention is needed
+    casa = read_uvtable("source.uvfits", stokes="I")
 
 A CASA measurement set is not read; CASA's ``exportuvfits`` writes the UVFITS,
 and these are the two steps that matter there:
@@ -630,7 +631,8 @@ The prediction side is the same as above:
   or fit a noise scale.
 * **Flux unit.** CASA writes ``BUNIT = 'UNCALIB'`` for any column that states no
   unit, which is nearly every measurement set, calibrated or not. Such a file is
-  read as jansky with a warning; from any other program ``UNCALIB`` is refused.
+  read as jansky with a warning; from any other program ``UNCALIB`` is refused,
+  unless ``convention="casa"`` says that the file is CASA's.
 * **Spectral windows** become IFs in the order of the measurement set, each with
   its own frequencies. CASA itself refuses windows with different channel counts
   or widths: export those one per file (``spw="2"``). A file written with
@@ -642,35 +644,49 @@ The prediction side is the same as above:
   not combine windows that run in opposite directions.
 * **Polarisation.** A UVFITS with several products is refused until ``stokes=``
   says which; ``"I"`` averages the parallel hands by weight, which assumes an
-  unpolarised source. With ``conjugate=True`` a cross-hand (``XY``, ``RL``) has its
-  own complex flux conjugated too. Several sources or frequency setups in one file are
+  unpolarised source. In a file read in CASA's convention a cross-hand (``XY``,
+  ``RL``) has its own complex flux conjugated too. Several sources or frequency setups in one file are
   refused.
 * **Memory.** The whole file is read into memory as float64: about nine times
   the file's size for a UVFITS (203 MB at the peak for a 22 MB file).
 
 **Sign.** The container, and §7's forward model, use ``V = integral of I
-exp(-2 pi i (u x + v y))`` with ``x`` east and ``y`` north. ``frank`` and
-``galario`` use ``exp(+2 pi i (u x + v y))`` (``frank``'s ``io.py`` and
-``geometry.py``, ``galario``'s ``galario.cpp``), so tables made for them need
-``conjugate=True``; read as they stand, an off-centre source is fitted at its
-mirror position through the phase centre. **A file written by CASA's
-``exportuvfits`` has that opposite sign as well and needs** ``conjugate=True``:
-CASA's visibilities follow ``exp(+2 pi i (u x + v y))`` with the ``(u, v)`` it
-stores, and the export changes neither. This was checked with CASA 6.4.4 and
-6.7.6 on simulated sources at known offsets and on ALMA data against CASA's own
-image (``tests/interferometry/test_uvtable_casa.py``). A file does not say which
-sign it has, so ``conjugate=None``, the default, reads the values as they stand
-and warns; for a CASA file that is the wrong one. To check a file from
-elsewhere, make the dirty image of a source whose offset from the phase centre
-you know (or compare with the image CASA makes of the same data) and see where
-the peak falls:
+exp(-2 pi i (u x + v y))`` with ``x`` east and ``y`` north. CASA's visibilities
+follow the opposite sign, ``exp(+2 pi i (u x + v y))`` with the ``(u, v)`` it stores,
+and ``exportuvfits`` changes neither, so they must be conjugated on reading: read
+as they stand, an off-centre source is fitted at its mirror position through the
+phase centre. **A UVFITS file that CASA wrote is read natively**: its ``ORIGIN``
+card names CASA, and the reader conjugates it with no keyword. This was checked
+with CASA 6.4.4 and 6.7.6 on simulated sources at known offsets and on ALMA data
+against CASA's own image (``tests/interferometry/test_uvtable_casa.py``).
+
+No other file says which sign it has, so say it with ``convention=``, in any format:
+
+* ``convention="casa"``: ``exp(+2 pi i (u x + v y))``. This is also the sign that
+  ``frank`` and ``galario`` use (``frank``'s ``io.py`` and ``geometry.py``,
+  ``galario``'s ``galario.cpp``), so it is the one for tables made for them. On a
+  UVFITS whose header does not name CASA it does all that the header would,
+  the flux unit above included.
+* ``convention="ampere"``: ``exp(-2 pi i (u x + v y))``, taken as it stands.
+
+With neither a keyword nor CASA's header the values are read as they stand, with a
+warning. ``conjugate=True`` or ``False`` is the switch underneath, for a file that
+neither name describes; a pair that contradicts itself, such as
+``convention="casa", conjugate=False``, is refused. A keyword always wins over the
+header, and warns when it contradicts CASA's. ``data.meta`` records ``conjugated``,
+``convention`` and, in ``convention_source``, what settled it (``"header"``,
+``"convention"``, ``"conjugate"`` or ``"unstated"``).
+
+To check a file from elsewhere, make the dirty image of a source whose offset from
+the phase centre you know (or compare with the image CASA makes of the same data)
+and see where the peak falls:
 
 .. code-block:: python
 
     import numpy as np
     from ampere.interferometry import read_uvtable
 
-    data = read_uvtable("source.uvfits", stokes="I", conjugate=True)
+    data = read_uvtable("source.uvfits", stokes="I")
     mas = np.pi / (180 * 3600 * 1000)
     offsets = np.arange(-500, 501, 10)  # mas; choose the step to suit the beam
     good = np.flatnonzero(~data.mask)[:: max(1, data.n_samples // 2000)]
@@ -685,8 +701,7 @@ the peak falls:
     north, east = np.unravel_index(image.argmax(), image.shape)
     print(f"brightest at {offsets[east]} mas east, {offsets[north]} mas north")
 
-If the source comes out at minus its offset, the other value of ``conjugate`` is
-the right one.
+If the source comes out at minus its offset, the other convention is the right one.
 
 **Before trusting a new file**, check:
 

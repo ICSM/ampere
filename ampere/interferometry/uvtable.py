@@ -13,13 +13,14 @@ line of CASA, which writes a UVFITS this reader takes::
 
     exportuvfits(vis="source.ms", fitsfile="source.uvfits", datacolumn="data")
 
-Such a file needs ``conjugate=True``, and a ``WEIGHT_SPECTRUM`` column in the
-measurement set for its weights to be right (see :func:`read_uvtable`).
+Such a file is read natively: its header says that CASA wrote it, and it is
+conjugated into the container's sign with no keyword. Its weights are right only if
+the measurement set has a ``WEIGHT_SPECTRUM`` column (see :func:`read_uvtable`).
 
 The conventions are those of the container (``ampere/core/results_schema.py``)
 and of the reference ``FourierSample``: ``u`` and ``v`` in wavelengths, the
 ``exp(-2 pi i (u x + v y))`` sign (``frank``, ``galario`` and CASA use the opposite
-one; see *conjugate*), and one real uncertainty per complex sample,
+one; see *convention*), and one real uncertainty per complex sample,
 applying to the real and imaginary parts independently.
 """
 
@@ -33,7 +34,7 @@ import zipfile
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import astropy.units as u
 import numpy as np
@@ -106,6 +107,10 @@ _WAVELENGTH_UNITS = {
     "Mλ": 1e6,
 }
 
+#: The phase conventions ``convention=`` names, to whether their values are conjugated
+#: on reading: ``casa`` is exp(+2 pi i (u x + v y)), ``ampere`` exp(-2 pi i (u x + v y)).
+_CONVENTIONS = {"casa": True, "ampere": False}
+
 #: AIPS Stokes codes on the UVFITS ``STOKES`` axis.
 _STOKES = {
     1: "I",
@@ -134,6 +139,7 @@ def read_uvtable(
     wavelength: u.Quantity | None = None,
     columns: Sequence[str] | None = None,
     stokes: str | None = None,
+    convention: str | None = None,
     conjugate: bool | None = None,
 ) -> VisibilitySet:
     """Read a uv table or a UVFITS file into an ampere ``VisibilitySet``.
@@ -195,14 +201,19 @@ def read_uvtable(
     (infinite weight).
 
     **Sign convention.** The container's is ``V = integral of I exp(-2 pi i (u x
-    + v y))``, with ``x`` east and ``y`` north. Tables in the convention of
-    ``frank`` and ``galario`` are written with the opposite sign, ``exp(+2 pi i
-    (u x + v y))``, and need ``conjugate=True``; read as they stand, an
-    off-centre source appears at its mirror position through the phase centre.
-    UVFITS from CASA's ``exportuvfits`` has the opposite sign too, and needs
-    ``conjugate=True``. Nothing in a file says which it is, so state it:
-    ``conjugate=None`` (the default) reads the values as they stand and warns.
-    ``meta`` records ``conjugated`` and ``conjugate_stated``.
+    + v y))``, with ``x`` east and ``y`` north. CASA's is the opposite, ``exp(+2 pi
+    i (u x + v y))``, and its values are conjugated on reading; read as they
+    stand, an off-centre source appears at its mirror position through the phase
+    centre. A UVFITS whose ``ORIGIN`` card says that CASA wrote it is read in
+    CASA's convention with no keyword. Nothing in any other file says which it has,
+    so state it with *convention*: ``"casa"``, which is also the sign of tables made
+    for ``frank`` and ``galario``, or ``"ampere"``. Left unstated, the values are read
+    as they stand with a warning. A keyword wins over the header, with a warning
+    when it contradicts one written by CASA. ``meta`` records ``conjugated``,
+    ``conjugate_stated`` (whether the caller stated the sign, by either keyword),
+    ``convention`` (``None`` when no convention was named or found) and
+    ``convention_source``: ``"header"``, ``"convention"`` or ``"conjugate"`` for the
+    keyword that settled it, or ``"unstated"``.
 
     **UVFITS.** One sample per random group, IF and channel. Each IF's channels
     are spaced by its own ``CH WIDTH`` from the ``AIPS FQ`` table, signed; a table
@@ -217,7 +228,8 @@ def read_uvtable(
     unpolarised source). A file holding several sources or frequency setups is
     refused (export one with ``field=``, and windows as IFs with
     ``combinespw=True`` or one per file). A ``BUNIT`` of ``UNCALIB``, which CASA writes for any
-    column without a unit, is read as jansky with a warning. ``extra_coords``
+    column without a unit, is read as jansky with a warning when the header or
+    *convention* says the file is CASA's, and refused otherwise. ``extra_coords``
     carry ``channel`` and, when the file has them, ``mjd`` and ``baseline``
     (``"DA41-DA42"``; CASA's ``writestation=False`` gives antenna names, its default
     the stations').
@@ -236,11 +248,16 @@ def read_uvtable(
         Text tables only: the column names in file order.
     stokes
         UVFITS only: the polarisation product to read.
+    convention
+        The phase convention of the file, in any format: ``"casa"`` for ``exp(+2 pi
+        i (u x + v y))`` (conjugated on reading), ``"ampere"`` for ``exp(-2 pi i (u x
+        + v y))`` (taken as they stand). On a UVFITS, ``"casa"`` reads it exactly as
+        one whose header names CASA. ``None`` takes it from such a header, or else
+        takes the values as they stand with a warning.
     conjugate
-        ``True`` to conjugate the visibilities, for a file written with the
-        ``exp(+2 pi i ...)`` sign (CASA's, ``frank``'s, ``galario``'s);
-        ``False`` to take them as they stand; ``None`` (not stated) takes them as
-        they stand with a warning.
+        The low-level switch under *convention*: ``True`` to conjugate the
+        visibilities, ``False`` to take them as they stand, ``None`` to leave it to
+        *convention* and the header. The two must not contradict each other.
 
     Returns
     -------
@@ -254,8 +271,10 @@ def read_uvtable(
     UVTableError
         When the file does not say (and no argument supplies) the units or the
         wavelength, lacks a column or axis the data need, is ambiguous without a
-        keyword, or is not a form this reader takes.
+        keyword, or is not a form this reader takes; or when *convention* is
+        unknown or contradicts *conjugate*.
     """
+    _check_sign_arguments(convention, conjugate)
     source = Path(os.fspath(path))
     measurement_set = source.suffix.lower() == ".ms" and source.exists()
     if measurement_set or (source / "table.dat").is_file():
@@ -280,8 +299,8 @@ def read_uvtable(
                 f"read_uvtable: {source.name} is a FITS file, which declares its own units, "
                 f"frequencies and layout; do not pass {', '.join(given)}."
             )
-        container = _read_uvfits(source, stokes=stokes, conjugate=conjugate)
-        if conjugate is None:
+        container = _read_uvfits(source, stokes=stokes, convention=convention, conjugate=conjugate)
+        if container.meta["convention_source"] == "unstated":
             _warn_sign(source, uvfits=True)
         return container
     if stokes is not None:
@@ -298,29 +317,71 @@ def read_uvtable(
         table = _read_npz(source)
     else:
         table = _read_text(source, columns)
-    container = _from_table(
-        source, table, uv_unit=uv_unit, wavelength=wavelength, conjugate=conjugate
-    )
-    if conjugate is None:
+    sign = _resolve_sign(convention, conjugate, casa_header=False)
+    container = _from_table(source, table, uv_unit=uv_unit, wavelength=wavelength, sign=sign)
+    if sign.source == "unstated":
         _warn_sign(source, uvfits=False)
     return container
+
+
+class _Sign(NamedTuple):
+    """Whether the values are conjugated, and what settled it."""
+
+    conjugated: bool
+    #: The named convention, when one was given or found.
+    convention: str | None
+    #: ``"convention"`` or ``"conjugate"`` (the keyword), ``"header"`` or ``"unstated"``.
+    source: str
+
+
+def _check_sign_arguments(convention: str | None, conjugate: bool | None) -> None:
+    """Refuse an unknown *convention*, or one that *conjugate* contradicts."""
+    if convention is None:
+        return
+    if not isinstance(convention, str) or convention not in _CONVENTIONS:
+        raise UVTableError(
+            f"read_uvtable: convention={convention!r} is not known; it is one of "
+            f"{', '.join(repr(name) for name in _CONVENTIONS)}, or None."
+        )
+    if conjugate is not None and bool(conjugate) != _CONVENTIONS[convention]:
+        raise UVTableError(
+            f"read_uvtable: convention={convention!r} and conjugate={conjugate!r} contradict each "
+            f"other: {convention!r} means conjugate={_CONVENTIONS[convention]}. Pass one of them."
+        )
+
+
+def _resolve_sign(convention: str | None, conjugate: bool | None, *, casa_header: bool) -> _Sign:
+    """The sign from the keywords, which win, or else from a header that names CASA."""
+    if convention is not None:
+        return _Sign(_CONVENTIONS[convention], convention, "convention")
+    if conjugate is not None:
+        return _Sign(bool(conjugate), None, "conjugate")
+    if casa_header:
+        return _Sign(_CONVENTIONS["casa"], "casa", "header")
+    return _Sign(False, None, "unstated")
+
+
+def _written_by_casa(header: fits.Header) -> bool:
+    """Whether the ``ORIGIN`` card names CASA (``exportuvfits`` writes ``casacore...``)."""
+    return str(header.get("ORIGIN", "")).strip().lower().startswith("casa")
 
 
 def _warn_sign(file: Path, *, uvfits: bool) -> None:
     """Warn that the caller did not say which sign the file's phases have."""
     message = (
         f"ampere.interferometry.read_uvtable: {file.name}: the phase sign was not stated, and "
-        f"the visibilities are read as they stand. ampere's forward model uses "
-        f"exp(-2 pi i (u x + v y)) with x east; frank and galario model the tables they fit "
-        f"with the opposite sign, so a table made for them needs "
-        f"conjugate=True, or an asymmetric or off-centre source is fitted at its mirror "
-        f"position. To check: the peak of the dirty image, sum w Re[V exp(2 pi i (u x + v y))], "
-        f"of a source of known offset (x east, y north) must be at (x, y), not at (-x, -y). "
-        f"Pass conjugate=True or conjugate=False to say which."
+        f"the visibilities are read as they stand. Pass convention= to say which it is: 'casa' "
+        f"for exp(+2 pi i (u x + v y)), which is CASA's sign and the one frank and galario model "
+        f"the tables they fit with, or 'ampere' for exp(-2 pi i (u x + v y)), that of ampere's "
+        f"forward model, with x east. Read in the wrong one, an asymmetric or off-centre source "
+        f"is fitted at its mirror position. To check: the peak of the dirty image, "
+        f"sum w Re[V exp(2 pi i (u x + v y))], of a source of known offset (x east, y north) "
+        f"must be at (x, y), not at (-x, -y)."
     )
     if uvfits:
         message += (
-            " A file CASA's exportuvfits wrote also has the opposite sign: it needs conjugate=True."
+            " The file's ORIGIN card does not name CASA; if CASA's exportuvfits wrote it all the "
+            "same, it needs convention='casa'."
         )
     warnings.warn(message, UserWarning, stacklevel=3)
 
@@ -755,7 +816,7 @@ def _from_table(
     *,
     uv_unit: str | u.UnitBase | None,
     wavelength: u.Quantity | None,
-    conjugate: bool | None,
+    sign: _Sign,
 ) -> VisibilitySet:
     stated = None if table.uv_unit is None else _uv_scale(file, table.uv_unit)
     asked = None if uv_unit is None else _uv_scale(file, uv_unit)
@@ -795,7 +856,7 @@ def _from_table(
         waves,
         vis,
         weight,
-        conjugate=conjugate,
+        sign=sign,
         extra={"channel": channel},
         meta={"format": "npz" if file.suffix.lower() == ".npz" else "text"},
     )
@@ -809,7 +870,7 @@ def _container(
     vis: np.ndarray,
     weight: np.ndarray,
     *,
-    conjugate: bool | None,
+    sign: _Sign,
     extra: Mapping[str, np.ndarray],
     meta: Mapping[str, Any],
     auto: np.ndarray | None = None,
@@ -833,7 +894,7 @@ def _container(
     sigma = np.ones_like(weight)
     sigma[~mask] = 1.0 / np.sqrt(weight[~mask])
     values = np.where(mask, 0.0, vis)
-    if conjugate:
+    if sign.conjugated:
         values = np.conj(values)
     return VisibilitySet(
         ucoord,
@@ -848,8 +909,10 @@ def _container(
             "file": file.name,
             **meta,
             "observable": "complex_visibility",
-            "conjugated": bool(conjugate),
-            "conjugate_stated": conjugate is not None,
+            "conjugated": sign.conjugated,
+            "conjugate_stated": sign.source in ("convention", "conjugate"),
+            "convention": sign.convention,
+            "convention_source": sign.source,
             "n_flagged": int(flagged.sum()),
             "n_nonfinite": int(nonfinite.sum()),
             "n_nonpositive_error": int(infinite.sum()),
@@ -880,7 +943,9 @@ def _parameter(data: Any, prefix: str) -> np.ndarray | None:
     return None
 
 
-def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool | None) -> VisibilitySet:
+def _read_uvfits(
+    file: Path, *, stokes: str | None, convention: str | None, conjugate: bool | None
+) -> VisibilitySet:
     with fits.open(file, memmap=False) as hdus:
         primary = hdus[0]
         if not isinstance(primary, fits.GroupsHDU) or primary.header.get("GCOUNT", 0) < 1:
@@ -988,8 +1053,8 @@ def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool | None) -> V
             auto = np.repeat(first == second, n_channels)
 
         unit = str(header.get("BUNIT", "JY")).strip()
-        origin = str(header.get("ORIGIN", "")).strip().lower()
-        if unit.upper() == "UNCALIB" and origin.startswith("casa"):
+        casa_header = _written_by_casa(header)
+        if unit.upper() == "UNCALIB" and (casa_header or convention == "casa"):
             # What exportuvfits writes when the column it exports names no unit, which is
             # nearly every measurement set, calibrated or not.
             warnings.warn(
@@ -1004,6 +1069,24 @@ def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool | None) -> V
             raise UVTableError(
                 f"read_uvtable: {file.name} has BUNIT = {unit!r}; calibrated visibilities in Jy "
                 f"are read."
+                + (
+                    " If CASA wrote the file, pass convention='casa'."
+                    if unit.upper() == "UNCALIB"
+                    else ""
+                )
+            )
+        sign = _resolve_sign(convention, conjugate, casa_header=casa_header)
+        if casa_header and not sign.conjugated:
+            given = f"{sign.source}={(convention if convention is not None else conjugate)!r}"
+            warnings.warn(
+                f"ampere: read_uvtable: {given} contradicts the header of {file.name}, whose "
+                f"ORIGIN card says that CASA wrote it. The keyword is followed and the "
+                f"visibilities are read as they stand, but CASA's sign is the opposite of "
+                f"ampere's: unless the file was conjugated after CASA wrote it, an off-centre "
+                f"source is fitted at its mirror position. Leave out the keyword, or pass "
+                f"convention='casa', to read it in CASA's convention.",
+                UserWarning,
+                stacklevel=3,
             )
         meta = {
             "format": "uvfits",
@@ -1019,7 +1102,7 @@ def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool | None) -> V
         _C / freq_grid,
         vis.reshape(-1),
         weight.reshape(-1),
-        conjugate=conjugate,
+        sign=sign,
         extra=coords,
         meta=meta,
         auto=auto,

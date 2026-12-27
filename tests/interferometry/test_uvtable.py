@@ -654,19 +654,72 @@ class TestSign:
         assert len(caught) == 1
         message = str(caught[0].message)
         assert message.startswith("ampere.interferometry.read_uvtable: uv.txt")
-        assert "conjugate=True" in message
+        assert "Pass convention=" in message
         assert "exportuvfits" not in message
         assert caught[0].filename == __file__
         assert got.meta["conjugate_stated"] is False
         assert got.meta["conjugated"] is False
+        assert got.meta["convention"] is None
+        assert got.meta["convention_source"] == "unstated"
+        check(got)
         for stated in (True, False):
             with warnings.catch_warnings():
                 warnings.simplefilter("error")
                 got = read_uvtable(path, conjugate=stated, **kwargs)
             assert got.meta["conjugate_stated"] is True
             assert got.meta["conjugated"] is stated
+            assert got.meta["convention"] is None
+            assert got.meta["convention_source"] == "conjugate"
 
     def test_an_unstated_sign_warns_for_uvfits(self, tmp_path: Path) -> None:
         path, _ = write_uvfits(tmp_path / "v.uvfits")
-        with pytest.warns(UserWarning, match=r"exportuvfits wrote.*needs conjugate=True"):
-            read_uvtable(path)
+        with pytest.warns(UserWarning, match=r"Pass convention=.*needs convention='casa'"):
+            got = read_uvtable(path)
+        assert got.meta["conjugated"] is False
+        assert got.meta["convention_source"] == "unstated"
+
+    @pytest.mark.parametrize("form", ["text", "npz", "uvfits"])
+    @pytest.mark.parametrize(("convention", "conjugated"), [("casa", True), ("ampere", False)])
+    def test_the_convention_can_be_stated_for_any_format(
+        self, tmp_path: Path, form: str, convention: str, conjugated: bool
+    ) -> None:
+        t = columns()
+        kwargs: dict[str, Any] = {"uv_unit": "lambda", "wavelength": WAVE * u.m}
+        if form == "text":
+            path = write_text(tmp_path / "uv.txt", t)
+        elif form == "npz":
+            path = tmp_path / "uv.npz"
+            np.savez(path, u=t["u"], v=t["v"], V=t["re"] + 1j * t["im"], weights=t["weight"])
+        else:
+            path, _ = write_uvfits(tmp_path / "v.uvfits")
+            kwargs = {}
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            got = read_uvtable(path, convention=convention, **kwargs)
+            # The switch it stands for may be given beside it.
+            read_uvtable(path, convention=convention, conjugate=conjugated, **kwargs)
+        sky = gaussian(got.u.values, got.v.values)
+        assert np.abs(sky.imag).max() > 0.01
+        np.testing.assert_allclose(got.visibility, np.conj(sky) if conjugated else sky, atol=1e-6)
+        assert got.meta["conjugated"] is conjugated
+        assert got.meta["conjugate_stated"] is True
+        assert got.meta["convention"] == convention
+        assert got.meta["convention_source"] == "convention"
+
+    @pytest.mark.parametrize(("convention", "conjugate"), [("casa", False), ("ampere", True)])
+    def test_a_contradictory_pair_is_refused(
+        self, tmp_path: Path, convention: str, conjugate: bool
+    ) -> None:
+        table = write_text(tmp_path / "uv.txt", columns())
+        uvfits, _ = write_uvfits(tmp_path / "v.uvfits")
+        for path in (table, uvfits):
+            with pytest.raises(
+                UVTableError, match=f"convention='{convention}' and conjugate={conjugate}"
+            ):
+                read_uvtable(path, convention=convention, conjugate=conjugate)
+
+    @pytest.mark.parametrize("name", ["CASA", "aips", ""])
+    def test_an_unknown_convention_is_refused(self, tmp_path: Path, name: str) -> None:
+        path = write_text(tmp_path / "uv.txt", columns())
+        with pytest.raises(UVTableError, match="'casa', 'ampere', or None"):
+            read_uvtable(path, convention=name)

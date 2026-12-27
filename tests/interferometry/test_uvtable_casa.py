@@ -46,6 +46,8 @@ pytestmark = [
     ),
     # CASA states no unit in most files; TestLayout checks the warning itself.
     pytest.mark.filterwarnings("ignore:.*BUNIT"),
+    # The comparison with CASA's columns reads them as they stand.
+    pytest.mark.filterwarnings("ignore:.*conjugate=False contradicts the header"),
 ]
 
 C = 299792458.0
@@ -68,8 +70,9 @@ def entry(files: Path, name: str) -> dict[str, Any]:
 
 
 def read(
-    files: Path, name: str, stokes: str | None = None, conjugate: bool = True
+    files: Path, name: str, stokes: str | None = None, conjugate: bool | None = None
 ) -> VisibilitySet:
+    """The file as a user reads it, with no keyword, unless *conjugate* is given."""
     return read_uvtable(files / f"{name}.uvfits", stokes=stokes, conjugate=conjugate)
 
 
@@ -206,7 +209,7 @@ def check(files: Path, name: str, stokes: str | None = None) -> VisibilitySet:
     assert (np.abs(got.visibility[good] - want["vis"][good]) <= 3e-7 * size + 1e-12).all()
     np.testing.assert_allclose(got.uncertainty[good], want["weight"][good] ** -0.5, rtol=3e-7)
     np.testing.assert_array_equal(
-        read(files, name, stokes, conjugate=True).visibility[good], np.conj(got.visibility[good])
+        read(files, name, stokes).visibility[good], np.conj(got.visibility[good])
     )
     return got
 
@@ -509,15 +512,19 @@ class TestLayout:
         stokes = "XX" if name == "many255" else "I"
         assert read(files, name, stokes).extra_coords["baseline"][0] == label
 
-    def test_the_two_warnings(self, files: Path) -> None:
+    def test_no_keyword_is_needed(self, files: Path) -> None:
         path = files / "both.uvfits"
-        with pytest.warns(UserWarning, match="conjugate=True") as caught:
-            read_uvtable(path, stokes="I")
-        assert any("BUNIT" in str(w.message) for w in caught)
-        with warnings.catch_warnings(record=True) as quiet:
+        with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            read_uvtable(path, stokes="I", conjugate=True)
-        assert ["BUNIT" in str(w.message) for w in quiet] == [True]
+            native = read_uvtable(path, stokes="I")
+            stated = read_uvtable(path, stokes="I", convention="casa")
+        assert ["BUNIT" in str(w.message) for w in caught] == [True, True]
+        assert native.meta["convention"] == "casa"
+        assert native.meta["convention_source"] == "header"
+        assert native.meta["conjugated"] is True
+        np.testing.assert_array_equal(stated.visibility, native.visibility)
+        with pytest.warns(UserWarning, match="^ampere: .*contradicts the header"):
+            read_uvtable(path, stokes="I", convention="ampere")
 
 
 @pytest.mark.parametrize(
