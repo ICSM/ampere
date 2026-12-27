@@ -963,9 +963,15 @@ def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool | None) -> V
                 jd = jd + fraction
             coords["mjd"] = np.repeat(jd - 2400000.5, n_channels)
         baselines = _parameter(data, "BASELINE")
-        auto = None
+        # CASA writes these two instead when an antenna number is over 255.
+        antenna1, antenna2 = _parameter(data, "ANTENNA1"), _parameter(data, "ANTENNA2")
+        auto = pair = None
         if baselines is not None:
-            first, second = _antenna_numbers(baselines)
+            pair = _antenna_numbers(baselines)
+        elif antenna1 is not None and antenna2 is not None:
+            pair = antenna1.astype(np.int64), antenna2.astype(np.int64)
+        if pair is not None:
+            first, second = pair
             coords["baseline"] = np.repeat(_baseline_labels(hdus, first, second), n_channels)
             auto = np.repeat(first == second, n_channels)
 

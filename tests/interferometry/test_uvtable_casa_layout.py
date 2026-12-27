@@ -275,3 +275,17 @@ class TestWindows:
         path, *_ = write_casa(tmp_path / "partial.uvfits", windows, tables=False)
         with pytest.raises(UVTableError, match="no AIPS FQ table"):
             read_uvtable(path, stokes="I", conjugate=True)
+
+
+class TestAntennas:
+    def test_more_than_255_antennas(self, tmp_path: Path) -> None:
+        """ANTENNA1 and ANTENNA2 take the place of BASELINE."""
+        names = tuple(f"T{i:03d}".encode() for i in range(260))
+        path, *_ = write_casa(
+            tmp_path / "v.uvfits", names=names, pairs=((1, 1), (1, 2), (3, 260), (258, 260))
+        )
+        data = read_uvtable(path, stokes="XX", conjugate=True)
+        labels = data.extra_coords["baseline"][:16:4]
+        assert list(labels) == ["T000-T000", "T000-T001", "T002-T259", "T257-T259"]
+        assert data.meta["n_autocorrelation"] == 5 * 4
+        np.testing.assert_array_equal(data.mask[:16], [True] * 4 + [False] * 12)
