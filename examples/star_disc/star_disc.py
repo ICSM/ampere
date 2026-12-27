@@ -65,7 +65,8 @@ The data
   drawn from the twin's own emulator at the Marshall et al. (2018) parameters
   (1.216 L_sun, 6034 K, log g 4.478, [Fe/H] 0.02) with no dust. It spans
   0.847-0.871 micron at R = 11 000 with 5 % noise, ``calUnc=0.10`` as
-  ``CalibrationScale(st.lognorm(0.10, scale=1.0))``, and ``scaleLengthPrior=
+  ``CalibrationScale(st.lognorm(0.10, scale=1.0))`` (narrower than legacy's; see
+  "Still different" below), and ``scaleLengthPrior=
   0.01`` as the ``Matern32`` length-scale prior ``st.halfnorm(scale=0.01)``
   micron. The amplitude prior is weakly informative, ``st.halfnorm(scale=0.1)``
   Jy, a few per cent of the RVS flux. ``--no-gp`` uses ``IndependentNoise`` here
@@ -144,7 +145,8 @@ defaults of ``ampere/legacy/data/spectrum.py``: a scale, with a ``norm(0, 0.01)`
 prior on its base-10 logarithm; the weight ``w`` of a correlated component, with a
 ``halfnorm(0.2)`` prior; and that component's length scale, with a
 ``halfnorm(0.1)`` prior in micron. Its covariance is ``sigma_i sigma_j (delta_ij +
-w exp(-d_ij**2 / 2 l**2))``. The twin gives each arm the same three.
+w exp(-d_ij**2 / 2 l**2))``. The twin gives each arm a scale, a length scale and,
+in place of the weight, an amplitude in Jy.
 
 **The same as legacy:** the scale's prior (``lognorm(0.01 ln 10)`` is that same
 distribution, about 2.3 per cent; until W8.30 it was ``lognorm(0.10)``, 4.3 times
@@ -156,17 +158,38 @@ wider), the squared-exponential kernel, and the length scale's prior.
   it by each sample's quoted error; those errors vary by a factor of nine along SL
   and of 23 along LL. The amplitude's prior, :func:`irs_amplitude_prior`, is a
   half-normal whose mean square is legacy's at the arm's median error (4.5 mJy for
-  SL, 2.4 mJy for LL). Over draws from the two priors, the error on an arm's
-  overall level grows by a median factor of 1.11 here against 1.21 in legacy for
-  SL, and 1.11 against 1.11 for LL; for a feature 0.15 micron wide, 1.17 against
-  1.14 and 1.08 against 1.08. The 95th percentiles are higher here (1.94 against
-  1.77 for SL's level, 1.67 against 1.39 for LL's).
+  SL, 2.4 mJy for LL). So the twin loosens the best-measured samples more than
+  legacy does, and leaves the worst-measured almost untouched. The table is the
+  factor by which the GP widens a generalised-least-squares error, over 30 000
+  draws from each prior: median (95th percentile). "Level" is the error on a
+  factor multiplying the whole arm's model spectrum at the synthetic truth;
+  "feature" is the error on the height of a Gaussian of standard deviation 0.15
+  micron centred on the sample named.
+
+  =====================================  ============  ============
+  widening of                            twin          legacy
+  =====================================  ============  ============
+  SL level                               1.13 (2.07)   1.21 (1.84)
+  SL feature, smallest error (10.2 um)   1.24 (2.58)   1.14 (1.51)
+  SL feature, middle (8.5 um)            1.15 (2.11)   1.14 (1.54)
+  SL feature, largest error (7.5 um)     1.06 (1.51)   1.20 (1.70)
+  LL level                               1.06 (1.40)   1.08 (1.29)
+  LL feature, smallest error (26.5 um)   1.17 (2.04)   1.08 (1.23)
+  LL feature, middle (22.5 um)           1.06 (1.40)   1.08 (1.23)
+  LL feature, largest error (36.3 um)    1.002 (1.02)  1.08 (1.23)
+  =====================================  ============  ============
+
 * The scale multiplies the model, where legacy's multiplies the data and leaves
   the errors alone. The prior is symmetric in the logarithm, so it is the same
   either way round. Legacy's emcee also evaluates it without the Jacobian of the
   logarithm, a shift of about 0.05 per cent in the scale.
 * Legacy sets correlations below ``1e-3`` to zero, which can make its covariance
   indefinite (:doc:`legacy`); nothing is truncated here.
+* The RVS spectrum's scale has a narrower prior than legacy's. Legacy's
+  ``calUnc=0.10`` is a width on the base-10 logarithm of the scale; the twin's
+  ``lognorm(0.10)`` has that width on the natural logarithm, 2.3 times narrower: a
+  95 % range of 0.822 to 1.217 against legacy's 0.637 to 1.570.
+  :mod:`examples.phoenix_star` translates its ``calUnc=0.0025`` the same way.
 
 The quoted errors are far larger than the scatter (with the star fixed,
 chi-squared is about 52 for the 183 SL samples and 22 for the 177 LL samples), so
