@@ -750,9 +750,8 @@ called. The rules a reader can rely on:
   `attach_evidence`, and an `Evidence` from `bridge_evidence` or
   `SavageDickey.evidence` (`Evidence.approximate_solvers` carries it), and those
   two functions warn when they compute on such a run; an `Evidence` constructed
-  by hand is not. The solver of a
-  `JointGaussianProcessNoise` is in no attribute of a run, so it is not marked
-  either.
+  by hand is not. A joint noise group's solver is read the same way from
+  `ampere_joint_noise` (§9), and is named under the group's label.
 - `bridge_evidence(run, problem)` needs `posterior`, `sample_stats.log_prior` and
   `sample_stats.log_likelihood`, the problem (by `ampere_problem_hash`) and
   `ampere_approximation == "none"`. `savage_dickey(run, problem, narrow)` needs
@@ -1138,6 +1137,27 @@ archive, the optimum's own record (`Optimum.provenance`) holding the rest.
 Neither is an input to `problem_fingerprint` — they describe how the run
 began, not what problem it was over — but the schema constant is, so
 `ampere_problem_hash` moves at this bump as at every previous one.
+
+**A second conditional attribute** *(Added W8.27, 2026-12-27; decision-log row
+"A joint noise group in provenance")*. **`ampere_joint_noise`** is written only
+when the collection declares a joint noise group: canonical JSON, by group
+label, of `members` (dataset labels in channel order), `noise` (the class),
+`parameters`, `buffers`, and where the noise model has them `kernel`,
+`coupling` (the class), `solver` (`name`, `class`, `exact` and, for a dataclass
+solver, `config`, as in `ampere_likelihoods`) and `solver_config` (the solver's
+`provenance_config()`). It is beside `ampere_likelihoods` and
+`ampere_solver_config` and not inside them, because a reader may take their keys
+for dataset labels; being conditional, it moves no other run's attributes and
+rides no schema bump.
+
+**It is recorded and not hashed, and that is an open question.** A group's
+kernel family, solver, solver settings and channel order are in no hash today:
+`ampere_problem_hash`, `ampere_model_hash`, `ampere_spec_hash` and the artefact
+key agree between two problems that differ only in them, although they score the
+same θ differently. Only the group's parameters reach the hashes, through the
+merged spec (and, since W8.20, its foreign functions, through
+`joint_foreign`). Until that is ruled on, do not rely on a hash to tell two such
+problems apart.
 
 **One conditional attribute, and the constant does not move** *(Added W8.0,
 2026-12-24; decision-log row "A host callable on the native path")*.

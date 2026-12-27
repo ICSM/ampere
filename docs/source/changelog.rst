@@ -7,6 +7,12 @@ can do with each release, not which pull requests made it.
 Unreleased
 ----------
 
+* **A run records its joint noise groups.** ``ampere_joint_noise`` names each
+  group's members, kernel, solver, whether the solver is exact, and its
+  settings, so an evidence computed with an approximate solver in a group is
+  now marked and warned about, as a dataset's is. Note that a group's kernel
+  and solver still enter no hash: two problems that differ only in them share
+  ``ampere_problem_hash`` and the trained-artefact cache key.
 * **The PHOENIX example's emulator was retrained and its flux constant
   corrected.** ``examples/phoenix_star`` and ``examples/star_disc`` now give
   :math:`F_\nu` ten times fainter than before (the old conversion constant was
