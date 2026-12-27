@@ -68,12 +68,15 @@ The data
   ``CalibrationScale(st.lognorm(0.10, scale=1.0))``, and ``scaleLengthPrior=
   0.01`` as the ``Matern32`` length-scale prior ``st.halfnorm(scale=0.01)``
   micron. The amplitude prior is weakly informative, ``st.halfnorm(scale=0.1)``
-  Jy, a few per cent of the RVS flux. ``--no-gp`` uses ``IndependentNoise``.
+  Jy, a few per cent of the RVS flux. ``--no-gp`` uses ``IndependentNoise`` here
+  and on the IRS arms. ``--solver quasisep`` solves this arm's GP in O(N) instead
+  of O(N^3): the same likelihood, faster.
 * **IRS.** The Spitzer spectrum the legacy reads,
   ``examples/star_disc/cassis_yaaar_spcfw_5295616t.fits`` (AOR 5295616), is fitted
   by default, as two datasets, ``"sl"`` and ``"ll"``, read with
   :func:`~ampere.spectroscopy.read_cassis` by :func:`.generators.read_irs`,
-  each with ``Resample``, a ``CalibrationScale`` and independent noise. Where
+  each with ``Resample``, a ``CalibrationScale`` and a GP, under legacy's priors
+  ("The IRS noise model" below). Where
   two orders share a wavelength one sample is kept, and ``flag1`` does not mask
   (the reader's default), so the fit sees every sample the legacy
   reads bar those repeats. ``--irs PATH`` reads another file of the same kind;
@@ -132,17 +135,45 @@ What changed in the translation
   Rayleigh-Jeans tail beyond 5.5 micron adds about 0.1 % for these stars.
 * **Vacuum wavelengths**, and ``Resample`` in place of ``spectres``, as in
   :mod:`examples.phoenix_star`.
-* **The IRS noise model and calibration prior.** The legacy gives each IRS
-  chunk (SL and LL) three nuisance parameters: a scale with a
-  ``norm(0, 0.01)`` prior on its base-10 logarithm (about 2.3 per cent), the
-  weight of a correlated-noise (RBF) component with a ``halfnorm(0.2)`` prior,
-  and that component's length scale with a ``halfnorm(0.1)`` prior in micron.
-  The twin gives each only a scale, with a ``lognorm(0.10)`` prior, 4.3 times
-  wider, and independent noise. The gap to the legacy fit is therefore
-  narrowed, not closed. The quoted errors are far larger than the scatter (at
-  best fits with the star fixed, chi-squared is about 52 for the 183 SL samples
-  and 22 for the 177 LL samples), so they are not independent from sample to
-  sample, and a correlated component is what the legacy had for that.
+* **The IRS noise model** is in its own section, next.
+
+The IRS noise model
+-------------------
+The legacy gives each IRS chunk (SL and LL) three nuisance parameters, from the
+defaults of ``ampere/legacy/data/spectrum.py``: a scale, with a ``norm(0, 0.01)``
+prior on its base-10 logarithm; the weight ``w`` of a correlated component, with a
+``halfnorm(0.2)`` prior; and that component's length scale, with a
+``halfnorm(0.1)`` prior in micron. Its covariance is ``sigma_i sigma_j (delta_ij +
+w exp(-d_ij**2 / 2 l**2))``. The twin gives each arm the same three.
+
+**The same as legacy:** the scale's prior (``lognorm(0.01 ln 10)`` is that same
+distribution, about 2.3 per cent; until W8.30 it was ``lognorm(0.10)``, 4.3 times
+wider), the squared-exponential kernel, and the length scale's prior.
+
+**Still different:**
+
+* The correlated component has one amplitude per arm, in Jy, where legacy weights
+  it by each sample's quoted error; those errors vary by a factor of nine along SL
+  and of 23 along LL. The amplitude's prior, :func:`irs_amplitude_prior`, is a
+  half-normal whose mean square is legacy's at the arm's median error (4.5 mJy for
+  SL, 2.4 mJy for LL). Over draws from the two priors, the error on an arm's
+  overall level grows by a median factor of 1.11 here against 1.21 in legacy for
+  SL, and 1.11 against 1.11 for LL; for a feature 0.15 micron wide, 1.17 against
+  1.14 and 1.08 against 1.08. The 95th percentiles are higher here (1.94 against
+  1.77 for SL's level, 1.67 against 1.39 for LL's).
+* The scale multiplies the model, where legacy's multiplies the data and leaves
+  the errors alone. The prior is symmetric in the logarithm, so it is the same
+  either way round. Legacy's emcee also evaluates it without the Jacobian of the
+  logarithm, a shift of about 0.05 per cent in the scale.
+* Legacy sets correlations below ``1e-3`` to zero, which can make its covariance
+  indefinite (:doc:`legacy`); nothing is truncated here.
+
+The quoted errors are far larger than the scatter (with the star fixed,
+chi-squared is about 52 for the 183 SL samples and 22 for the 177 LL samples), so
+they are not independent from sample to sample. A GP added on top of them, here
+as in legacy, can only widen them; it does not repair that. Only the dense solver
+takes a squared exponential: at under 200 samples an arm, it adds a millisecond
+or two to an evaluation.
 
 ::
 
@@ -150,6 +181,7 @@ What changed in the translation
     python -m examples.star_disc --synthetic       # the coverage run
     python -m examples.star_disc --irs PATH        # another CASSIS file
     python -m examples.star_disc --no-irs          # without the IRS spectrum
+    python -m examples.star_disc --engine nuts --backend jax --solver quasisep
 
 Coverage run (Accept criterion)
 -------------------------------
@@ -248,21 +280,17 @@ import numpy as np
 import scipy.stats as st
 from astropy import constants
 
-from ampere.backends.reference import CalibrationScale, Resample, SyntheticPhotometry
 from ampere.core import (
     DTYPE,
+    ArrayOps,
     ChannelRequirements,
     Censoring,
     Dataset,
     DatasetCollection,
-    DenseGP,
     FittingProblem,
     GaussianFamily,
-    GaussianProcessNoise,
-    IndependentNoise,
     Instrument,
     Likelihood,
-    Matern32,
     Model,
     ModelResult,
     Spectrum,
@@ -280,11 +308,19 @@ from examples.phoenix_star.emulator import (
     plan_arrays,
     star_log_flux,
 )
+from examples.phoenix_star.phoenix_star import (
+    BACKENDS,
+    SOLVERS,
+    backend_module,
+    gp_solver,
+    noise_module,
+)
 
 from . import generators
 
 __all__ = [
     "GRID",
+    "IRS_LABELS",
     "PARALLAX",
     "PRIORS",
     "QUALIFIED_TRUTH",
@@ -293,8 +329,10 @@ __all__ = [
     "build_instruments",
     "build_model",
     "build_problem",
+    "disc_class",
     "dust_flux",
     "fit",
+    "irs_amplitude_prior",
     "main",
     "photometry_step",
     "planck_jy",
@@ -330,7 +368,18 @@ TOPHATS: dict[str, tuple[float, float]] = {
 }
 
 CALIBRATION_PRIOR = st.lognorm(0.10, scale=1.0)
-IRS_CALIBRATION_PRIOR = st.lognorm(0.10, scale=1.0)
+
+#: The IRS arms: the Short-Low and the Long-Low module, legacy's two chunks.
+IRS_LABELS = ("sl", "ll")
+
+#: Legacy's defaults for a spectrum given none of the three (``Spectrum.__init__``,
+#: ``ampere/legacy/data/spectrum.py``): ``norm(0, 0.01)`` on the base-10 logarithm
+#: of the scale (``calUnc``), ``halfnorm(0.2)`` on the correlated component's weight
+#: and ``halfnorm(0.1)`` micron on its length scale. The scale's prior is the same
+#: distribution in natural logarithms, sigma ``0.01 ln 10``, about 2.3 per cent.
+IRS_CALIBRATION_PRIOR = st.lognorm(0.01 * np.log(10.0), scale=1.0)
+IRS_GP_WEIGHT_PRIOR = st.halfnorm(scale=0.2)
+IRS_GP_LENGTH_SCALE_PRIOR = st.halfnorm(scale=0.1)
 GP_LENGTH_SCALE_PRIOR = st.halfnorm(scale=0.01)
 GP_AMPLITUDE_PRIOR = st.halfnorm(scale=0.1)
 
@@ -342,6 +391,10 @@ DEFAULT_STEPS = 4000
 DEFAULT_BURN_IN = 1000
 QUICK_STEPS = 800
 QUICK_BURN_IN = 200
+# NUTS (torch or jax).
+DEFAULT_WARMUP = 1000
+DEFAULT_DRAWS = 1000
+DEFAULT_CHAINS = 4
 
 _H = constants.h.cgs.value
 _C = constants.c.cgs.value
@@ -352,27 +405,41 @@ _AU = 1.495978707e11
 _PC = 3.0857e16
 
 
-def planck_jy(wavelength: Any, temperature: Any) -> np.ndarray:
-    """``B_nu(T)`` in Jy sr^-1 at *wavelength* (micron): cgs Planck x 1e23."""
-    nu = _C / (np.asarray(wavelength, dtype=float) * 1e-4)
-    # Deep in the Wien tail expm1 overflows to inf and the flux is exactly 0.
-    with np.errstate(over="ignore"):
-        return 1e23 * 2.0 * _H * nu**3 / _C**2 / np.expm1(_H * nu / (_K * temperature))
+def planck_jy(wavelength: Any, temperature: Any, *, ops: ArrayOps = NUMPY_OPS) -> Any:
+    """``B_nu(T)`` in Jy sr^-1 at *wavelength* (micron): cgs Planck x 1e23.
+
+    Written with ``exp(-x)``, which underflows to a flux of exactly zero deep in
+    the Wien tail, where ``exp(x)`` overflows and its gradient is not a number.
+    """
+    nu = _C / (ops.asarray(wavelength) * 1e-4)
+    decay = ops.exp(-_H * nu / (_K * temperature))
+    return 1e23 * 2.0 * _H * nu**3 / _C**2 * decay / (1.0 - decay)
 
 
 def dust_flux(
-    wavelength: Any, log_area: float, t_dust: float, lambda_0: float, beta: float, distance: float
-) -> np.ndarray:
+    wavelength: Any,
+    log_area: Any,
+    t_dust: Any,
+    lambda_0: Any,
+    beta: Any,
+    distance: Any,
+    *,
+    ops: ArrayOps = NUMPY_OPS,
+) -> Any:
     """``QuickSED``'s dust term, Jy (lines 158-164, transcribed)."""
-    wavelength = np.asarray(wavelength, dtype=float)
-    emission = planck_jy(wavelength, t_dust)
-    modified = wavelength >= lambda_0
-    emission = np.where(modified, emission * (lambda_0 / wavelength) ** beta, emission)
-    return emission * np.pi * ((10**log_area * _AU) / (distance * _PC)) ** 2
+    wavelength = ops.asarray(wavelength)
+    emission = planck_jy(wavelength, t_dust, ops=ops)
+    modified = emission * (lambda_0 / wavelength) ** beta
+    emission = ops.where(wavelength >= lambda_0, modified, emission)
+    return emission * np.pi * ((10.0**log_area * _AU) / (distance * _PC)) ** 2
 
 
 class StarDisc(Model):
     """``QuickSEDModel``'s twin: an emulated PHOENIX star plus a modified blackbody.
+
+    :attr:`OPS` is the array namespace; the torch and jax twins
+    (:mod:`.model_torch`, :mod:`.model_jax`) change only that and the capability
+    flags.
 
     Parameters
     ----------
@@ -386,6 +453,7 @@ class StarDisc(Model):
         Buffer, parsec.
     """
 
+    OPS: ClassVar[ArrayOps] = NUMPY_OPS
     CHANNELS: ClassVar[tuple[str, ...]] = ("sed", "rvs")
     AXIS: ClassVar[str] = "spectral_axis"
 
@@ -405,10 +473,11 @@ class StarDisc(Model):
         for name, default in PRIORS.items():
             self.register_parameter(as_parameter(name, priors.get(name, default)))
         self.register_buffer("distance", np.asarray(distance, dtype=DTYPE), unit=u.pc)
-        self.arrays = emulator_arrays(NUMPY_OPS, self.data)
+        self.arrays = emulator_arrays(self.OPS, self.data)
         self.plans: dict[str, ChannelPlan] = {}
         self.plan_arrays: dict[str, dict[str, Any]] = {}
         self.templates: dict[str, Spectrum] = {}
+        self.grids: dict[str, Any] = {}
         rvs = generators.rvs_grid() if rvs_wavelength is None else rvs_wavelength
         self._adopt("sed", np.asarray(wavelength, dtype=DTYPE))
         self._adopt("rvs", np.asarray(rvs, dtype=DTYPE))
@@ -416,7 +485,9 @@ class StarDisc(Model):
     def _adopt(self, channel: str, grid: np.ndarray) -> None:
         plan = channel_plan(self.data, channel, grid, extinction=False)
         self.plans[channel] = plan
-        self.plan_arrays[channel] = plan_arrays(NUMPY_OPS, plan)
+        self.plan_arrays[channel] = plan_arrays(self.OPS, plan)
+        # Built here, outside any trace, as in examples.phoenix_star.
+        self.grids[channel] = self.OPS.asarray(plan.wavelength)
         self.templates[channel] = Spectrum(grid * u.um, np.zeros(grid.size, dtype=DTYPE), unit=u.Jy)
 
     def compile_for(self, requirements: Mapping[str, ChannelRequirements]) -> Model:
@@ -428,75 +499,123 @@ class StarDisc(Model):
             self._adopt(channel, np.asarray(asked[self.AXIS].coordinates(), dtype=DTYPE))
         return self
 
-    def star(self, channel: str, ctx: Mapping[str, Any]) -> np.ndarray:
-        """The photosphere on *channel*, Jy."""
-        shape = log_shape(NUMPY_OPS, self.arrays, ctx["teff"], ctx["logg"], ctx["feh"])
+    def star(self, channel: str, ctx: Mapping[str, Any]) -> Any:
+        """The photosphere on *channel*, Jy, as a backend array."""
+        shape = log_shape(self.OPS, self.arrays, ctx["teff"], ctx["logg"], ctx["feh"])
         log_flux = star_log_flux(
-            NUMPY_OPS,
+            self.OPS,
             self.plans[channel],
             self.plan_arrays[channel],
             shape,
-            np.log10(float(ctx["luminosity"])),
+            self.OPS.log10(self.OPS.asarray(ctx["luminosity"])),
             ctx["distance"],
         )
         return 10.0**log_flux
 
-    def dust(self, channel: str, ctx: Mapping[str, Any]) -> np.ndarray:
-        """The dust on *channel*, Jy."""
+    def dust(self, channel: str, ctx: Mapping[str, Any]) -> Any:
+        """The dust on *channel*, Jy, as a backend array."""
+        names = ("log_area", "t_dust", "lambda_0", "beta", "distance")
         return dust_flux(
-            self.plans[channel].wavelength,
-            float(ctx["log_area"]),
-            float(ctx["t_dust"]),
-            float(ctx["lambda_0"]),
-            float(ctx["beta"]),
-            float(ctx["distance"]),
+            self.grids[channel], *(self.OPS.asarray(ctx[name]) for name in names), ops=self.OPS
         )
 
-    def evaluate(self, **values: Any) -> ModelResult:
+    # -- the native surface (found by hasattr on torch and jax) ------------
+
+    def grid(self, channel: str) -> Any:
+        """*channel*'s wavelength grid, micron, as a backend array."""
+        return self.grids[channel]
+
+    def flux(self, channel: str, values: Mapping[str, Any] | None = None) -> Any:
+        """*channel*'s ``F_nu`` in Jy, as a backend array."""
         ctx = self.context(values)
+        return self.star(channel, ctx) + self.dust(channel, ctx)
+
+    # -- the contract surface ------------------------------------------------
+
+    def evaluate(self, **values: Any) -> ModelResult:
         emitted = {}
         for channel in self.CHANNELS:
-            total = self.star(channel, ctx) + self.dust(channel, ctx)
-            emitted[channel] = self.templates[channel].with_values(np.asarray(total, dtype=DTYPE))
+            total = np.asarray(self.OPS.to_numpy(self.flux(channel, values)), dtype=DTYPE)
+            emitted[channel] = self.templates[channel].with_values(total)
         return ModelResult(emitted)
 
 
-def build_model() -> StarDisc:
+def disc_class(backend: str) -> type[StarDisc]:
+    """:class:`StarDisc` for *backend* (the native twins import torch/jax)."""
+    if backend == "reference":
+        return StarDisc
+    backend_module(backend)
+    if backend == "torch":
+        from .model_torch import StarDisc as TorchDisc
+
+        return TorchDisc
+    from .model_jax import StarDisc as JaxDisc
+
+    return JaxDisc
+
+
+def build_model(backend: str = "reference") -> StarDisc:
     """The star-plus-disc model with the legacy ``lims`` as flat priors."""
-    return StarDisc()
+    return disc_class(backend)()
 
 
-def photometry_step(names: list[str]) -> SyntheticPhotometry:
+def photometry_step(names: list[str], backend: str = "reference") -> Any:
     """One step for all the named filters, measured curves and top-hats alike."""
-    return SyntheticPhotometry.from_library(names, GRID, library=generators.filter_library())
+    return backend_module(backend).SyntheticPhotometry.from_library(
+        names, GRID, library=generators.filter_library()
+    )
 
 
-def _gp_likelihood(*, gp: bool) -> Likelihood:
-    if not gp:
-        return Likelihood(GaussianFamily(), IndependentNoise())
-    kernel = Matern32(
-        GP_AMPLITUDE_PRIOR,
-        GP_LENGTH_SCALE_PRIOR,
+def irs_amplitude_prior(spectrum: Spectrum) -> Any:
+    """The half-normal prior on an IRS arm's GP amplitude, Jy.
+
+    Legacy's component has the variance ``w sigma_i sigma_j`` with ``w ~
+    halfnorm(0.2)``. The scale here gives an amplitude whose prior mean square is
+    legacy's at the arm's median quoted error, ``E[w] median(sigma)**2``: 0.40 of
+    that error, 4.5 mJy for Short-Low and 2.4 mJy for Long-Low.
+    """
+    typical = float(np.median(np.asarray(spectrum.uncertainty)[~np.asarray(spectrum.mask)]))
+    return st.halfnorm(scale=np.sqrt(IRS_GP_WEIGHT_PRIOR.mean()) * typical)
+
+
+def _gp_likelihood(
+    backend: str, family: str, amplitude: Any, length_scale: Any, solver: str = "dense"
+) -> Likelihood:
+    """A GP over wavelength: *family* names the kernel, amplitude in Jy."""
+    noise = noise_module(backend)
+    kernel = getattr(noise, family)(
+        amplitude,
+        length_scale,
         amplitude_unit=u.Jy,
         length_scale_unit=u.um,
         axes=("spectral_axis",),
     )
-    return Likelihood(GaussianFamily(), GaussianProcessNoise(kernel, DenseGP()))
+    return Likelihood(
+        GaussianFamily(), noise.GaussianProcessNoise(kernel, gp_solver(backend, solver))
+    )
 
 
-def build_instruments(names: list[str], irs: list[Spectrum] | None = None) -> dict[str, Instrument]:
+def build_instruments(
+    names: list[str], irs: list[Spectrum] | None = None, backend: str = "reference"
+) -> dict[str, Instrument]:
     """The photometry (``"sed"``), the RVS spectrograph (``"rvs"``) and any IRS chunks."""
+    module = backend_module(backend)
     instruments = {
-        "photometry": Instrument([photometry_step(names)], channel="sed", label="photometry"),
+        "photometry": Instrument(
+            [photometry_step(names, backend)], channel="sed", label="photometry"
+        ),
         "rvs": Instrument(
-            [Resample(generators.rvs_grid()), CalibrationScale(CALIBRATION_PRIOR)],
+            [module.Resample(generators.rvs_grid()), module.CalibrationScale(CALIBRATION_PRIOR)],
             channel="rvs",
             label="rvs",
         ),
     }
-    for label, spectrum in zip(("sl", "ll"), irs or [], strict=False):
+    for label, spectrum in zip(IRS_LABELS, irs or [], strict=False):
         instruments[label] = Instrument(
-            [Resample(spectrum.spectral_axis.values), CalibrationScale(IRS_CALIBRATION_PRIOR)],
+            [
+                module.Resample(spectrum.spectral_axis.values),
+                module.CalibrationScale(IRS_CALIBRATION_PRIOR),
+            ],
             channel="sed",
             label=label,
         )
@@ -504,17 +623,24 @@ def build_instruments(names: list[str], irs: list[Spectrum] | None = None) -> di
 
 
 def build_problem(
+    backend: str = "reference",
     *,
     synthetic: bool = False,
     gp: bool = True,
+    solver: str = "dense",
     irs: str | Path | None = generators.IRS_FILE,
     limits: bool = True,
     seed: int = generators.SEED,
 ) -> FittingProblem:
     """The composed problem: the votable (or its synthetic twin), RVS, IRS.
 
+    *backend* supplies every piece of the fit; the data are drawn on the
+    reference backend whichever it is, so every backend fits the same numbers.
+
     ``irs`` is a CASSIS file, by default the vendored one, or ``None`` for no
-    IRS datasets.
+    IRS datasets. ``gp=False`` gives the three spectra independent noise.
+    *solver* is the RVS arm's, ``"dense"`` or ``"quasisep"`` (the same likelihood,
+    faster); the IRS arms' squared exponential has only the dense one.
 
     With ``limits`` (the default) the photometry also holds the CSV's two
     flagged upper limits as censored points, twenty-five in all; ``limits=False``
@@ -551,7 +677,7 @@ def build_problem(
         "photometry": generators.with_values(phot, values, error),
         "rvs": observed_rvs,
     }
-    for label, spectrum in zip(("sl", "ll"), chunks or [], strict=False):
+    for label, spectrum in zip(IRS_LABELS, chunks or [], strict=False):
         if synthetic:
             sigma = spectrum.uncertainty
             spectrum = generators.with_values(
@@ -564,40 +690,69 @@ def build_problem(
 
     # The limits are a declaration on an independent-noise dataset: a flag per
     # photometric point, True for the CSV's two (likelihoods.md section 9).
+    noise = noise_module(backend)
     flags = np.arange(len(names)) >= len(names) - (2 if limits else 0)
-    photometry = Likelihood(
+    likelihoods = {
+        label: Likelihood(GaussianFamily(), noise.IndependentNoise()) for label in instruments
+    }
+    likelihoods["photometry"] = Likelihood(
         GaussianFamily(),
-        IndependentNoise(),
+        noise.IndependentNoise(),
         censoring=Censoring.upper_limits(flags) if limits else None,
     )
-    datasets = {
-        label: Dataset(
-            observed[label],
-            instrument,
-            likelihood=photometry
-            if label == "photometry"
-            else _gp_likelihood(gp=gp)
-            if label == "rvs"
-            else Likelihood(GaussianFamily(), IndependentNoise()),
+    if gp:
+        likelihoods["rvs"] = _gp_likelihood(
+            backend, "Matern32", GP_AMPLITUDE_PRIOR, GP_LENGTH_SCALE_PRIOR, solver
         )
+        for label, spectrum in zip(IRS_LABELS, chunks or [], strict=False):
+            likelihoods[label] = _gp_likelihood(
+                backend,
+                "SquaredExponential",
+                irs_amplitude_prior(spectrum),
+                IRS_GP_LENGTH_SCALE_PRIOR,
+            )
+    if backend != "reference":
+        instruments = build_instruments(names, chunks, backend)
+    datasets = {
+        label: Dataset(observed[label], instrument, likelihood=likelihoods[label])
         for label, instrument in instruments.items()
     }
-    return FittingProblem(build_model(), DatasetCollection(datasets), seed=seed)
+    return FittingProblem(build_model(backend), DatasetCollection(datasets), seed=seed)
 
 
 def fit(
     problem: FittingProblem,
     *,
+    engine: str = "emcee",
     walkers: int | None = None,
     steps: int | None = None,
     burn_in: int | None = None,
+    draws: int | None = None,
+    warmup: int | None = None,
+    chains: int | None = None,
     progress: bool = False,
 ) -> Any:
-    """emcee, the legacy's engine, at the legacy budget by default."""
+    """emcee, the legacy's engine, at the legacy budget by default; or NUTS on torch or jax."""
+    if engine == "nuts":
+        if problem.backend == "reference":
+            raise SystemExit(
+                "engine 'nuts' needs gradients: build the problem with --backend torch or "
+                "--backend jax (the reference backend is not differentiable)."
+            )
+        from ampere.inference import NUTSEngine
+
+        return NUTSEngine(problem).run(
+            draws or DEFAULT_DRAWS,
+            warmup=DEFAULT_WARMUP if warmup is None else warmup,
+            chains=chains or DEFAULT_CHAINS,
+            progress=progress,
+        )
+    if engine != "emcee":
+        raise SystemExit(f"unknown engine {engine!r}; choose emcee or nuts.")
     from ampere.inference import EmceeEngine
 
-    engine = EmceeEngine(problem, walkers=walkers or DEFAULT_WALKERS)
-    return engine.run(
+    emcee_engine = EmceeEngine(problem, walkers=walkers or DEFAULT_WALKERS)
+    return emcee_engine.run(
         steps or DEFAULT_STEPS,
         burn_in=DEFAULT_BURN_IN if burn_in is None else burn_in,
         progress=progress,
@@ -634,26 +789,48 @@ def report(run: Any, *, synthetic: bool = True) -> str:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--backend", choices=BACKENDS, default="reference")
+    parser.add_argument("--engine", choices=("emcee", "nuts"), default="emcee")
     parser.add_argument("--synthetic", action="store_true", help="the coverage-run data")
     parser.add_argument("--irs", type=Path, default=generators.IRS_FILE, help="a CASSIS file")
     parser.add_argument("--no-irs", dest="irs", action="store_const", const=None)
     parser.add_argument("--no-gp", dest="gp", action="store_false", help="IndependentNoise")
+    parser.add_argument("--solver", choices=tuple(SOLVERS), default="dense", help="the RVS GP's")
     parser.add_argument("--quick", action="store_true", help="800 steps, 200 burn-in")
     parser.add_argument("--seed", type=int, default=generators.SEED)
     parser.add_argument("--walkers", type=int, default=None)
     parser.add_argument("--steps", type=int, default=None)
     parser.add_argument("--burn-in", type=int, default=None)
+    parser.add_argument("--draws", type=int, default=None, help="NUTS draws per chain")
+    parser.add_argument("--warmup", type=int, default=None)
+    parser.add_argument("--chains", type=int, default=None)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(sys.argv[1:] if argv is None else argv)
-    problem = build_problem(synthetic=args.synthetic, gp=args.gp, irs=args.irs, seed=args.seed)
+    problem = build_problem(
+        args.backend,
+        synthetic=args.synthetic,
+        gp=args.gp,
+        solver=args.solver,
+        irs=args.irs,
+        seed=args.seed,
+    )
     print(f"free parameters: {problem.parameters.free_names}")
     steps = args.steps or (QUICK_STEPS if args.quick else None)
     burn_in = args.burn_in if args.burn_in is not None else (QUICK_BURN_IN if args.quick else None)
     started = time.perf_counter()
-    run = fit(problem, walkers=args.walkers, steps=steps, burn_in=burn_in)
+    run = fit(
+        problem,
+        engine=args.engine,
+        walkers=args.walkers,
+        steps=steps,
+        burn_in=burn_in,
+        draws=args.draws,
+        warmup=args.warmup,
+        chains=args.chains,
+    )
     elapsed = time.perf_counter() - started
     print(report(run, synthetic=args.synthetic))
     print(f"  {elapsed:.1f} s wall clock")

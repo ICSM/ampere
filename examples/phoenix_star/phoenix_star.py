@@ -183,12 +183,14 @@ __all__ = [
     "GRID",
     "PRIORS",
     "QUALIFIED_TRUTH",
+    "SOLVERS",
     "PhoenixStar",
     "backend_module",
     "build_instruments",
     "build_model",
     "build_problem",
     "fit",
+    "gp_solver",
     "main",
     "recovers_truth",
     "report",
@@ -196,6 +198,9 @@ __all__ = [
 ]
 
 BACKENDS = ("reference", "torch", "jax")
+
+#: The two exact solvers of the RVS spectrum's GP, by their class names.
+SOLVERS = {"dense": "DenseGP", "quasisep": "QuasisepGP"}
 
 #: The legacy model grid (``phoenixstar.py`` line 166), micron.
 GRID = 10 ** np.linspace(-0.5, 1.0, 2000)
@@ -425,25 +430,41 @@ def build_instruments(backend: str = "reference") -> tuple[Instrument, Instrumen
     return catalogue, rvs
 
 
-def _rvs_likelihood(backend: str, *, gp: bool) -> Likelihood:
+def gp_solver(backend: str, name: str) -> Any:
+    """*backend*'s ``"dense"`` or ``"quasisep"`` GP solver.
+
+    Both are exact for a ``Matern32`` over wavelength, so they give the same
+    posterior; the quasiseparable one costs O(N), the dense one O(N^3).
+    """
+    if name not in SOLVERS:
+        raise ValueError(f"unknown GP solver {name!r}; the two are {tuple(SOLVERS)}.")
+    return getattr(noise_module(backend), SOLVERS[name])()
+
+
+def _rvs_likelihood(backend: str, *, gp: bool, solver: str = "dense") -> Likelihood:
     noise = noise_module(backend)
     if not gp:
         return Likelihood(GaussianFamily(), noise.IndependentNoise())
-    module = noise_module(backend)
-    kernel = module.Matern32(
+    kernel = noise.Matern32(
         GP_AMPLITUDE_PRIOR,
         GP_LENGTH_SCALE_PRIOR,
         amplitude_unit=u.Jy,
         length_scale_unit=u.um,
         axes=("spectral_axis",),
     )
-    return Likelihood(GaussianFamily(), noise.GaussianProcessNoise(kernel, module.DenseGP()))
+    return Likelihood(
+        GaussianFamily(), noise.GaussianProcessNoise(kernel, gp_solver(backend, solver))
+    )
 
 
 def build_problem(
-    backend: str = "reference", *, gp: bool = True, seed: int = generators.SEED
+    backend: str = "reference",
+    *,
+    gp: bool = True,
+    solver: str = "dense",
+    seed: int = generators.SEED,
 ) -> FittingProblem:
-    """The composed problem, entirely from *backend*'s pieces."""
+    """The composed problem, entirely from *backend*'s pieces; *solver* as :func:`gp_solver`."""
     model = build_model(backend)
     catalogue, rvs = build_instruments(backend)
     # The observation is drawn on the reference backend, so every backend
@@ -459,7 +480,9 @@ def build_problem(
                 catalogue,
                 likelihood=Likelihood(GaussianFamily(), noise.IndependentNoise()),
             ),
-            "rvs": Dataset(observed_rvs, rvs, likelihood=_rvs_likelihood(backend, gp=gp)),
+            "rvs": Dataset(
+                observed_rvs, rvs, likelihood=_rvs_likelihood(backend, gp=gp, solver=solver)
+            ),
         }
     )
     return FittingProblem(model, datasets, seed=seed)
@@ -578,6 +601,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--engine", default="sbi", choices=["sbi", "nuts", "emcee"])
     parser.add_argument("--backend", default=None, choices=list(BACKENDS))
     parser.add_argument("--no-gp", dest="gp", action="store_false", help="IndependentNoise")
+    parser.add_argument("--solver", choices=tuple(SOLVERS), default="dense", help="the GP's")
     parser.add_argument("--seed", type=int, default=generators.SEED)
     parser.add_argument("--budget", type=int, default=None, help="sbi only")
     parser.add_argument("--draws", type=int, default=None, help="sbi/nuts")
@@ -598,7 +622,7 @@ def main(argv: list[str] | None = None) -> int:
 
         # Four threads, as the BLAS pools in __main__: a shared machine.
         torch.set_num_threads(4)
-    problem = build_problem(backend, gp=args.gp, seed=args.seed)
+    problem = build_problem(backend, gp=args.gp, solver=args.solver, seed=args.seed)
     print(f"free parameters: {problem.parameters.free_names}")
     started = time.perf_counter()
     run = fit(
