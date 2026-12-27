@@ -44,7 +44,7 @@ support, and the residuals say so:
       the test's floor, p = 0.005.
    :caption: The power law's standardised residuals, with the whiteness test
       (``plot_residuals``). The converged run (``_gross_converged.py``, emcee,
-      32 walkers, 3000 steps): Q = 1490, p = 0.005, standardised residuals from
+      32 walkers, 3000 steps): Q about 1490, p = 0.005, standardised residuals from
       −11 to +12. This figure is the same fit at the docs budget (24 walkers,
       300 steps).
 
@@ -74,10 +74,14 @@ the GP carry whatever it must".) The GP does exactly that:
 
 The numbers are from NUTS on the jax backend, 4 chains of 4000 draws after 1000
 warm-up (``_gross_converged.py --seed 1``): R-hat at most 1.003 and an effective
-sample size above 1100, bulk and tail, on all four parameters. A second seed
-and a long emcee run (32 walkers, 12000 steps) give the same medians to about
-the precision quoted here. The posterior has long tails, so these are medians with
-16 to 84 per cent intervals.
+sample size above 1100, bulk and tail, on all four parameters, with 6 divergences
+in 16000 draws. A second seed and a long emcee run (32 walkers, 12000 steps) give
+the same medians to about the precision quoted here. The posterior has long tails
+in two directions, so these are medians with 16 to 84 per cent intervals. In one,
+``norm`` falls to its prior's lower bound of 0.001 Jy. In the other, ``norm`` rises
+to about 4 Jy (4.7 % of the draws are above 0.03 Jy) while ``index`` falls to its
+prior's lower bound of −3 (2.2 % of the draws are below 0). The chains visit that
+second tail unevenly: from 0.2 to 4.9 % of a chain's draws have ``index`` below 0.
 
 ==================== ================= ========================
 parameter            independent noise GP, permissive prior
@@ -92,7 +96,7 @@ The GP's amplitude is more than a quarter of the median flux (0.059 Jy), at a
 length scale of several microns (it is not noise in any sense; it is the
 spectrum's shape). Its conditioned mean is about −0.015 Jy near 7.6 µm, where
 the data are only 0.021 Jy, and +0.027 Jy near 20 µm, about a quarter of the
-0.10 Jy measured there. The power law's index is about 75 times less precise
+0.10 Jy measured there. The power law's index is about 77 times less precise
 than under independent noise, and the normalisation, which independent noise
 gave to 1 %, is now uncertain by about a factor of two, with a tail down to the
 prior's lower bound of 0.001 Jy (3 % of the draws lie below 0.0015 Jy). The
@@ -371,9 +375,15 @@ and a span of 32 µm give a range from 0.06 to 32 µm. The silicate emission
 that the power law misses spans several microns (the gross case's GP found a
 length scale of about 6 µm), so a half-normal of scale 3 µm admits features of
 that width and everything narrower, with an amplitude scale of about 0.003 Jy
-(5 % of the median flux of 0.059 Jy). If the fit then reports an amplitude
-several times that scale (the permissive fit above found 0.017 Jy), the model
-is missing something large, and you should go back and fix it. A
+(5 % of the median flux of 0.059 Jy). Fitted with those priors
+(``_gross_converged.py --seed 1 --prior advised``: NUTS at the budget above, R-hat
+at most 1.001, effective sample size above 7000, no divergences), the amplitude is
+0.0083 (0.0071 to 0.0097) Jy at a length scale of 3.5 (3.0 to 4.2) µm, with
+``index`` 0.75 (0.66 to 0.86) and ``norm`` 0.0082 (0.0058 to 0.0114) Jy. That
+amplitude is 2.8 times its prior's scale and 14 % of the median flux: the model is
+missing something large, and you should go back and fix it. The values themselves
+depend on the prior (the permissive fit above found 0.017 Jy at about 6 µm), so
+read them as a signal and not as a measurement of what is missing. A
 spectrum whose structure spans several scales is the case for a sum of two
 kernels, or for a warped kernel, whose input map is built from the data's own
 quantiles with :func:`~ampere.core.quantile_knots`.
