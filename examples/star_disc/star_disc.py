@@ -114,8 +114,8 @@ The data
   be the alternative reading, and is not done. ``limits=False`` is the
   twenty-three points with no declaration. The recorded uncertainties (7 and
   5.9 mJy) are large, so the censored terms bind only where the model is
-  well above the limit: on the real data they move the posterior by a third of
-  its width at most (see the measurement below).
+  well above the limit: on the real data they move no parameter by more than about
+  a third of a posterior standard deviation (see the measurement below).
 
 ``--synthetic`` replaces the votable's fluxes by the model at
 :data:`.generators.SYNTHETIC_TRUTH` (the Marshall star with ``log_area =
@@ -229,10 +229,10 @@ parameter                   mean       95 % interval                   truth    
 ==========================  =========  ==============================  =========  ======  =====
 ``beta``                    1.0234     [0.9759, 1.0728]                1.0 ok     1.0007  2984
 ``feh``                     0.0648     [0.0182, 0.0985]                0.02 ok    1.0022  2030
-``lambda_0``                150.61     [146.15, 155.25]                150 ok     0.9996  2930
+``lambda_0``                150.60     [146.15, 155.25]                150 ok     0.9996  2930
 ``log_area``                0.5014     [0.4983, 0.5045]                0.5 ok     1.0006  3696
 ``logg``                    4.427      [4.246, 4.621]                  4.478 ok   1.0000  2733
-``luminosity``              1.2138     [1.2057, 1.2224]                1.216 ok   1.0008  2785
+``luminosity``              1.2138     [1.2057, 1.2223]                1.216 ok   1.0008  2785
 ``t_dust``                  59.90      [59.68, 60.13]                  60 ok      1.0015  3377
 ``teff``                    6049       [6025, 6072]                    6034 ok    1.0006  2101
 RVS calibration scale       0.9981     [0.9823, 1.0142]                           1.0017  1784
@@ -241,7 +241,7 @@ RVS GP length scale         8.1e-3     [1.8e-4, 2.3e-2]                         
 SL calibration scale        1.0062     [0.9897, 1.0225]                           1.0018  2648
 SL GP amplitude             1.5e-3     [8.1e-5, 3.5e-3]                           1.0011  1784
 SL GP length scale          8.5e-2     [3.5e-3, 2.1e-1]                           1.0024  1351
-LL calibration scale        1.0059     [0.9891, 1.0222]                           1.0008  3346
+LL calibration scale        1.0058     [0.9891, 1.0222]                           1.0008  3346
 LL GP amplitude             9.7e-4     [3.9e-5, 2.5e-3]                           1.0031  1409
 LL GP length scale          7.0e-2     [2.2e-3, 2.1e-1]                           1.0012  1443
 ==========================  =========  ==============================  =========  ======  =====
@@ -257,7 +257,9 @@ votable (twenty-three points), the RVS spectrum and the IRS spectrum, at
 ``generators.SEED``, 2026-12-27; then ``compare`` for the table. Both runs
 converged. **This does not validate the fit:** the star sits on the corner of its
 prior box in both arms (``teff`` at 5500 K, ``logg`` at 4.1, ``feh`` at 0.1), so
-the table says what the declaration changes, not what HD 105 is.
+the table says what the declaration changes, not what HD 105 is. The SL scale also
+settles far from its prior, at 0.927 in both arms, about 3.3 prior standard
+deviations below unity.
 
 ================================  ======================  ======================
 quantity                          with the declaration    without it
@@ -277,7 +279,7 @@ Posterior medians and 95 % intervals:
 ====================  =============================  =============================
 parameter             with the declaration           without it
 ====================  =============================  =============================
-``t_dust``            47.87 [44.88, 50.02]           47.82 [44.66, 50.13]
+``t_dust``            47.87 [44.87, 50.02]           47.82 [44.66, 50.13]
 ``beta``              0.608 [0.452, 0.860]           0.577 [0.427, 0.797]
 ``lambda_0``          106.8 [57.6, 158.9]            105.3 [55.4, 171.7]
 ``log_area``          0.113 [0.068, 0.205]           0.115 [0.065, 0.210]
@@ -299,8 +301,8 @@ LL GP length          6.8e-2 [3.7e-3, 2.4e-1]        7.0e-2 [4.2e-3, 2.3e-1]
 ====================  =============================  =============================
 
 The last two rows are the model's flux at the limits' bands. The declaration moves
-``beta`` by 0.03, about a third of its posterior width, and lowers both fluxes, the
-direction it implies; every other shift is smaller than that. The model lies above
+``beta`` by 0.03, about a third of a posterior standard deviation, and lowers both
+fluxes, the direction it implies; every other parameter moves by less than that. The model lies above
 the recorded 2.1 mJy at 500 micron, by about 1.6 times its 7 mJy uncertainty, and
 below the recorded 10.7 mJy at 870.
 

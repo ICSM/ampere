@@ -93,9 +93,10 @@ draws, cached under ``~/.cache/ampere-phoenix/``; 446 s wall clock on one core,
 2026-12-27. All five truths fall inside the 95 % intervals. The draws are
 independent draws from a trained approximation, not a Markov chain, so R-hat and
 the effective sample size do not apply and say nothing about its quality. The
-NUTS run below does: this posterior is centred in the same place but its 95 %
-intervals are 7.8 times wider on ``teff``, 6.0 on ``logg``, 3.4 on ``a_v`` and 3.1
-on ``log_luminosity``. At this budget it covers the truths by being too broad.
+NUTS run below does: its means lie within one of this posterior's own standard
+deviations of these, but these 95 % intervals are 7.8 times wider on ``teff``, 6.0
+on ``logg``, 3.4 on ``a_v`` and 3.1 on ``log_luminosity``. At this budget it covers
+the truths by being too broad.
 
 ==========================  =========  ==============================  =========
 parameter                   mean       95 % interval                   truth
