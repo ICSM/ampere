@@ -636,9 +636,11 @@ jobs:
             sbi-backends)   task=test-group-backends-sbi ;;
             *)              task="test-group-${{ matrix.group }}" ;;
           esac
-          echo "full=$full" >> "$GITHUB_OUTPUT"
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-          echo "task=$task" >> "$GITHUB_OUTPUT"
+          {
+            echo "full=$full"
+            echo "run=$run"
+            echo "task=$task"
+          } >> "$GITHUB_OUTPUT"
       - name: "skip note (path-gated: no paths for this leg changed)"
         if: steps.gate.outputs.run != 'true'
         run: echo "skipped -- see the path-filter table in this workflow's header comment and .github/scripts/path_filters.py"
