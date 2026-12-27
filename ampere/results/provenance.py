@@ -83,7 +83,7 @@ import numpy as np
 
 from ampere.core.dataset import Dataset, FittingProblem, foreign_holders
 from ampere.core.foreign import foreign_callables, held_foreign_functions
-from ampere.core.likelihood import Likelihood, describe_solver
+from ampere.core.likelihood import GPSolver, Kernel, Likelihood, describe_solver
 from ampere.core.parameter import HierarchicalPrior, describe_prior
 from ampere.core.results_schema import FunctionSamples
 from ampere.core.transform import Instrument
@@ -866,6 +866,11 @@ def solver_configs(problem: FittingProblem) -> dict[str, Any]:
     return configs
 
 
+def _undescribed(piece: object) -> dict[str, Any]:
+    """A user's own object in a joint noise model: its class, and that no more is known."""
+    return {"class": type(piece).__name__, "described": False}
+
+
 def joint_noise_records(problem: FittingProblem) -> dict[str, dict[str, Any]]:
     """Each joint noise group's declaration and solver, by group label (**W8.27**).
 
@@ -877,6 +882,11 @@ def joint_noise_records(problem: FittingProblem) -> dict[str, dict[str, Any]]:
     :func:`ampere.core.likelihood.describe_solver`) and ``solver_config`` (its
     :meth:`ampere.core.likelihood.GPSolver.provenance_config`). Recorded,
     never hashed. Empty for a problem with no joint group.
+
+    A user's own joint noise model may keep something other than a
+    :class:``ampere.core.likelihood.Kernel` or
+    :class:``ampere.core.likelihood.GPSolver` under those names: it is recorded
+    by class, with ``"described": false``, and its contents are not.
     """
     records: dict[str, dict[str, Any]] = {}
     for label, noise in problem.datasets.joint.items():
@@ -887,17 +897,56 @@ def joint_noise_records(problem: FittingProblem) -> dict[str, dict[str, Any]]:
             "buffers": buffer_fingerprint(noise),
         }
         kernel = getattr(noise, "kernel", None)
-        if kernel is not None:
+        if isinstance(kernel, Kernel):
             record["kernel"] = kernel.spec().to_dict()
+        elif kernel is not None:
+            record["kernel"] = _undescribed(kernel)
         coupling = getattr(noise, "coupling", None)
         if coupling is not None:
             record["coupling"] = type(coupling).__name__
         solver = getattr(noise, "solver", None)
-        if solver is not None:
+        if isinstance(solver, GPSolver):
             record["solver"] = describe_solver(solver)
             record["solver_config"] = dict(solver.provenance_config())
+        elif solver is not None:
+            name = type(solver).__name__
+            record["solver"] = {"name": name, **_undescribed(solver)}
+            exact = getattr(solver, "EXACT", None)
+            if isinstance(exact, bool):
+                record["solver"]["exact"] = exact
         records[label] = record
     return records
+
+
+def joint_noise_mismatch(attrs: Mapping[str, Any], problem: FittingProblem) -> str | None:
+    """How *problem*'s joint noise groups differ from those *attrs* records, or ``None``.
+
+    The hashes do not see inside a group, so a comparison of hashes alone lets a
+    problem with another kernel or solver pass for the run's own. ``solver_config``
+    (device and dtype) is left out. ``None`` too where nothing was recorded: a run
+    with no group, or one written before the record existed.
+    """
+    recorded = attrs.get(f"{ATTR_PREFIX}joint_noise")
+    if recorded is None:
+        return None
+    theirs = json.loads(recorded)
+    ours = json.loads(canonical_json(joint_noise_records(problem)))
+    found: list[str] = []
+    for label in sorted(set(theirs) | set(ours)):
+        if label not in theirs or label not in ours:
+            where = "the record" if label in theirs else "the problem given"
+            found.append(f"joint noise group {label!r} is only in {where}")
+            continue
+        keys = sorted((set(theirs[label]) | set(ours[label])) - {"solver_config"})
+        differing = [
+            f"{key} (recorded {canonical_json(theirs[label].get(key))}, given "
+            f"{canonical_json(ours[label].get(key))})"
+            for key in keys
+            if theirs[label].get(key) != ours[label].get(key)
+        ]
+        if differing:
+            found.append(f"joint noise group {label!r} differs in " + "; ".join(differing))
+    return ". ".join(found) or None
 
 
 def free_priors(problem: FittingProblem) -> dict[str, dict[str, Any]]:

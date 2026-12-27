@@ -106,7 +106,7 @@ from .emission import (
     _container_dims,
     _require_arviz,
 )
-from .provenance import ATTR_PREFIX, hash_of, problem_fingerprint
+from .provenance import ATTR_PREFIX, hash_of, joint_noise_mismatch, problem_fingerprint
 
 __all__ = [
     "COMPONENTS",
@@ -1386,8 +1386,9 @@ def _require_same_problem(tree: Any, problem: FittingProblem) -> None:
     Recomputing a residual against a different model would produce a group that
     is wrong in a way nothing downstream could detect — the coordinates would
     line up and the numbers would be meaningless. ``ampere_problem_hash``
-    covers the models, the data, the instruments and the likelihoods, which is
-    exactly the set a derived group depends on.
+    covers the models, the data, the instruments and the likelihoods, but not
+    the inside of a joint noise group, which is compared with the run's own
+    record where it has one (**W8.27**).
     """
     stored = getattr(tree, "attrs", {}).get(f"{ATTR_PREFIX}problem_hash")
     if stored is None:
@@ -1403,6 +1404,12 @@ def _require_same_problem(tree: Any, problem: FittingProblem) -> None:
             f"problem given hashes to {current!r}. The residual and localisation groups are "
             f"derived by re-running the forward model at the stored draws, so the problem has "
             f"to be the one the draws came from."
+        )
+    mismatch = joint_noise_mismatch(tree.attrs, problem)
+    if mismatch is not None:
+        raise ResultsError(
+            f"this run was over a different problem: {mismatch}. The problem hashes do not see "
+            f"inside a joint noise group, so compose the problem with the group the run used."
         )
 
 
