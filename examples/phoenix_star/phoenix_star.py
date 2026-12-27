@@ -450,6 +450,7 @@ def gp_solver(backend: str, name: str) -> Any:
 
 def _rvs_likelihood(backend: str, *, gp: bool, solver: str = "dense") -> Likelihood:
     noise = noise_module(backend)
+    chosen = gp_solver(backend, solver)  # an unknown name is refused without the GP too
     if not gp:
         return Likelihood(GaussianFamily(), noise.IndependentNoise())
     kernel = noise.Matern32(
@@ -459,9 +460,7 @@ def _rvs_likelihood(backend: str, *, gp: bool, solver: str = "dense") -> Likelih
         length_scale_unit=u.um,
         axes=("spectral_axis",),
     )
-    return Likelihood(
-        GaussianFamily(), noise.GaussianProcessNoise(kernel, gp_solver(backend, solver))
-    )
+    return Likelihood(GaussianFamily(), noise.GaussianProcessNoise(kernel, chosen))
 
 
 def build_problem(

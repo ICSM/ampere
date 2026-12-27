@@ -159,6 +159,11 @@ class TestTheProblem:
         assert set(recovers_truth(run)) == set(QUALIFIED_TRUTH)
         assert "emcee on reference" in report(run)
 
+    @pytest.mark.parametrize("gp", [True, False])
+    def test_an_unknown_solver_is_refused_with_or_without_the_gp(self, gp: bool) -> None:
+        with pytest.raises(ValueError, match="unknown GP solver 'quasi'"):
+            build_problem(gp=gp, solver="quasi")
+
     def test_nuts_refuses_the_reference_backend(self) -> None:
         with pytest.raises(SystemExit, match="needs gradients"):
             fit(build_problem(gp=False), engine="nuts", backend="reference")

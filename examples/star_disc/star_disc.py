@@ -699,6 +699,7 @@ def build_problem(
     flagged upper limits as censored points, twenty-five in all; ``limits=False``
     is the votable's twenty-three with no declaration.
     """
+    gp_solver(backend, solver)  # an unknown name is refused with gp=False too
     rng = np.random.default_rng(seed)
     names, flux, error = generators.read_votable()
     if limits:

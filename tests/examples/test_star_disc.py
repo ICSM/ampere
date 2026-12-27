@@ -18,7 +18,7 @@ import pytest
 import scipy.stats as st
 
 from ampere.backends.reference import SyntheticPhotometry
-from ampere.core import DenseGP, FittingProblem, Matern32, SquaredExponential
+from ampere.core import DenseGP, FittingProblem, Matern32, QuasisepGP, SquaredExponential
 from examples.star_disc import generators
 from examples.star_disc.star_disc import (
     GRID,
@@ -320,6 +320,12 @@ class TestTheIRSNoiseModel:
             typical = np.median(np.asarray(spectrum.uncertainty))
             assert mean_square == pytest.approx(legacy.covWeightPrior.mean() * typical**2, rel=1e-3)
 
+    def test_the_rvs_scale_keeps_its_own_prior(self) -> None:
+        # Not the IRS arms' 2.3 per cent: calUnc=0.10, read on the natural
+        # logarithm, which is 2.3 times narrower than legacy's log10.
+        prior = build_problem().parameters["rvs.instrument.calibration_scale.scale"].prior
+        assert np.log(prior.ppf(st.norm.cdf([-1.0, 0.0, 1.0]))) == pytest.approx([-0.1, 0.0, 0.1])
+
     def test_each_arm_has_a_gp_of_its_own(self) -> None:
         problem = build_problem()
         for label, kernel in (
@@ -354,10 +360,17 @@ class TestTheIRSNoiseModel:
 
     def test_the_quasiseparable_solver_gives_the_same_rvs_likelihood(self) -> None:
         values = {**QUALIFIED_TRUTH, **UNITY, **NOISE}
-        dense, fast = (
-            build_problem(solver=name).evaluate(values) for name in ("dense", "quasisep")
-        )
+        problems = [build_problem(solver=name) for name in ("dense", "quasisep")]
+        # The two agree, so only the class shows which one was asked for.
+        for problem, solver in zip(problems, (DenseGP, QuasisepGP), strict=True):
+            assert type(problem.datasets["rvs"].likelihood.noise.solver) is solver
+        dense, fast = (problem.evaluate(values) for problem in problems)
         assert fast.contributions["rvs"] == pytest.approx(dense.contributions["rvs"], rel=1e-8)
+
+    @pytest.mark.parametrize("gp", [True, False])
+    def test_an_unknown_solver_is_refused_with_or_without_the_gp(self, gp: bool) -> None:
+        with pytest.raises(ValueError, match="unknown GP solver 'quasi'"):
+            build_problem(gp=gp, solver="quasi")
 
     def test_nuts_refuses_the_reference_backend(self) -> None:
         with pytest.raises(SystemExit, match="needs gradients"):
@@ -377,8 +390,15 @@ def _agreement(backend: str) -> FittingProblem:
     return problem
 
 
+def _finite_difference_gradient(point: np.ndarray, step: float = 1e-5) -> np.ndarray:
+    """Central differences of the *reference* backend's density, so independent of the native one."""
+    density = build_problem(synthetic=True).log_prob_unconstrained
+    shifts = step * np.eye(point.size)
+    return np.array([(density(point + h) - density(point - h)) / (2.0 * step) for h in shifts])
+
+
 @needs_torch
-def test_torch_agrees_with_the_reference_and_has_a_finite_gradient() -> None:
+def test_torch_agrees_with_the_reference_and_has_its_gradient() -> None:
     import torch
 
     from ampere.core import realise
@@ -393,11 +413,13 @@ def test_torch_agrees_with_the_reference_and_has_a_finite_gradient() -> None:
     assert float(density.detach()) == pytest.approx(
         problem.log_prob_unconstrained(problem.unconstrain(values)), rel=1e-8
     )
-    assert point.grad is not None and torch.isfinite(point.grad).all()
+    assert point.grad is not None
+    expected = _finite_difference_gradient(point.detach().numpy())
+    assert point.grad.numpy() == pytest.approx(expected, rel=1e-5, abs=1e-6)
 
 
 @needs_jax
-def test_jax_agrees_with_the_reference_and_has_a_finite_gradient() -> None:
+def test_jax_agrees_with_the_reference_and_has_its_gradient() -> None:
     import jax
 
     from ampere.core import realise
@@ -408,7 +430,8 @@ def test_jax_agrees_with_the_reference_and_has_a_finite_gradient() -> None:
         jax.numpy.asarray(point)
     )
     assert float(density) == pytest.approx(problem.log_prob_unconstrained(point), rel=1e-8)
-    assert np.isfinite(np.asarray(gradient)).all()
+    expected = _finite_difference_gradient(np.asarray(point))
+    assert np.asarray(gradient) == pytest.approx(expected, rel=1e-5, abs=1e-6)
 
 
 @needs_jax
