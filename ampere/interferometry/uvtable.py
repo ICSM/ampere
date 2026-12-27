@@ -195,8 +195,9 @@ def read_uvtable(
     (``uncertainty``), in any case; an archive with more than one of these is refused. A
     ``w`` beside one of them is the third baseline coordinate and is not used; on
     its own it is read as the weights with a warning, and refused if any of it is
-    negative. Other keys are not loaded and nothing is unpickled: ``frank``'s
-    ``units`` dict is therefore not read, and its archives need *uv_unit*.
+    negative. Every array but ``V`` must be real. Other keys are not loaded and
+    nothing is unpickled: ``frank``'s ``units`` dict is therefore not read, and its
+    archives need *uv_unit*.
 
     **Before trusting a new file**, check the units of ``u`` and ``v``, the sign,
     the weights against the scatter of the data (CASA's are inverse variances
@@ -214,7 +215,8 @@ def read_uvtable(
     sample, as does a non-finite visibility or an infinite weight; masked
     samples store the placeholders ``0`` and ``1``. ``meta`` counts ``n_flagged``
     (weight zero or negative), ``n_nonfinite`` and ``n_nonpositive_error``
-    (infinite weight).
+    (infinite weight). With ``stokes="I"`` a sample is masked when neither hand can be
+    used, and is ``n_flagged`` only if both were flagged.
 
     **Sign convention.** The container's is ``V = integral of I exp(-2 pi i (u x
     + v y))``, with ``x`` east and ``y`` north. CASA's is the opposite, ``exp(+2 pi
@@ -466,6 +468,16 @@ def _gives_uncertainty(name: str) -> bool:
     return _COLUMN_NAMES.get(name.lower()) in ("weight", "sigma")
 
 
+def _real(file: Path, name: str, values: np.ndarray) -> np.ndarray:
+    """An array of an ``.npz`` archive as float64, or a refusal if it is not real numbers."""
+    if values.dtype.kind not in "biuf":
+        raise UVTableError(
+            f"read_uvtable: {file.name}'s {name} array is {values.dtype}, not real numbers. Save "
+            f"it as real values."
+        )
+    return np.asarray(values, dtype=np.float64)
+
+
 def _read_npz(file: Path) -> _Table:
     table = _Table()
     try:
@@ -523,7 +535,7 @@ def _read_npz(file: Path) -> _Table:
         raise UVTableError(f"read_uvtable: {file.name} holds no data rows (its u is empty).")
     for name, value in wanted.items():
         assert value is not None
-        column = np.asarray(value, dtype=np.float64)
+        column = _real(file, name, value)
         if column.shape != (n,):
             raise UVTableError(
                 f"read_uvtable: {file.name}'s {name} has shape {column.shape}, not ({n},)."
@@ -544,7 +556,7 @@ def _read_npz(file: Path) -> _Table:
             f"read_uvtable: {file.name} holds both a wavelength and a frequency array; keep one."
         )
     for name, value in found.items():
-        column = np.asarray(value, dtype=np.float64)
+        column = _real(file, name, value)
         if column.size != 1 and column.shape != (n,):
             raise UVTableError(
                 f"read_uvtable: {file.name}'s {name} has shape {column.shape}; give one value "
@@ -1472,6 +1484,11 @@ def _select_stokes(
             total = kept.sum(axis=-1)
             summed = (np.where(good, hands, 0.0) * kept).sum(axis=-1)
             combined = np.divide(summed, total, out=np.zeros_like(summed), where=total > 0)
+            # A sample with no good hand is counted for why its unflagged hands were bad.
+            unflagged = ~(weights <= 0)
+            broken = unflagged & (~np.isfinite(hands) | np.isnan(weights))
+            total = np.where((total == 0) & unflagged.any(axis=-1), np.inf, total)
+            total = np.where(~good.any(axis=-1) & broken.any(axis=-1), np.nan, total)
             return combined, total, f"I ({pair[0]}+{pair[1]})"
     raise UVTableError(
         f"read_uvtable: {file.name} holds {list(products)}, from which stokes={stokes!r} cannot "

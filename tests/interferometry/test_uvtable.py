@@ -257,6 +257,19 @@ class TestNpz:
         with pytest.raises(UVTableError, match="V is real"):
             read_uvtable(tmp_path / "uv.npz", uv_unit="lambda", wavelength=WAVE * u.m)
 
+    @pytest.mark.parametrize("key", ["u", "v", "weights", "freq"])
+    @pytest.mark.parametrize("factor", [1.0 + 1.0j, "1"])
+    def test_an_array_that_is_not_real_is_refused(
+        self, tmp_path: Path, key: str, factor: Any
+    ) -> None:
+        t = columns()
+        arrays: dict[str, Any] = {"u": t["u"], "v": t["v"], "V": t["re"] + 1j * t["im"]}
+        arrays.update({"weights": t["weight"], "freq": np.full(N, C / WAVE)})
+        arrays[key] = np.full(N, factor)
+        np.savez(tmp_path / "uv.npz", **arrays)
+        with pytest.raises(UVTableError, match="not real numbers"):
+            read_uvtable(tmp_path / "uv.npz", uv_unit="lambda")
+
     @pytest.mark.parametrize(
         ("key", "value", "match"),
         [
@@ -570,6 +583,33 @@ class TestUVFITS:
         flagged = read_uvtable(path, stokes="RR")
         assert np.all(flagged.mask)
         assert flagged.meta["n_flagged"] == N
+
+    def test_a_sample_with_no_good_hand_is_counted_for_its_reason(self, tmp_path: Path) -> None:
+        path, _ = write_uvfits(tmp_path / "v.uvfits", stokes=(-5, -6), weights=(100.0, 300.0))
+        nan, inf = np.nan, np.inf
+        # Each row: (Re of XX, Re of YY), (weight of XX, weight of YY).
+        cases = [
+            ((nan, nan), (1.0, 1.0)),  # both lost
+            ((0.0, 0.0), (nan, nan)),
+            ((nan, 0.0), (1.0, -1.0)),  # one lost, the other flagged
+            ((0.0, 0.0), (0.0, -1.0)),  # both flagged
+            ((nan, nan), (-1.0, 0.0)),
+            ((0.0, 0.0), (inf, inf)),
+            ((nan, 0.5), (1.0, 4.0)),  # one good hand
+        ]
+        with fits.open(path) as hdus:
+            cube = hdus[0].data.data
+            for row, (real, weight) in enumerate(cases):
+                cube[row, 0, 0, 0, 0, :, 0] = real
+                cube[row, 0, 0, 0, 0, :, 2] = weight
+            hdus.writeto(tmp_path / "bad.uvfits")
+        got = read_uvtable(tmp_path / "bad.uvfits", stokes="I")
+        np.testing.assert_array_equal(np.flatnonzero(got.mask), np.arange(6))
+        assert got.meta["n_nonfinite"] == 3
+        assert got.meta["n_flagged"] == 2
+        assert got.meta["n_nonpositive_error"] == 1
+        assert got.visibility[6].real == pytest.approx(0.5)
+        assert got.uncertainty[6] == pytest.approx(0.5)
 
     @pytest.mark.parametrize(
         ("kwargs", "match"),

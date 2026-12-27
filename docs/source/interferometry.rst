@@ -632,7 +632,8 @@ The prediction side is the same as above:
   it is read as the weights with a warning, or refused if any value is negative.
 * **Weights** are inverse variances of each of the real and imaginary parts,
   so the sigma is ``1 / sqrt(weight)``. Zero and negative weights are masked and
-  counted in ``meta``, as are autocorrelations in a UVFITS
+  counted in ``meta`` (with ``stokes="I"``, a sample neither of whose hands can be used is
+  ``n_nonfinite`` rather than ``n_flagged`` if one was lost to a NaN), as are autocorrelations in a UVFITS
   (``n_autocorrelation``). A wrong factor in them biases every posterior width,
   and a CASA file has two ways of being wrong. First, a measurement set with no
   ``WEIGHT_SPECTRUM`` column is exported with its ``WEIGHT`` **divided by the number
