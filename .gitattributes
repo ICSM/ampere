@@ -1,0 +1,4 @@
+# Binary formats: no line-ending conversion on checkout, no textual diff.
+*.uvfits binary
+*.npz binary
+*.fits binary
