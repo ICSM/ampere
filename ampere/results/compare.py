@@ -165,8 +165,9 @@ class Evidence:
         The run's ``ampere_problem_hash``, which identifies the model.
     approximate_solvers
         The approximate GP solvers that evaluated the likelihood behind the
-        number, by dataset label: what the run's ``ampere_likelihoods`` records
-        of each. Read by :meth:`from_run`, :func:`bridge_evidence` and
+        number, by dataset or joint noise group label: what the run's
+        ``ampere_likelihoods`` or ``ampere_joint_noise`` records of each. Read
+        by :meth:`from_run`, :func:`bridge_evidence` and
         :meth:`SavageDickey.evidence`, and what :func:`evidence_table` marks. An
         ``Evidence`` constructed by hand has no run to read, so it is empty and
         stays unmarked unless given.
@@ -415,14 +416,17 @@ def _approximate_note(solvers: Sequence[str]) -> str:
 
 
 def _approximate_solvers(run: Any) -> Mapping[str, Mapping[str, Any]]:
-    """The approximate solvers a run's likelihood was evaluated with, by dataset.
+    """The approximate solvers a run's likelihood was evaluated with, by dataset or group.
 
     Each solver class declares whether it is exact (``GPSolver.EXACT``), and
-    ``ampere_likelihoods`` records that with the solver's name and settings.
-    ``ampere_solver_config`` holds the settings alone.
+    ``ampere_likelihoods`` records that with the solver's name and settings, as
+    ``ampere_joint_noise`` does for a joint noise group's.
+    ``ampere_solver_config`` holds the datasets' settings alone.
     """
     attrs = getattr(run, "attrs", {})
     likelihoods = json.loads(attrs.get(f"{ATTR_PREFIX}likelihoods", "{}"))
+    # A group's label is never a dataset's: the collection refuses that.
+    likelihoods |= json.loads(attrs.get(f"{ATTR_PREFIX}joint_noise", "{}"))
     solvers = {label: described.get("solver") for label, described in likelihoods.items()}
     return types.MappingProxyType(
         {
@@ -972,7 +976,7 @@ class SavageDickey:
         What was compared.
     approximate_solvers
         The approximate GP solvers of the run the ratio was computed from, by
-        dataset label, as in :attr:`Evidence.approximate_solvers`.
+        dataset or group label, as in :attr:`Evidence.approximate_solvers`.
     """
 
     log_bayes_factor: float

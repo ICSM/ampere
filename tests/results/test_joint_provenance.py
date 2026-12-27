@@ -6,11 +6,16 @@ datasets sees its kernel or solver.
 
 from __future__ import annotations
 
+import json
+import warnings
+from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 import scipy.stats as st
-from test_foreign_provenance import UNCHANGED, backend_of, body, observed, piece
+import xarray as xr
+from test_foreign_provenance import GRID, UNCHANGED, backend_of, body, observed, piece
 
 from ampere.core import (
     Dataset,
@@ -20,7 +25,17 @@ from ampere.core import (
     Likelihood,
     RotationCoupling,
 )
-from ampere.results import artefact_key, provenance_attrs
+from ampere.inference import EmceeEngine
+from ampere.results import (
+    Evidence,
+    ResultsWarning,
+    artefact_key,
+    attach_evidence,
+    bridge_evidence,
+    evidence_table,
+    provenance_attrs,
+    savage_dickey,
+)
 from ampere.results.provenance import hash_of
 
 BACKENDS = ["reference", "torch", "jax"]
@@ -29,6 +44,7 @@ BACKENDS = ["reference", "torch", "jax"]
 def joint(
     module: Any,
     *,
+    scale: float | None = None,
     kernel: str = "Matern32",
     solver: str = "DenseGP",
     settings: dict[str, Any] | None = None,
@@ -48,7 +64,113 @@ def joint(
         )
         for label in "ab"
     ]
-    return FittingProblem(body(module), DatasetCollection(members, joint={"group": noise}), seed=1)
+    model = (
+        body(module)
+        if scale is None
+        else module.BlackBody(GRID, temperature=st.uniform(50, 50), scale=scale)
+    )
+    return FittingProblem(model, DatasetCollection(members, joint={"group": noise}), seed=1)
+
+
+# -- the record ------------------------------------------------------------------
+
+
+HSGP: dict[str, Any] = {"solver": "HilbertSpaceGP", "settings": {"basis_size": 8}}
+
+
+def fitted(problem: FittingProblem, draws: int = 200) -> Any:
+    """A short emcee run."""
+    return EmceeEngine(problem, walkers=8).run(draws, burn_in=50, progress=False)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    ("solver", "settings", "exact"),
+    [
+        ("DenseGP", {"jitter": 0.5}, True),
+        ("QuasisepGP", {}, True),
+        ("HilbertSpaceGP", {"basis_size": 8}, False),
+    ],
+)
+def test_a_joint_run_records_its_group_and_reads_it_back(
+    backend: str, solver: str, settings: dict[str, Any], exact: bool, tmp_path: Path
+) -> None:
+    problem = joint(backend_of(backend), solver=solver, settings=settings)
+    path = tmp_path / "run.nc"
+    fitted(problem).to_netcdf(path)
+    stored = xr.open_datatree(path)
+    try:
+        record = json.loads(stored.attrs["ampere_joint_noise"])
+    finally:
+        stored.close()
+    assert list(record) == ["group"]
+    group = record["group"]
+    assert group["members"] == ["a", "b"]
+    assert group["noise"] == "JointGaussianProcessNoise"
+    assert group["coupling"] == "RotationCoupling"
+    assert group["kernel"]["family"] == "matern32"
+    assert group["solver"]["class"] == solver
+    assert group["solver"]["name"] == problem.datasets.joint["group"].solver.NAME
+    assert group["solver"]["exact"] is exact
+    for name, value in settings.items():
+        assert np.asarray(group["solver"]["config"][name]).ravel().tolist() == [value]
+    assert group["solver_config"] == dict(
+        problem.datasets.joint["group"].solver.provenance_config()
+    )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("name", sorted(set(UNCHANGED) - {"joint"}))
+def test_a_run_with_no_group_has_no_record(backend: str, name: str) -> None:
+    assert "ampere_joint_noise" not in provenance_attrs(UNCHANGED[name](backend_of(backend)))
+
+
+# -- the marks of a comparison ----------------------------------------------------
+
+
+def nearby(run: Any) -> float:
+    """A value of the scale the run visits often, so that a density there is measurable."""
+    return float(np.median(np.asarray(run.posterior["model.scale"])))
+
+
+def test_an_approximate_group_is_marked_and_warned_about() -> None:
+    module = backend_of("reference")
+    problem = joint(module, **HSGP)
+    run = fitted(problem, 2000)
+    named = r"approximate GP solver \(HilbertSpaceGP\)"
+    with pytest.warns(ResultsWarning, match=named):
+        bridged = bridge_evidence(run, problem)
+    assert list(bridged.approximate_solvers) == ["group"]
+    # An evidence written into the run is traced to the group's solver too.
+    traced = Evidence.from_run(attach_evidence(run.copy(), bridged))
+    assert list(traced.approximate_solvers) == ["group"]
+    with pytest.warns(ResultsWarning, match=named):
+        ratio = savage_dickey(run, problem, joint(module, scale=nearby(run), **HSGP))
+    assert list(ratio.approximate_solvers) == ["group"]
+    exact = fitted(joint(module), 2000)
+    with pytest.warns(ResultsWarning, match=r"'flexible' \(HilbertSpaceGP\)"):
+        table = evidence_table(
+            {"flexible": bridged, "exact": bridge_evidence(exact, joint(module))}
+        )
+    assert "HilbertSpaceGP" in table.notes["flexible"]
+    assert "exact" not in table.notes
+    assert "approximate GP solver (HilbertSpaceGP)" in str(table).splitlines()[-1]
+
+
+def test_an_exact_group_is_not_marked() -> None:
+    module = backend_of("reference")
+    problem = joint(module)
+    run = fitted(problem, 2000)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        bridged = bridge_evidence(run, problem)
+        ratio = savage_dickey(run, problem, joint(module, scale=nearby(run)))
+        table = evidence_table({"only": bridged})
+    assert not [w for w in caught if "approximate GP solver" in str(w.message)]
+    assert not bridged.approximate_solvers
+    assert not ratio.approximate_solvers
+    assert not table.notes
+    assert "approximate" not in str(table)
 
 
 # -- attributes and hashes as they stand before the change -----------------------

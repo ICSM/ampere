@@ -83,7 +83,7 @@ import numpy as np
 
 from ampere.core.dataset import Dataset, FittingProblem, foreign_holders
 from ampere.core.foreign import foreign_callables, held_foreign_functions
-from ampere.core.likelihood import Likelihood
+from ampere.core.likelihood import Likelihood, describe_solver
 from ampere.core.parameter import HierarchicalPrior, describe_prior
 from ampere.core.results_schema import FunctionSamples
 from ampere.core.transform import Instrument
@@ -840,6 +840,8 @@ def package_versions(extra: Sequence[str] = ()) -> dict[str, str]:
 def solver_configs(problem: FittingProblem) -> dict[str, Any]:
     """Each dataset's GP solver configuration, by label. Recorded, never hashed.
 
+    A joint noise group's is in :func:`joint_noise_records`, not here.
+
     ``inference.md`` §10a fold-in 10 (W2.13). A solver's *declaration* — the
     jitter that changes the number a given θ scores — is in the spec and in
     the spec hash, where ``results.md`` §14 requires two backends to agree.
@@ -862,6 +864,40 @@ def solver_configs(problem: FittingProblem) -> dict[str, Any]:
         if config:
             configs[label] = config
     return configs
+
+
+def joint_noise_records(problem: FittingProblem) -> dict[str, dict[str, Any]]:
+    """Each joint noise group's declaration and solver, by group label (**W8.27**).
+
+    A group belongs to the collection and to no dataset, so neither the
+    ``ampere_likelihoods`` nor the ``ampere_solver_config`` attribute sees it.
+    Each entry has ``members`` (dataset labels in channel order), ``noise`` (the
+    class), ``parameters`` and ``buffers``, and where the noise model has them
+    ``kernel``, ``coupling`` (the class), ``solver`` (as
+    :func:`ampere.core.likelihood.describe_solver`) and ``solver_config`` (its
+    :meth:`ampere.core.likelihood.GPSolver.provenance_config`). Recorded,
+    never hashed. Empty for a problem with no joint group.
+    """
+    records: dict[str, dict[str, Any]] = {}
+    for label, noise in problem.datasets.joint.items():
+        record: dict[str, Any] = {
+            "members": list(getattr(noise, "datasets", ())),
+            "noise": type(noise).__name__,
+            "parameters": noise.parameters.to_spec(),
+            "buffers": buffer_fingerprint(noise),
+        }
+        kernel = getattr(noise, "kernel", None)
+        if kernel is not None:
+            record["kernel"] = kernel.spec().to_dict()
+        coupling = getattr(noise, "coupling", None)
+        if coupling is not None:
+            record["coupling"] = type(coupling).__name__
+        solver = getattr(noise, "solver", None)
+        if solver is not None:
+            record["solver"] = describe_solver(solver)
+            record["solver_config"] = dict(solver.provenance_config())
+        records[label] = record
+    return records
 
 
 def free_priors(problem: FittingProblem) -> dict[str, dict[str, Any]]:
@@ -1134,6 +1170,12 @@ def provenance_attrs(
     }
     if callables:
         attrs["foreign_callables"] = canonical_json(callables)
+    # W8.27, conditional on the problem having a joint group, so no schema bump
+    # and no other run's attributes move. Beside "likelihoods" and
+    # "solver_config" rather than inside them: those are keyed by dataset label.
+    joint = joint_noise_records(problem)
+    if joint:
+        attrs["joint_noise"] = canonical_json(joint)
     if problem.seed is None:
         attrs["seed_source"] = "entropy"
     else:
