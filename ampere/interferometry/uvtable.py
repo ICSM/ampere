@@ -1022,8 +1022,9 @@ def _if_setup(
     selections = _parameter(data, "FREQSEL")
     if selections is not None and np.unique(selections).size > 1:
         raise UVTableError(
-            f"read_uvtable: {file.name} holds several frequency setups (FREQSEL); split them in "
-            f"CASA and export one per file."
+            f"read_uvtable: {file.name} holds several frequency setups (FREQSEL). Export the "
+            f"windows as IFs (exportuvfits with combinespw=True, and padwithflags=True when they "
+            f"were not all observed together), or one spectral window per file (spw=)."
         )
     tables = [h for h in hdus[1:] if h.name == "AIPS FQ"]
     if not tables:

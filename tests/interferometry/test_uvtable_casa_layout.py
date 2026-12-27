@@ -266,3 +266,12 @@ class TestWindows:
         path, *_ = write_casa(tmp_path / "one.uvfits", telescope="IRAM_PDB")
         data = read_uvtable(path, stokes="I", conjugate=True)
         np.testing.assert_allclose(data.visibility, model(data, 1.0), atol=1e-5)
+
+    def test_uncombined_windows_and_partial_files_are_refused(self, tmp_path: Path) -> None:
+        path, *_ = write_casa(tmp_path / "separate.uvfits", freqsel=(1, 2))
+        with pytest.raises(UVTableError, match="combinespw=True"):
+            read_uvtable(path, stokes="I", conjugate=True)
+        windows = (*ALMA_BAND, (244.0e9, 244.5e9, 245.0e9, 245.5e9))
+        path, *_ = write_casa(tmp_path / "partial.uvfits", windows, tables=False)
+        with pytest.raises(UVTableError, match="no AIPS FQ table"):
+            read_uvtable(path, stokes="I", conjugate=True)
