@@ -14,9 +14,11 @@ import numpy as np
 import pytest
 import scipy.stats as st
 
+from ampere.backends.reference import SyntheticPhotometry
 from examples.linear_sed.generators import IRS_FILE, deduplicated_grids
 from examples.star_disc import generators
 from examples.star_disc.star_disc import (
+    GRID,
     PARALLAX,
     QUALIFIED_TRUTH,
     TOPHATS,
@@ -49,6 +51,32 @@ class TestTheData:
         assert np.allclose([b_blue, b_red], [7889.3, 9993.1], rtol=1e-3)
         l_blue, l_red = TOPHATS["APEX/LABOCA.870"]
         assert np.allclose([l_blue, l_red], [799.5, 951.7], rtol=1e-3)
+
+    def test_the_library_reproduces_the_hand_stitched_step(self) -> None:
+        # What photometry_step did by hand before W8.5: the library's rows, and a
+        # top-hat on the grid for each of the three it lacked.
+        names = [*generators.read_votable()[0], *generators.read_limits()[0]]
+        step = photometry_step(names)
+        response = step.buffers["response"].array
+        by_hand = {
+            "ALMA/ALMA.B6": (299792.458 / 275, 299792.458 / 211),
+            "ATCA/ATCA.9mm": (299792.458 / 38, 299792.458 / 30),
+            "APEX/LABOCA.870": (299792.458 / 375, 299792.458 / 315),
+        }
+        pivots = {
+            "ALMA/ALMA.B6": 1244.84,
+            "ATCA/ATCA.9mm": 8873.58,
+            "APEX/LABOCA.870": 869.78,
+        }
+        for name, (blue, red) in by_hand.items():
+            row = names.index(name)
+            curve = ((GRID >= blue) & (GRID <= red)).astype(float)
+            alone = SyntheticPhotometry([name], GRID, curve[None, :], detector="energy")
+            assert np.abs(response[row] - curve).max() <= 1e-12
+            weights = step.buffers["weights"].array[row] - alone.buffers["weights"].array[0]
+            assert np.abs(weights).max() <= 1e-12
+            # Both routes label the point at the energy detector's pivot.
+            assert step.pivots()[row] == alone.pivots()[0] == pytest.approx(pivots[name], abs=5e-3)
 
     def test_the_csv_limits_are_the_two_flagged_rows(self) -> None:
         names, wavelength, flux, error = generators.read_limits()
