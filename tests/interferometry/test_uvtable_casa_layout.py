@@ -257,3 +257,12 @@ class TestWindows:
         path, *_ = write_casa(tmp_path / "v.uvfits", windows, codes=(-1, -2), telescope="VLA")
         with pytest.raises(UVTableError, match="direction of the channels"):
             read_uvtable(path, stokes="I", conjugate=True)
+
+    def test_frequencies_casa_leaves_out_are_refused(self, tmp_path: Path) -> None:
+        windows = (*ALMA_BAND, (244.0e9, 244.5e9, 245.0e9, 245.5e9))
+        path, *_ = write_casa(tmp_path / "two.uvfits", windows, telescope="IRAM_PDB")
+        with pytest.raises(UVTableError, match=r"IRAM_PDB.*one spectral window"):
+            read_uvtable(path, stokes="I", conjugate=True)
+        path, *_ = write_casa(tmp_path / "one.uvfits", telescope="IRAM_PDB")
+        data = read_uvtable(path, stokes="I", conjugate=True)
+        np.testing.assert_allclose(data.visibility, model(data, 1.0), atol=1e-5)

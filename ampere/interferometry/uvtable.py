@@ -930,7 +930,15 @@ def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool | None) -> V
         axis = dims["FREQ"][0]
         pixels = np.arange(n_freq) + 1.0 - float(header.get(f"CRPIX{axis}", 1.0))
         cdelt = float(header.get(f"CDELT{axis}", 1.0))
-        offsets, widths = _if_setup(file, hdus, data, n_if, cdelt, one_channel=not pixels.any())
+        offsets, widths = _if_setup(
+            file,
+            hdus,
+            data,
+            n_if,
+            cdelt,
+            one_channel=not pixels.any(),
+            telescope=str(header.get("TELESCOP", "")).strip(),
+        )
         channel_freqs = (
             float(header.get(f"CRVAL{axis}", 0.0))
             + offsets[:, np.newaxis]
@@ -1001,7 +1009,14 @@ def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool | None) -> V
 
 
 def _if_setup(
-    file: Path, hdus: fits.HDUList, data: Any, n_if: int, cdelt: float, *, one_channel: bool
+    file: Path,
+    hdus: fits.HDUList,
+    data: Any,
+    n_if: int,
+    cdelt: float,
+    *,
+    one_channel: bool,
+    telescope: str,
 ) -> tuple[np.ndarray, np.ndarray]:
     """The frequency offset and channel width of each IF, from the ``AIPS FQ`` table."""
     selections = _parameter(data, "FREQSEL")
@@ -1027,6 +1042,12 @@ def _if_setup(
             f"one frequency setup per file is read."
         )
     offsets = np.asarray(rows["IF FREQ"], dtype=np.float64).reshape(-1)
+    if n_if > 1 and telescope.upper() in ("IRAM PDB", "IRAM_PDB") and not offsets.any():
+        raise UVTableError(
+            f"read_uvtable: {file.name} gives all {n_if} IFs the same frequency, as CASA's "
+            f"exportuvfits does for {telescope}, so theirs are lost. Export one spectral window "
+            f"per file (spw=)."
+        )
     if offsets.size != n_if:
         raise UVTableError(
             f"read_uvtable: {file.name}'s AIPS FQ table gives {offsets.size} IF frequencies for "
