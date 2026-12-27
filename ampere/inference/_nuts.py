@@ -111,6 +111,7 @@ from .engine import (
     DEFAULT_CACHE_SIZE,
     Engine,
     _kept,
+    _non_differentiable_parts,
     _refuse_foreign_parts,
 )
 from .exceptions import EngineError
@@ -296,7 +297,8 @@ class NUTSEngine(Engine):
                 f"differentiable=False. That flag is aggregated from what the models, instrument "
                 f"steps, noise models and GP solvers themselves declare (W2.12, widened at "
                 f"W2.13), so one non-differentiable piece is enough to make the whole chain "
-                f"non-differentiable — problem.capabilities says which pieces were consulted."
+                f"non-differentiable. The piece(s) declaring it here: "
+                f"{_non_differentiable_parts(problem)}."
             )
         #: The backend's realisation, when this driver obtained one. ``None``
         #: when the caller supplied a density, which is what makes

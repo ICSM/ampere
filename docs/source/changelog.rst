@@ -4,6 +4,97 @@ Changelog
 This page is maintained by hand, one section per release. It says what you
 can do with each release, not which pull requests made it.
 
+Unreleased
+----------
+
+* **The PHOENIX example's emulator was retrained and its flux constant
+  corrected.** ``examples/phoenix_star`` and ``examples/star_disc`` now give
+  :math:`F_\nu` ten times fainter than before (the old conversion constant was
+  wrong) and a spectral shape that keeps its temperature dependence between
+  log g nodes: a behaviour change for anyone comparing numbers from these
+  examples.
+* **The legacy page records two known defects:** the kernel truncation of
+  ``ampere.data.Spectrum`` and the flux constant of ``QuickSEDModel`` (which
+  also revises the factor between legacy and twin luminosities to
+  :math:`4\pi/10`); see :doc:`legacy`.
+* **Your own routine in a native problem.** ``ForeignModel`` and
+  ``ForeignFunction``, on torch and jax, put a numpy, C or Fortran routine
+  inside a model that NUTS and VI can fit, given a ``jacobian=``: your own, or
+  ``"finite-difference"`` with an explicit ``step=``. A step too small to
+  measure anything is not passed over: one that rounding removes, or whose
+  difference is not finite, stops the run with an error naming the parameter,
+  and one that leaves the routine's output bit-identical (float32 internals, a
+  table) warns. See :doc:`advanced`.
+* **Photometry has a front door,** ``ampere.photometry``.
+  :func:`~ampere.photometry.read_photometry` reads a table of fluxes (CSV,
+  VOTable or astropy ``Table``), or VizieR's photometry for a target, into a
+  dataset, upper limits included. See :ref:`photometry-spectra-reader`.
+* **Filters by name, from anywhere.** A
+  :class:`~ampere.photometry.FilterLibrary` fetches curves from the SVO Filter
+  Profile Service and caches them, and holds your own curves, top-hats, sets of
+  spectral windows and the ALMA bands beside them; it can be built from a list,
+  imported from a pyphot ``.hd5`` file, and saved to share. A filter that the
+  model's wavelength grid cuts off now draws a warning. See
+  :ref:`photometry-spectra-filters`.
+* **``ampere_allfilters.hd5`` will leave the package** at 1.0.0 or its first
+  release candidate. Filter names found only there (``2MASS_J``) still work and
+  now warn, naming the way to keep them. An unknown filter name is refused with
+  its near matches (``ampere.photometry.UnknownFilterError``, still a
+  ``KeyError``).
+* **A band's pivot wavelength follows its detector.** ``SyntheticPhotometry``
+  built from arrays without ``pivots=`` used the photon counter's formula for
+  every filter; an energy detector now gets its own, the pivot
+  :meth:`~ampere.backends.reference.SyntheticPhotometry.from_library` gives, on
+  every backend. The top-hats of ``examples/star_disc`` move with it: ALMA band 6
+  from 1252.41 to 1244.84 micron, ATCA 9 mm from 8912.16 to 8873.58, LABOCA from
+  872.03 to 869.78. Predicted fluxes are unchanged: the pivot is where a point is
+  labelled and plotted.
+* **The at-a-bound check measures a logarithmic box in its logarithm.**
+  :func:`~ampere.inference.saturated_bounds` no longer reports a well-measured
+  value low in a positive box spanning a decade or more (a ``loguniform``
+  scale) as sitting at its bound, so ``optimise`` warns less and the ensemble
+  engines keep the optimiser's start there. At the upper end of such a box the
+  flagged zone is wider than before.
+* **The model's prediction can be stored per draw.**
+  :func:`~ampere.results.add_predictions` writes the derived group
+  ``predictions`` (noise-free, per dataset and, with ``channels=True``, per
+  model channel on the model's grid), and
+  :func:`~ampere.results.plot_posterior_predictive` draws it when present.
+* **A posterior predictive check in observation space.**
+  :func:`~ampere.results.predictive_check` compares the observation's
+  discrepancy with that of replicates at each posterior draw, for any engine's
+  run, and returns a p-value and an ``ok`` or ``overdispersed`` verdict per
+  dataset and in total, with the excess of the observed discrepancy's mean over
+  its minimum as a number to compare with the count of free parameters (a
+  posterior far too wide in one parameter usually passes the p-value); it writes them into the ``calibration`` group, and
+  :func:`~ampere.results.plot_predictive_check` draws them. Calibrating a run
+  no longer drops a predictive check already stored in that group.
+  :meth:`~ampere.inference.SBIEngine.calibrate` runs the check on the run given
+  by ``attach_to`` unless ``predictive=False``.
+* **Models can be compared across runs of the same data.**
+  :func:`~ampere.results.evidence_table` gives evidences, Bayes factors and model
+  probabilities with their errors; :func:`~ampere.results.bridge_evidence`
+  estimates the evidence of an emcee, zeus or NUTS run from its stored draws;
+  :func:`~ampere.results.savage_dickey` tests a parameter fixed at a value from the
+  wider model's run alone; and :func:`~ampere.results.average_predictives`
+  averages predictions over the models. The new page :doc:`compare` says when to
+  trust each.
+
+* **A covariance you already have.** ``FixedCovarianceNoise(matrix)`` takes a
+  given covariance over a dataset's samples, full or block-diagonal, as its
+  noise model on every backend, alone or added to a ``GaussianProcessNoise``
+  with ``+``. ``family="student_t", n_realisations=N`` is for a covariance
+  estimated from a finite sample; beside independent errors that density is a
+  moment-matched approximation, and with a Gaussian process it is refused. See :doc:`sed_composition`.
+* **Spitzer IRS spectra from CASSIS.**
+  :func:`~ampere.spectroscopy.read_cassis` reads a low-resolution
+  ``cassis_yaaar_*.fits`` file into a ``Spectrum``, stitched or one module or
+  order at a time; see :ref:`photometry-spectra-cassis`. By default it masks on
+  ``status``, ``flag2`` and ``flag3``; ``flag1``, which marks a sample the
+  pipeline corrected, is kept. ``examples/star_disc``
+  now fits HD 105's IRS spectrum by default (``--no-irs`` leaves it out), so
+  its default fit differs from before.
+
 1.0.0b2 — the second beta
 -------------------------
 
