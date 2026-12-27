@@ -53,8 +53,9 @@ six to nine times faster, and the scan anywhere else — so
 or ``"scan"`` forces one, and the run's provenance records which computed the
 numbers (``library`` and ``provider`` in the solver's configuration). The two
 agree to rounding; the measurement is ``docs/design/performance_memo.md`` §9.
-The **torch** ``QuasisepGP`` remains CPU-only; :class:`~ampere.core.DenseGP`
-and :class:`~ampere.core.HilbertSpaceGP` serve an accelerator on both.
+The **torch** ``QuasisepGP`` remains CPU-only; :class:`~ampere.core.DenseGP`,
+:class:`~ampere.core.HilbertSpaceGP` and :class:`~ampere.core.EquispacedFourierGP`
+serve an accelerator on both.
 
 Both are implemented on all three backends, and both are checked
 bit-tightly against each other in the conformance battery (the
@@ -92,8 +93,8 @@ factorisation convention, not a fact about the mathematics.
 2. Approximate: reduced rank, ``EXACT = False``
 --------------------------------------------------
 
-:class:`~ampere.core.HilbertSpaceGP` (**W5.4**) is the phase's one shipped
-reduced-rank solver, on all three backends. On a box containing the data, a
+:class:`~ampere.core.HilbertSpaceGP` (**W5.4**) is the first of two shipped
+reduced-rank solvers, on all three backends. On a box containing the data, a
 stationary kernel with a closed-form spectral density (the three Matérns,
 :class:`~ampere.core.SquaredExponential`, :class:`~ampere.core.SHO`, and any
 ``Sum`` of those) is diagonalised by the Dirichlet Laplacian's eigenfunctions,
@@ -121,26 +122,45 @@ contract holds every ``EXACT = False`` strategy to: ``conditional_loo`` is
 either exact in the approximation, or refused by name; never silently
 approximate on top of an approximation.
 
-**Two prototypes that stay in the tree, and are not promoted.**
-:class:`~ampere.core.EquispacedFourierGP` and
-:class:`~ampere.core.VecchiaResponseGP` were built to measure against
-``HilbertSpaceGP`` at W5.6's bake-off, on the reference backend only — no
-torch or jax twin, so a problem built with either is a numpy-only problem.
-Measured at N = 4096 (Matérn-3/2, a 8 mas length scale), the disagreement
-with ``DenseGP`` was 2.1e-1 nats for HSGP at m = 256 against 1.1e-2 for EFGP
-at m = 289 and 30.2 for Vecchia at k = 30; at N = 65 536, HSGP took 0.41 s
-against EFGP's 0.64 s and Vecchia's 14.3 s. **EFGP** is the one worth a
-follow-on: at N = 16 384 it overtakes HSGP's cost past m ~ 576 (0.59 s
-against 0.92 s at m ~ 1024, at 4.7x less memory), because its Toeplitz
-normal equations solve by FFT-accelerated CG rather than a dense Cholesky
-(0.16 s against 10.95 s at m = 6561, on memory alone 2.6 MiB against 1.31
-GiB) — but nothing in the shipped modalities is at that scale yet, so it
-stays a prototype rather than a third backend twin. **Vecchia** stays a
-**slot** (``VecchiaGP``) rather than being promoted from its
-``VecchiaResponseGP`` prototype: it is the right method for a short-range,
-*rough* process in 2–3D that a spectral method needs a large ``m`` for, and
-none of Phase 5's own modalities are that yet — the measurement is written
-down for the day one is.
+:class:`~ampere.core.EquispacedFourierGP` (**W5.6**, on all three backends since
+**W8.7**) is the second. It approximates the same kernels by the same kind of
+rank-``m`` factorisation, on an *equispaced grid of frequencies* instead of a box
+of sines, and that choice has one consequence: the ``m``-by-``m`` matrix the solve
+needs is Toeplitz, so it is assembled from sums over the data at
+``O(N 2^d m)`` and the ``(N, m)`` block of basis functions that dominates
+``HilbertSpaceGP``'s memory is never formed. The factorisation itself is still an
+exact ``O(m³)`` Cholesky: a likelihood needs a log-determinant, and the fast
+estimates of one are random, which would hand a sampler a noisy target.
+``basis_size`` is the number of grid points per axis and is **odd**, because the
+grid is symmetric about zero; ``m + 1`` of them reach the same frequency as
+``HilbertSpaceGP``'s ``m``:
+
+.. code-block:: pycon
+
+    >>> solver = EquispacedFourierGP(basis_size=33, boundary_factor=2.0)
+    >>> solver.provenance_config()
+    {'basis_size': [33], 'boundary_factor': 2.0}
+    >>> solver.latent_size(Matern32(0.3, 2.0), 500)
+    33
+
+Everything else is shared: ``conditional_loo`` is exact in the approximation, the
+latent block is ``m`` long, and the same kernels are refused. On torch and jax a
+batch of parameter vectors runs in one call (torch's ``HilbertSpaceGP`` does not
+batch).
+
+**Choose the basis at the number of points you are fitting.** What a truncated
+basis leaves out of the kernel's variance is a fixed amount *per sample*, so for
+both solvers the disagreement with the exact likelihood grows with N: a basis
+that is a few nats out on a thousand pixels is a few tens out on three thousand
+of the same image. Refine ``basis_size`` until the likelihood stops moving, on the
+data you have.
+
+**One prototype stays in the tree.** :class:`~ampere.core.VecchiaResponseGP` was
+built for the same bake-off, on the reference backend only, and is not promoted:
+**Vecchia** (``VecchiaGP``, still a slot) is the right method for a short-range,
+*rough* process in 2–3D that a spectral method needs a large ``m`` for, and at
+N = 65 536 it took 14.3 s against 0.41 s for ``HilbertSpaceGP`` and 0.64 s for
+``EquispacedFourierGP``. The measurement is in ``likelihoods.md`` §7.
 
 **The tolerance class.** An ``EXACT = False`` solver cannot be held to a
 fixed number against ``DenseGP`` — how close it comes depends on the
@@ -150,7 +170,7 @@ conformance suite asserts a **convergence** instead
 ``approximation_floor`` / ``approximation_final`` and its
 ``approximation_envelope`` function, exercised by
 ``tests/conformance/test_likelihoods.py``'s
-``TestApproximateSolverConvergence``, around line 1798). Refining the
+``TestApproximateSolverConvergence``). Refining the
 approximation must reduce the disagreement with ``DenseGP`` at a rate the
 method's own spectral analysis predicts for the kernel under test (an
 isotropic Matérn-:math:`\nu`'s error falls as :math:`m^{-2\nu}`), down to a
@@ -211,8 +231,8 @@ always keep the cheaper rotated path bit-identically:
 * **Dense**, bound to :class:`~ampere.core.DenseGP`: ``B ⊗ (K_x + j²I)
   + blockdiag(diag(σ_t²))`` factorised directly, exact for any
   ``σ``, ``O((TN)³)``.
-* **Reduced-rank**, bound to :class:`~ampere.core.HilbertSpaceGP` (or
-  ``EquispacedFourierGP`` on the reference path only): Woodbury against the
+* **Reduced-rank**, bound to :class:`~ampere.core.HilbertSpaceGP` or
+  :class:`~ampere.core.EquispacedFourierGP`: Woodbury against the
   per-channel diagonal with ``K_x``'s own Φ̃ feature map, exact
   in the approximation at ``O(TN·(Tm)²)``, with a ``T·m`` whitened
   block.

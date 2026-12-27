@@ -73,7 +73,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 
 import numpy as np
 import torch
@@ -87,6 +87,17 @@ from ampere.core import Matern52 as _CoreMatern52
 from ampere.core import RotationTerm as _CoreRotationTerm
 from ampere.core import SpectralMixture as _CoreSpectralMixture
 from ampere.core import SquaredExponential as _CoreSquaredExponential
+from ampere.core.efgp import EquispacedFourierGP as _CoreEquispacedFourierGP
+from ampere.core.efgp import (
+    FourierGrid,
+    RealFourierLayout,
+    axis_waves,
+    real_basis,
+    real_layout,
+    real_normal_matrix,
+    real_projection,
+    real_root_weights,
+)
 from ampere.core.exceptions import LikelihoodError
 from ampere.core.hsgp import (
     DEFAULT_BASIS_SIZE,
@@ -118,6 +129,7 @@ from ._config import (
 __all__ = [
     "SHO",
     "DenseGP",
+    "EquispacedFourierGP",
     "HilbertSpaceGP",
     "Matern12",
     "Matern32",
@@ -2072,5 +2084,320 @@ class HilbertSpaceGP(GPSolver):
             raise LikelihoodError(
                 "the reduced-rank whitening f = Phi diag(sqrt(S)) z is not finite. The usual "
                 "cause is a kernel amplitude large enough that amplitude**2 overflows float64."
+            )
+        return to_numpy(drawn).astype(DTYPE, copy=False)
+
+
+# ---------------------------------------------------------------------------
+# The equispaced-Fourier solver (W5.6's prototype, shipped at W8.7)
+# ---------------------------------------------------------------------------
+
+
+class _FourierSolve(NamedTuple):
+    """One hyperparameter setting's normal equations, factorised."""
+
+    grid: FourierGrid
+    layout: RealFourierLayout
+    ops: TorchOps
+    points: torch.Tensor
+    waves: list[tuple[torch.Tensor, torch.Tensor]]
+    root: torch.Tensor
+    diagonal: torch.Tensor
+    factor: torch.Tensor
+    info: torch.Tensor
+
+
+@dataclasses.dataclass(frozen=True)
+class EquispacedFourierGP(_CoreEquispacedFourierGP):
+    r"""Approximate ``O(N 2^d m + m³)`` on an equispaced Fourier grid, in torch.
+
+    The torch twin of :class:`ampere.core.EquispacedFourierGP`: the same
+    declaration (inherited, so the spec hash agrees field for field), the same
+    grid, the same represented covariance. The normal matrix is read from its
+    Toeplitz generator, so the ``(N, m)`` block of features is never formed for
+    the likelihood, and the arrays that are as long as the data carry no
+    hyperparameter — which is what makes a batch cheap here.
+
+    One thing is arranged differently from the reference path, and changes no
+    number beyond rounding: the normal equations are solved in the **real**
+    cosine/sine columns of :func:`~ampere.core.efgp.real_features` rather than
+    in the complex exponentials (:class:`~ampere.core.efgp.RealFourierLayout`
+    says why the two are the same). The log-determinant is an exact Cholesky,
+    never a stochastic estimate.
+
+    **Batchable**, unlike this backend's :class:`HilbertSpaceGP`:
+    :func:`torch.func.vmap` over a stack of parameter vectors shares the grid
+    and the phases, which are functions of the coordinates alone, and maps one
+    small Cholesky per vector.
+    """
+
+    #: Class-level policy, never dataclass fields — see :class:`DenseGP`.
+    TENSOR_DTYPE: ClassVar[torch.dtype] = DEFAULT_DTYPE
+    TENSOR_DEVICE: ClassVar[torch.device] = DEFAULT_DEVICE
+
+    DIFFERENTIABLE: ClassVar[bool] = True
+    BATCHABLE: ClassVar[bool] = True
+    DEVICE: ClassVar[str] = "cpu"
+    BACKEND: ClassVar[str] = BACKEND
+
+    # -- declarations ----------------------------------------------------------
+
+    def provenance_config(self) -> Mapping[str, Any]:
+        """The approximation *and* how this backend computed it, as :class:`HilbertSpaceGP`'s."""
+        return {
+            **super().provenance_config(),
+            "dtype": str(self.TENSOR_DTYPE),
+            "device": str(self.TENSOR_DEVICE),
+        }
+
+    def configured(self, *, dtype: Any = None, device: Any = None) -> EquispacedFourierGP:
+        """A copy computing elsewhere or in another precision. See :meth:`DenseGP.configured`."""
+        return _configured(self, dtype, device)
+
+    # -- internals -------------------------------------------------------------
+
+    def _tensor(self, value: Any) -> torch.Tensor:
+        return as_tensor(value, dtype=self.TENSOR_DTYPE, device=self.TENSOR_DEVICE)
+
+    def _selected(self, kernel: Kernel, coordinates: Any) -> torch.Tensor:
+        """The kernel's own axes of *coordinates*, ``(n, d)``, on this solver's device."""
+        tensor = self._tensor(coordinates)
+        return kernel.select(tensor.reshape(-1, 1) if tensor.ndim == 1 else tensor)
+
+    def _data_grid(self, kernel: Kernel, coordinates: Any) -> FourierGrid:
+        """The frequency grid — numpy, from the raw coordinates, because it is data.
+
+        Inside :func:`torch.func.vmap` a closed-over tensor still converts.
+        Inside ``torch.func.grad`` no tensor does, so there the coordinates
+        have to arrive as an array; ampere's own route to a batch of gradients
+        is ``autograd`` outside the ``vmap``, which has no such limit.
+        """
+        return self._grid(kernel, _as_points(to_numpy(coordinates), "data coordinates"))
+
+    def _factorised(
+        self, kernel: Kernel, coordinates: Any, variance: Any, values: Mapping[str, Any]
+    ) -> _FourierSolve:
+        ops = TorchOps(self.TENSOR_DTYPE, self.TENSOR_DEVICE)
+        grid = self._data_grid(kernel, coordinates)
+        layout = real_layout(self.counts)
+        points = self._selected(kernel, coordinates)
+        waves = axis_waves(grid, points, ops)
+        root = real_root_weights(kernel, grid, layout, values, ops)
+        diagonal = self._tensor(variance) + self.jitter**2
+        normal = real_normal_matrix(layout, waves, 1.0 / diagonal, ops)
+        identity = torch.eye(grid.size, dtype=self.TENSOR_DTYPE, device=self.TENSOR_DEVICE)
+        factor, info = torch.linalg.cholesky_ex(identity + normal * root[:, None] * root[None, :])
+        return _FourierSolve(grid, layout, ops, points, waves, root, diagonal, factor, info)
+
+    @staticmethod
+    def _projected(solve: _FourierSolve, residuals: torch.Tensor) -> torch.Tensor:
+        r"""``Psi^T D^-1 r``, always ``(m, k)``."""
+        block = residuals.reshape(-1, 1) if residuals.ndim == 1 else residuals
+        weighted = block / solve.diagonal[:, None]
+        columns = [
+            real_projection(solve.layout, solve.waves, weighted[:, column], solve.ops)
+            for column in range(int(block.shape[1]))
+        ]
+        return solve.root[:, None] * torch.stack(columns, dim=-1)
+
+    def _basis_rows(self, solve: _FourierSolve, points: torch.Tensor) -> torch.Tensor:
+        """The real features at *points*, ``(n, m)``. Callers chunk."""
+        return real_basis(solve.grid, solve.layout, points, solve.ops) * solve.root[None, :]
+
+    def _guard(self, solve: _FourierSolve) -> None:
+        """The contract surface's two refusals, where the native one returns ``-inf``."""
+        diagonal = solve.diagonal
+        if not bool(torch.all(torch.isfinite(diagonal)) and torch.all(diagonal > 0.0)):
+            raise LikelihoodError(
+                f"{self.NAME} needs a strictly positive noise diagonal: the Woodbury identity it "
+                f"solves by inverts diag(sigma^2 + jitter^2) directly, so a zero uncertainty is a "
+                f"division by zero rather than an ill-conditioned matrix. Pass "
+                f"{self.NAME}(jitter=...), or use DenseGP."
+            )
+        if int(solve.info) != 0 or not bool(torch.all(torch.isfinite(solve.factor))):
+            raise LikelihoodError(
+                "the equispaced-Fourier normal matrix I + Psi^T D^-1 Psi is not positive "
+                "definite, so the Woodbury solve failed. It is positive definite for every "
+                "admissible hyperparameter, so this is a numerical rather than a structural "
+                "failure: reduce basis_size, or raise the jitter."
+            )
+
+    # -- the interface ---------------------------------------------------------
+
+    def log_marginal_likelihood_native(
+        self,
+        kernel: Kernel,
+        coordinates: Any,
+        residual: Any,
+        variance: Any,
+        values: Mapping[str, Any],
+    ) -> torch.Tensor:
+        """The marginal likelihood of the quadrature, **without exceptions** (W2.13).
+
+        The surface :mod:`ampere.backends.torch.problem` composes, with
+        ``-inf`` where the contract surface raises.
+        """
+        solve = self._factorised(kernel, coordinates, variance, values)
+        return self._value(solve, _right_hand_side(self._tensor(residual)))
+
+    def _value(self, solve: _FourierSolve, residuals: torch.Tensor) -> torch.Tensor:
+        whitened = torch.linalg.solve_triangular(
+            solve.factor, self._projected(solve, residuals), upper=False
+        )
+        divisor = solve.diagonal if residuals.ndim == 1 else solve.diagonal[:, None]
+        quadratic = (residuals * residuals / divisor).sum() - (whitened * whitened).sum()
+        log_determinant = (
+            torch.log(solve.diagonal).sum() + 2.0 * torch.log(torch.diagonal(solve.factor)).sum()
+        )
+        value = -0.5 * (
+            quadratic + _columns(residuals) * log_determinant + residuals.numel() * _LOG_2PI
+        )
+        failed = torch.logical_or(solve.info != 0, torch.logical_not(torch.isfinite(value)))
+        failed = torch.logical_or(failed, torch.logical_not(torch.all(solve.diagonal > 0.0)))
+        return torch.where(failed, torch.full_like(value, -math.inf), value)
+
+    def log_marginal_likelihood_tensor(
+        self,
+        kernel: Kernel,
+        coordinates: Any,
+        residual: Any,
+        variance: Any,
+        values: Mapping[str, Any],
+    ) -> torch.Tensor:
+        """The same quantity as a differentiable tensor, with the loud refusals."""
+        solve = self._factorised(kernel, coordinates, variance, values)
+        self._guard(solve)
+        return self._value(solve, _right_hand_side(self._tensor(residual)))
+
+    def log_marginal_likelihood(
+        self,
+        kernel: Kernel,
+        coordinates: Any,
+        residual: Any,
+        variance: Any,
+        values: Mapping[str, Any],
+    ) -> float:
+        return float(
+            self.log_marginal_likelihood_tensor(kernel, coordinates, residual, variance, values)
+        )
+
+    def conditional_loo(
+        self,
+        kernel: Kernel,
+        coordinates: Any,
+        residual: Any,
+        variance: Any,
+        values: Mapping[str, Any],
+    ) -> np.ndarray:
+        """Sundararajan & Keerthi from the Woodbury diagonal. See the core solver."""
+        solve = self._factorised(kernel, coordinates, variance, values)
+        self._guard(solve)
+        residuals = _right_hand_side(self._tensor(residual))
+        rows, columns = int(residuals.shape[0]), _columns(residuals)
+        coefficients = torch.cholesky_solve(self._projected(solve, residuals), solve.factor)
+        block = residuals.reshape(rows, columns)
+        terms = []
+        step = self._chunk(rows, solve.grid.size)
+        for start in range(0, rows, step):
+            part = slice(start, start + step)
+            diagonal = solve.diagonal[part]
+            features = self._basis_rows(solve, solve.points[part])
+            alpha = (block[part] - features @ coefficients) / diagonal[:, None]
+            triangular = torch.linalg.solve_triangular(
+                solve.factor, features.T / diagonal[None, :], upper=False
+            )
+            precision = 1.0 / diagonal - (triangular * triangular).sum(dim=0)
+            terms.append(
+                columns * (0.5 * torch.log(precision) - 0.5 * _LOG_2PI)
+                - (alpha * alpha).sum(dim=1) / (2.0 * precision)
+            )
+        return to_numpy(torch.cat(terms)).astype(DTYPE, copy=False)
+
+    def condition(
+        self,
+        kernel: Kernel,
+        coordinates: Any,
+        residual: Any,
+        variance: Any,
+        values: Mapping[str, Any],
+        at: Any = None,
+    ) -> GPConditional:
+        r"""The posterior of the rank-``m`` process. See the core solver.
+
+        The mean's coefficients are ``M^-1 Psi^T D^-1 r``: ``Psi^T (K + D)^-1 r``
+        is that same vector, by one more turn of the Woodbury identity.
+        """
+        solve = self._factorised(kernel, coordinates, variance, values)
+        self._guard(solve)
+        residuals = _right_hand_side(self._tensor(residual))
+        coefficients = torch.cholesky_solve(self._projected(solve, residuals), solve.factor)
+        if at is None:
+            target = solve.points
+        else:
+            dimensions = _as_points(to_numpy(self._tensor(coordinates)), "data coordinates")
+            target = self._selected(
+                kernel, _as_points(at, "conditioning grid", dimensions.shape[1])
+            )
+        rows = int(target.shape[0])
+        means, variances = [], []
+        step = self._chunk(rows, solve.grid.size)
+        for start in range(0, rows, step):
+            features = self._basis_rows(solve, target[start : start + step])
+            means.append(features @ coefficients)
+            triangular = torch.linalg.solve_triangular(solve.factor, features.T, upper=False)
+            variances.append((triangular * triangular).sum(dim=0))
+        mean = torch.cat(means)
+        return GPConditional(
+            mean=to_numpy(mean[:, 0] if residuals.ndim == 1 else mean).astype(DTYPE, copy=False),
+            variance=to_numpy(torch.cat(variances)).astype(DTYPE, copy=False),
+        )
+
+    def latent_transform_native(
+        self,
+        kernel: Kernel,
+        coordinates: Any,
+        whitened: Any,
+        values: Mapping[str, Any],
+        *,
+        jitter: float = 1e-10,
+    ) -> torch.Tensor:
+        r"""``f = Psi z`` as a differentiable tensor, without exceptions (W2.14).
+
+        In :func:`~ampere.core.efgp.real_features`' column order, so a whitened
+        vector means the same draw on every backend. ``jitter`` is unused, as in
+        :class:`HilbertSpaceGP`: there is no factorisation here to stabilise.
+        """
+        del jitter
+        ops = TorchOps(self.TENSOR_DTYPE, self.TENSOR_DEVICE)
+        grid = self._data_grid(kernel, coordinates)
+        layout = real_layout(self.counts)
+        root = real_root_weights(kernel, grid, layout, values, ops)
+        features = real_basis(grid, layout, self._selected(kernel, coordinates), ops)
+        draws = self._tensor(whitened)
+        scaled = root * draws if draws.ndim == 1 else root[:, None] * draws
+        return features @ scaled
+
+    def latent_transform(
+        self,
+        kernel: Kernel,
+        coordinates: Any,
+        whitened: Any,
+        values: Mapping[str, Any],
+        *,
+        jitter: float = 1e-10,
+    ) -> np.ndarray:
+        """``f = Psi z`` — the contract surface, so it raises where the native one does not."""
+        expected = self.latent_size(kernel, 0)
+        if int(np.shape(whitened)[0]) != expected:
+            raise LikelihoodError(
+                f"{self.NAME} whitens {expected} Fourier coefficient(s), but it was handed "
+                f"{int(np.shape(whitened)[0])} whitened value(s). This solver's latent block is "
+                f"the grid size m, not the sample count — see GPSolver.latent_size."
+            )
+        drawn = self.latent_transform_native(kernel, coordinates, whitened, values, jitter=jitter)
+        if not bool(torch.all(torch.isfinite(drawn))):
+            raise LikelihoodError(
+                "the equispaced-Fourier whitening f = Psi z is not finite. The usual cause is a "
+                "kernel amplitude large enough that amplitude**2 overflows float64."
             )
         return to_numpy(drawn).astype(DTYPE, copy=False)

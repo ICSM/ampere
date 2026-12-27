@@ -65,6 +65,7 @@ from ampere.backends.jax import (  # noqa: E402
     BACKEND,
     CalibrationScale,
     DenseGP,
+    EquispacedFourierGP,
     GaussianProcessNoise,
     HilbertSpaceGP,
     IndependentNoise,
@@ -82,6 +83,7 @@ from ampere.backends.jax import (  # noqa: E402
     lower_problem,
 )
 from ampere.backends.jax._declare import as_parameter  # noqa: E402
+from ampere.core import EquispacedFourierGP as CoreEquispacedFourierGP  # noqa: E402
 from ampere.core import HilbertSpaceGP as CoreHilbertSpaceGP  # noqa: E402
 from ampere.core import Matern32 as CoreMatern32  # noqa: E402
 from ampere.backends.jax.distributions import has_native_icdf, lower_prior  # noqa: E402
@@ -1720,6 +1722,181 @@ class TestTheReducedRankSolver:
         assert config["library"] == "jax"
 
 
+class TestEquispacedFourierGP:
+    """W8.7's native twin of the equispaced-Fourier solver.
+
+    The conformance battery states the convergence claim on every column. What
+    is asserted here is what belongs to this backend: that the real-arithmetic
+    normal equations give the reference's complex ones' numbers in one, two and
+    three axes, that the hyperparameters and the noise carry a gradient, and
+    that a batch is the loop.
+    """
+
+    @staticmethod
+    def _case(axes: int) -> tuple[Any, tuple[Any, ...], tuple[Any, ...]]:
+        """``(basis_size, native arguments, reference arguments)`` in *axes* dimensions."""
+        rng = np.random.default_rng(20261227 + axes)
+        points = rng.uniform(-1.0, 3.0, (90, axes))
+        residual = rng.normal(0.0, 0.3, 90)
+        shared = (points, residual, rng.uniform(0.02, 0.06, 90))
+        counts = {1: 33, 2: (9, 7), 3: (5, 3, 7)}[axes]
+        native, reference = Matern32(0.7, 1.3), CoreMatern32(0.7, 1.3)
+        return (
+            counts,
+            (native, *shared, native.resolve(None)),
+            (reference, *shared, reference.resolve(None)),
+        )
+
+    @pytest.mark.parametrize("axes", [1, 2, 3])
+    def test_every_quantity_agrees_with_the_reference_solver(self, axes: int) -> None:
+        counts, native, reference = self._case(axes)
+        solver = EquispacedFourierGP(basis_size=counts)
+        core = CoreEquispacedFourierGP(basis_size=counts)
+        assert solver.log_marginal_likelihood(*native) == pytest.approx(
+            core.log_marginal_likelihood(*reference), abs=1e-9
+        )
+        assert solver.conditional_loo(*native) == pytest.approx(
+            core.conditional_loo(*reference), abs=1e-9
+        )
+        for at in (None, np.random.default_rng(3).uniform(-1.0, 3.0, (17, axes))):
+            got, expected = solver.condition(*native, at=at), core.condition(*reference, at=at)
+            assert got.mean == pytest.approx(expected.mean, abs=1e-9)
+            assert got.variance == pytest.approx(expected.variance, abs=1e-9)
+        # One whitened vector is one draw, whichever backend whitens it.
+        whitened = np.random.default_rng(4).normal(size=solver.latent_size(native[0], 90))
+        assert solver.latent_transform(native[0], native[1], whitened, native[4]) == pytest.approx(
+            core.latent_transform(reference[0], reference[1], whitened, reference[4]), abs=1e-9
+        )
+
+    def test_a_block_of_residuals_agrees_with_the_reference_solver(self) -> None:
+        """``STACKED_RESIDUALS``: the circular complex GP's two columns."""
+        counts, native, reference = self._case(2)
+        block = np.random.default_rng(8).normal(0.0, 0.3, (90, 2))
+        native, reference = (
+            (call[0], call[1], block, call[3], call[4]) for call in (native, reference)
+        )
+        solver = EquispacedFourierGP(basis_size=counts)
+        core = CoreEquispacedFourierGP(basis_size=counts)
+        assert solver.log_marginal_likelihood(*native) == pytest.approx(
+            core.log_marginal_likelihood(*reference), abs=1e-9
+        )
+        assert solver.conditional_loo(*native) == pytest.approx(
+            core.conditional_loo(*reference), abs=1e-9
+        )
+        assert solver.condition(*native).mean == pytest.approx(
+            core.condition(*reference).mean, abs=1e-9
+        )
+
+    def test_the_whitening_refuses_a_block_of_the_wrong_size(self) -> None:
+        from ampere.core.exceptions import LikelihoodError
+
+        _, native, _ = self._case(1)
+        with pytest.raises(LikelihoodError, match="grid size m, not the sample count"):
+            EquispacedFourierGP(basis_size=33).latent_transform(
+                native[0], native[1], np.zeros(90), native[4]
+            )
+
+    @pytest.mark.parametrize("axes", [1, 2])
+    def test_the_gradient_is_the_central_difference_of_the_reference(self, axes: int) -> None:
+        """Amplitude, length scale and a noise scale, singly and as a batch.
+
+        Against finite differences of the *reference* solver, so that a native
+        gradient is never compared with another native quantity. The noise
+        scale is the one that reaches the Toeplitz generator itself.
+        """
+        counts, native, _ = self._case(axes)
+        kernel, points, residual, variance, _ = native
+        solver = EquispacedFourierGP(basis_size=counts)
+        core = CoreEquispacedFourierGP(basis_size=counts)
+
+        def density(theta: Any) -> Any:
+            return solver.log_marginal_likelihood_jax(
+                kernel,
+                points,
+                residual,
+                jnp.asarray(variance) * theta[2],
+                {"amplitude": theta[0], "length_scale": theta[1]},
+            )
+
+        def exact(theta: np.ndarray) -> float:
+            values = {"amplitude": theta[0], "length_scale": theta[1]}
+            return core.log_marginal_likelihood(
+                CoreMatern32(0.7, 1.3), points, residual, variance * theta[2], values
+            )
+
+        stack = np.array([[0.7, 1.3, 1.0], [0.5, 0.9, 1.2], [1.1, 2.0, 0.8]])
+        step = 1e-5 * np.eye(3)
+        differences = np.array(
+            [[(exact(row + move) - exact(row - move)) / 2e-5 for move in step] for row in stack]
+        )
+        batched, gradients = jax.jit(jax.vmap(jax.value_and_grad(density)))(jnp.asarray(stack))
+        single = jax.grad(density)(jnp.asarray(stack[0]))
+        assert np.asarray(batched) == pytest.approx([exact(row) for row in stack], abs=1e-9)
+        assert np.asarray(gradients) == pytest.approx(differences, rel=1e-5)
+        assert np.asarray(single) == pytest.approx(differences[0], rel=1e-5)
+
+    def test_an_underflowed_spectral_density_leaves_the_gradient_finite(self) -> None:
+        """A long squared exponential empties the high frequencies to exactly zero.
+
+        The derivative of a square root at zero is infinite, and an infinity
+        times the density's own zero slope is NaN — a gradient-based sampler's
+        dead end at a point whose density is perfectly ordinary.
+        """
+        _, (_, points, residual, variance, _), _ = self._case(1)
+        solver = EquispacedFourierGP(basis_size=33)
+        kernel = SquaredExponential(0.7, 30.0)
+        assert float(kernel.spectral_density(np.asarray(20.0), kernel.resolve(None))) == 0.0
+
+        def density(length_scale: Any) -> Any:
+            return solver.log_marginal_likelihood_jax(
+                kernel,
+                points,
+                residual,
+                variance,
+                {"amplitude": 0.7, "length_scale": length_scale},
+            )
+
+        gradient = float(jax.grad(density)(30.0))
+        assert np.isfinite(gradient)
+        assert gradient == pytest.approx(
+            (float(density(30.0 + 1e-3)) - float(density(30.0 - 1e-3))) / 2e-3, rel=1e-3
+        )
+
+    def test_failure_is_minus_infinity_on_the_native_surface_and_loud_on_the_other(self) -> None:
+        from ampere.core.exceptions import LikelihoodError
+
+        _, (kernel, points, residual, variance, values), _ = self._case(1)
+        solver = EquispacedFourierGP(basis_size=33)
+        native = solver.log_marginal_likelihood_jax
+        silent = np.zeros_like(variance)
+        missing = {"amplitude": np.nan, "length_scale": 1.3}
+        assert float(native(kernel, points, residual, silent, values)) == -np.inf
+        assert float(native(kernel, points, residual, variance, missing)) == -np.inf
+        with pytest.raises(LikelihoodError, match="strictly positive noise diagonal"):
+            solver.log_marginal_likelihood(kernel, points, residual, silent, values)
+
+    def test_the_declaration_matches_the_reference_solver_field_for_field(self) -> None:
+        import dataclasses
+
+        solver = EquispacedFourierGP(basis_size=(5, 5))
+        assert [field.name for field in dataclasses.fields(solver)] == [
+            field.name for field in dataclasses.fields(CoreEquispacedFourierGP())
+        ]
+        assert solver.BACKEND == BACKEND
+        assert solver.DIFFERENTIABLE and solver.BATCHABLE and not solver.EXACT
+        assert solver.provenance_config()["basis_size"] == [5, 5]
+        assert "dtype" in solver.provenance_config()
+
+    def test_the_float32_opt_out_is_recorded_and_close(self) -> None:
+        _, native, _ = self._case(1)
+        solver = EquispacedFourierGP(basis_size=33)
+        reduced = EquispacedFourierGP(basis_size=33, precision="float32")
+        assert "float32" in reduced.provenance_config()["dtype"]
+        assert reduced.log_marginal_likelihood(*native) == pytest.approx(
+            solver.log_marginal_likelihood(*native), rel=1e-3
+        )
+
+
 class TestPrecisionAndDevice:
     """``architecture.md`` §5's float32 opt-out and the ``device=`` opt-in."""
 
@@ -1816,6 +1993,16 @@ class TestBatching:
         lowered = lower_problem(problem)
         assert lowered.batchable is True
         stack = np.random.default_rng(29).normal(scale=0.3, size=(4, problem.free_size))
+        batched = np.asarray(lowered.log_prob_unconstrained_batched(stack))
+        loop = np.array([float(np.asarray(lowered.log_prob_unconstrained(row))) for row in stack])
+        assert batched == pytest.approx(loop, rel=1e-12)
+
+    def test_an_equispaced_fourier_problem_batches(self) -> None:
+        """W8.7: the composed problem, not only the solver."""
+        problem = _gp_problem(EquispacedFourierGP(basis_size=33))
+        lowered = lower_problem(problem)
+        assert lowered.batchable is True
+        stack = np.random.default_rng(31).normal(scale=0.3, size=(4, problem.free_size))
         batched = np.asarray(lowered.log_prob_unconstrained_batched(stack))
         loop = np.array([float(np.asarray(lowered.log_prob_unconstrained(row))) for row in stack])
         assert batched == pytest.approx(loop, rel=1e-12)

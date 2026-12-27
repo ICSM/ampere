@@ -1,4 +1,4 @@
-"""``ampere.core.efgp``: the equispaced-Fourier prototype W5.6 measures.
+"""``ampere.core.efgp``: the equispaced-Fourier solver, on the reference path.
 
 The assertions are in **W5.4's comparison class for an ``EXACT = False``
 solver** (``tests/conformance/protocol.py``'s ``approximation_envelope`` and
@@ -39,8 +39,13 @@ from ampere.core import (
     SquaredExponential,
 )
 from ampere.core.efgp import (
+    axis_waves,
     fourier_grid,
+    real_basis,
     real_features,
+    real_layout,
+    real_normal_matrix,
+    real_projection,
     solve_iterative,
     spectral_weights,
     toeplitz_generator,
@@ -48,6 +53,7 @@ from ampere.core.efgp import (
     toeplitz_matvec,
 )
 from ampere.core.exceptions import LikelihoodError
+from ampere.core.kernels import NUMPY_OPS
 
 #: The floor of the envelope: the box's own truncation, as W5.4's class names
 #: it. Here it is the rectangle rule's periodisation, which the spacing fixes
@@ -90,7 +96,7 @@ def test_flags_and_declaration() -> None:
     assert solver.EXACT is False
     assert solver.IMPLEMENTED is True
     assert solver.STACKED_RESIDUALS is True
-    assert solver.DIFFERENTIABLE is False, "the prototype is the reference path only"
+    assert solver.DIFFERENTIABLE is False, "the core class is the reference path; its twins are not"
     assert solver.counts == (17, 17)
     assert solver.latent_size(Matern32(0.3, 2.0), 10_000) == 289
     assert solver.provenance_config() == {"basis_size": [17, 17], "boundary_factor": 3.0}
@@ -411,4 +417,39 @@ def test_conditional_mean_in_two_axes_matches_dense() -> None:
     # more closely than either agrees with the exact one.
     assert np.max(np.abs(approximate.mean - hilbert.mean)) < 0.2 * np.max(
         np.abs(approximate.mean - exact.mean)
+    )
+
+
+@pytest.mark.parametrize("counts", [(9,), (7, 5), (5, 3, 7)], ids=["1d", "2d", "3d"])
+def test_the_real_normal_equations_are_the_complex_ones(counts: tuple[int, ...]) -> None:
+    """The form the native twins solve (W8.7), against products formed directly.
+
+    Three claims: the columns are :func:`real_features`' own in its own order,
+    so one whitened vector is one draw on every backend; the normal matrix read
+    from the generator is the product of those columns; and the change of basis
+    from the complex grid is unitary, so the determinant is the same number.
+    """
+    rng = np.random.default_rng(19)
+    points = rng.uniform(-1.0, 1.0, (60, len(counts)))
+    precision = rng.uniform(5.0, 20.0, 60)
+    grid = fourier_grid(points, counts, 2.0)
+    layout = real_layout(counts)
+    weights = spectral_weights(Matern32(0.4, 0.5), grid, {"amplitude": 0.4, "length_scale": 0.5})
+    unscaled = real_basis(grid, layout, points, NUMPY_OPS)
+    root = np.sqrt(layout.multiplicity * weights[layout.members])
+    assert np.max(np.abs(unscaled * root - real_features(grid, weights, points))) < 1e-14
+
+    waves = axis_waves(grid, points, NUMPY_OPS)
+    normal = real_normal_matrix(layout, waves, precision, NUMPY_OPS)
+    assert np.max(np.abs(normal - (unscaled.T * precision) @ unscaled)) < 1e-10
+    projected = real_projection(layout, waves, precision, NUMPY_OPS)
+    assert np.max(np.abs(projected - unscaled.T @ precision)) < 1e-10
+
+    identity = np.eye(grid.size)
+    scale = np.sqrt(weights)
+    complex_form = toeplitz_matrix(grid, toeplitz_generator(grid, points, precision))
+    complex_form = identity + complex_form * scale[:, None] * scale[None, :]
+    real_form = identity + normal * root[:, None] * root[None, :]
+    assert np.linalg.slogdet(real_form)[1] == pytest.approx(
+        np.linalg.slogdet(complex_form)[1], rel=1e-12
     )

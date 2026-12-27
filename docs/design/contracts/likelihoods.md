@@ -1193,7 +1193,7 @@ definition of the right answer.
 | `DenseGP` | yes | anything, O(N³) | **implemented** — the correctness anchor |
 | `QuasisepGP` | yes | one ordered axis, quasiseparable kernels and `Sum`s of them, O(N) | **implemented** (W2.3, celerite2; six families and `Sum` since W4.5) — `conditional_loo` deferred on the numpy solver; supplied by both differentiable backends' own |
 | `HilbertSpaceGP` | **no** | stationary kernels with a closed-form spectral density (the three Matérns, `SquaredExponential`, `SHO`, `Sum`s of those, and so `SpectralMixture`), 1–3 axes, O(N m + m³) | **implemented** (W5.4) on all three backends — `conditional_loo` exact in the approximation; latent block of size `m` |
-| `EquispacedFourierGP` | **no** | as `HilbertSpaceGP`, on an *equispaced* frequency grid, `O(N 2^d m + m³)` | **implemented** (W5.6) — a bake-off prototype on the reference backend only, not a shipped strategy |
+| `EquispacedFourierGP` | **no** | as `HilbertSpaceGP`, on an *equispaced* frequency grid, `O(N 2^d m + m³)` | **shipped** (W5.6's prototype, promoted at W8.7) on all three backends — `conditional_loo` exact in the approximation; latent block of size `m`; batchable on torch and jax |
 | `VecchiaResponseGP` | **no** | any kernel, any dimension, no rank limit, `O(N k³)` | **implemented** (W5.6) — a bake-off prototype on the reference backend only, not a shipped strategy |
 | `WindowedSparseGP` | no | any kernel, any dimension | slot; see below |
 | `InducingPointGP` (SVGP) | no | 2D+ | slot; Phase 5 |
@@ -1349,7 +1349,8 @@ processes without a rank limit" — far enough to decide between them.
 
 Both prototypes are in this repository: `ampere.core.efgp`
 (`EquispacedFourierGP`) and `ampere.core.vecchia` (`VecchiaResponseGP`), the
-reference path only. The measurement is `examples/image/bakeoff.py`, attached
+reference path only when this was measured; W8.7 has since shipped the first
+(the subsection after this one). The measurement is `examples/image/bakeoff.py`, attached
 to `pixi run bench` by `tests/benchmarks/test_solver_bakeoff.py`. Every number
 below was measured in one run on W5.5's image — a compact source on an omitted
 smooth background, the misspecification the flexible likelihood exists for —
@@ -1543,6 +1544,48 @@ more per evaluation at 65 536 points, and its latent block is `N` rather than
 the tree, tested and documented, so a future modality that *is* short-range and
 rough — and `hierarchical_population.md`'s and the IFU sketch's cases are the
 candidates — reopens the question with the measurement already written.
+
+
+### `EquispacedFourierGP`, shipped (*Amended W8.7*)
+
+The follow-on W5.6 recommended. The declaration, the grid, the represented
+covariance and the numbers of the reference class are unchanged, and
+`ampere.backends.torch` and `ampere.backends.jax` each gain a class of the same
+name: `DIFFERENTIABLE`, `BATCHABLE`, and in the conformance battery at the same
+`approximation_envelope` as `HilbertSpaceGP`, on every one of its rows.
+
+* **The normal equations are solved in real arithmetic in the twins.** Pairing
+  each grid member `ω` with `−ω` is a unitary change of basis from the complex
+  exponentials to cosines and sines, so `M = I + Φᴴ D⁻¹ Φ` becomes a real
+  symmetric matrix of the same size with the same determinant. Its entries are
+  still read from the Toeplitz generator `G`: `cos a cos b` and its companions
+  are half a sum and half a difference of cosines and sines at `a ± b`, and both
+  lie on the difference grid `G` is evaluated on. A real Cholesky takes about a
+  quarter of a complex one's arithmetic, and it is the method's one cubic step.
+  The reference path keeps the complex form, so the two check each other
+  (`tests/core/test_efgp.py`, and the twins' own rows at `1e-9`).
+* **`log|M|` is an exact Cholesky, never a stochastic estimate**, for the reason
+  above.
+* **There is no FFT in the likelihood.** `G` is a sum over samples at arbitrary
+  coordinates, so it is assembled by the separable products of W5.6
+  (`O(N 2^d m)`), not by a transform; a non-uniform FFT would reach
+  `O(N + m log m)` for that step at the price of an approximation of its own, and
+  the assembly is not the step that limits the method. The FFT appears where W5.6
+  put it, in the reference path's `toeplitz_matvec` for `condition`'s mean. The
+  twins need none there either: `Φᴴ(K + D)⁻¹ r = M⁻¹ Φᴴ D⁻¹ r`, one solve against
+  the factor already in hand.
+* **The latent block's column order is `real_features`'** on every backend, so
+  one whitened vector is one draw.
+* **The error of either spectral solver grows with N at a fixed basis.** What a
+  truncated basis leaves out of the kernel's variance is a fixed amount *per
+  sample*. On the solver table's image (Matérn-3/2, 24 against 25 per axis) both
+  solvers sit about a hundredth of a nat per pixel from `DenseGP`: 6 to 7 nats at
+  1 024 pixels, 28 to 30 at 3 025. A basis is therefore chosen at the N being
+  fitted, by refining it until the likelihood stops moving.
+
+Which solver to use, by data shape and device, is
+`docs/source/solvers.rst`'s table, from the measurement in
+`docs/design/performance_memo.md` §10.
 
 ### The right-hand side may carry several realisations (*Amended W4.2*)
 
@@ -1890,8 +1933,7 @@ new argument** — and `JointGaussianProcessNoise.route(variance)` names it:
   `j` enters as `B ⊗ j² I`, which is what the rotated path's per-output
   `λ_s j²` sums to, so the two exact routes describe one covariance.
 * **reduced-rank** — unequal channels with a feature solver bound
-  (`HilbertSpaceGP`; `EquispacedFourierGP` on the reference path, which has no
-  native twin). With `K_x ≈ Φ̃ Φ̃ᵀ`, `B ⊗ K_x ≈ (I_T ⊗ Φ̃)(B ⊗ I_m)(I_T ⊗ Φ̃)ᵀ`
+  (`HilbertSpaceGP`, or `EquispacedFourierGP`, on every backend since W8.7). With `K_x ≈ Φ̃ Φ̃ᵀ`, `B ⊗ K_x ≈ (I_T ⊗ Φ̃)(B ⊗ I_m)(I_T ⊗ Φ̃)ᵀ`
   is a `Tm`-feature model against a noise that is *diagonal in the original
   basis*, so Woodbury against `blockdiag(diag(σ_t² + j²))` is exact in the
   approximation at `O(TN·(Tm)²)`: the capacitance's `(s, u)` block is
