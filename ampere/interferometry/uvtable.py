@@ -1061,6 +1061,10 @@ def _if_widths(file: Path, rows: Any, n_if: int, cdelt: float) -> np.ndarray:
     # CH WIDTH is single precision, CDELT double: keep CDELT where they agree.
     same = np.isclose(widths, cdelt, rtol=1e-6, atol=0.0)
     widths = np.where(same, cdelt, widths)
+    if "TOTAL BANDWIDTH" in rows.names:
+        # CASA gives every IF of a telescope other than ALMA the first one's CH WIDTH.
+        total = np.asarray(rows["TOTAL BANDWIDTH"], dtype=np.float64).reshape(-1)
+        sidebands = np.where((total < 0) & (widths > 0), -1.0, sidebands)
     lower_but_rising = (sidebands < 0) & (widths > 0)
     unconfirmed = (sidebands > 0) & (widths < 0) & ~same
     if (widths == 0).any() or lower_but_rising.any() or unconfirmed.any():

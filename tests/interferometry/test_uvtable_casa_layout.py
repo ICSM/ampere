@@ -250,3 +250,10 @@ class TestWindows:
             data.visibility[good], (flux * model(data, 1.0))[good], atol=1e-5
         )
         assert data.uncertainty[3 * 8 + 1] == pytest.approx(0.2)
+
+    def test_a_width_another_window_lent_is_refused(self, tmp_path: Path) -> None:
+        """Not ALMA: CH WIDTH is the first window's; TOTAL BANDWIDTH shows the second falls."""
+        windows = (*ALMA_BAND, (245.5e9, 245.0e9, 244.5e9, 244.0e9))
+        path, *_ = write_casa(tmp_path / "v.uvfits", windows, codes=(-1, -2), telescope="VLA")
+        with pytest.raises(UVTableError, match="direction of the channels"):
+            read_uvtable(path, stokes="I", conjugate=True)
