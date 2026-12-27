@@ -15,6 +15,8 @@ environment).
 
 from __future__ import annotations
 
+import copy
+import pickle
 import sys
 from collections.abc import Callable
 
@@ -121,3 +123,65 @@ def test_message_is_unchanged(name: str, monkeypatch: pytest.MonkeyPatch) -> Non
         # None in sys.modules is Python's spelling of "this import fails".
         monkeypatch.setitem(sys.modules, module, None)
     assert str(_raised(call)) == EXPECTED[name]
+
+
+@pytest.mark.parametrize("name", ["numpyro.nested", "numpyro.jaxns"])
+def test_nested_carries_its_command(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    module, call = SITES[name]
+    assert module is not None
+    monkeypatch.setitem(sys.modules, module, None)
+    error = _raised(call)
+    assert error.install_command == _NESTED_COMMAND
+    assert error.extra is None
+    assert isinstance(error.__cause__, ImportError)
+
+
+def test_no_command_is_none() -> None:
+    assert OptionalDependencyError("zeus", extra="zeus").install_command is None
+
+
+def test_an_extra_and_a_command_are_both_printed() -> None:
+    error = OptionalDependencyError(
+        "jaxns", extra="jax", context="sampling", install_command="pip install jaxns==2.6"
+    )
+    assert str(error) == (
+        "sampling requires the optional dependency 'jaxns', which is not installed."
+        '\nInstall ampere\'s "jax" extra: pip install "ampere-astro[jax]"'
+        "\nOr install it with: pip install jaxns==2.6"
+    )
+    assert (error.extra, error.install_command) == ("jax", "pip install jaxns==2.6")
+
+
+def _pickled(error: OptionalDependencyError) -> OptionalDependencyError:
+    return pickle.loads(pickle.dumps(error))
+
+
+def _rebuilt(error: OptionalDependencyError) -> OptionalDependencyError:
+    return type(error)(*error.args)
+
+
+@pytest.mark.parametrize(
+    "remake",
+    [_pickled, copy.copy, copy.deepcopy, _rebuilt],
+    ids=["pickle", "copy", "deepcopy", "args"],
+)
+@pytest.mark.parametrize("command", [None, _NESTED_COMMAND])
+@pytest.mark.parametrize("extra", [None, "jax"])
+def test_the_exception_survives(
+    remake: Callable[[OptionalDependencyError], OptionalDependencyError],
+    extra: str | None,
+    command: str | None,
+) -> None:
+    error = OptionalDependencyError("jaxns", extra, "sampling", command)
+    again = remake(error)
+    assert type(again) is OptionalDependencyError
+    assert again is not error
+    assert str(again) == str(error)
+    assert again.msg == error.msg
+    assert again.args == error.args == ("jaxns", extra, "sampling", command)
+    assert (again.package, again.extra, again.context, again.install_command) == (
+        "jaxns",
+        extra,
+        "sampling",
+        command,
+    )
