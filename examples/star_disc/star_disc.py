@@ -87,10 +87,11 @@ The data
   IRS spectrum alone constrains the dust weakly: it is the mid- and
   far-infrared photometry that holds the dust temperature.
 
-  **The default real-data fit with the IRS arm has not been validated.** No
-  converged real-data fit is recorded, and a quick optimiser run put the star
-  on its prior bounds, driven by the optical photometry (``STROMGREN_U`` lies
-  134 sigma from the model at the published star, which predates the IRS arm).
+  **The default real-data fit has not been validated.** The converged runs
+  recorded below put the star on its prior bounds, as a quick optimiser run did
+  before them. The optical photometry disagrees with the model at the published
+  star (``STROMGREN_U`` by 134 sigma, which predates the IRS arm); that
+  disagreement has not been diagnosed.
 * **The two upper limits.** ``HD105_SED.csv`` flags two points, SPIRE 500
   micron and LABOCA 880 micron, as upper limits. The votable the legacy reads
   does not carry them, so the legacy never used them. The twin adds them, by
@@ -112,9 +113,8 @@ The data
   be the alternative reading, and is not done. ``limits=False`` is the
   twenty-three points with no declaration. The recorded uncertainties (7 and
   5.9 mJy) are large, so the censored terms bind only where the model is
-  well above the limit: on the real data the fitted model already sits at
-  0.1-1 mJy at both bands, and the posterior moves by less than the chains'
-  own noise (see the measurement below).
+  well above the limit: on the real data they move the posterior by a third of
+  its width at most (see the measurement below).
 
 ``--synthetic`` replaces the votable's fluxes by the model at
 :data:`.generators.SYNTHETIC_TRUTH` (the Marshall star with ``log_area =
@@ -182,88 +182,110 @@ or two to an evaluation.
     python -m examples.star_disc --irs PATH        # another CASSIS file
     python -m examples.star_disc --no-irs          # without the IRS spectrum
     python -m examples.star_disc --engine nuts --backend jax --solver quasisep
+    python -m examples.star_disc.recorded_runs synthetic --output DIR
 
 Coverage run (Accept criterion)
 -------------------------------
-**Recorded with the previous emulator and the previous flux constant** (before
-2026-12-24, when the emulator was retrained and ``FNU_FACTOR`` corrected from
-3.34e5 to 3.34e4, which makes the photosphere ten times fainter) and without
-the IRS spectrum (since W8.10 part of the default fit): the run and its table
-have not been re-run.
+``pixi run -e jax python -m examples.star_disc.recorded_runs synthetic --output DIR
+--chains 4 --warmup 700 --draws 800 --max-tree-depth 8``: twenty-five photometric
+points (the votable's twenty-three and the two limits, each replaced by the model
+at ``generators.SYNTHETIC_TRUTH`` plus noise at the catalogue's own uncertainty,
+with the censoring declaration kept), the synthetic RVS spectrum and the two IRS
+arms redrawn at the truth, at ``generators.SEED`` (20260930). NUTS on jax, a GP on
+each spectrum, dense mass matrix, ``target_accept_prob=0.9``; 4 chains of 700
+warm-up and 800 kept draws; 3217 s summed over the chains, one after another, on
+one machine shared with other jobs, 2026-12-27; 1.64e5 gradients in the kept
+draws, mean trajectory 44 to 59 steps, no divergences. **Converged** (R-hat 0.9996
+to 1.0031 and a minimum bulk ESS of 1351, against the criterion's R-hat below 1.05
+and ESS above 400), **and all eight truths are covered.** Fourteen of the
+optimiser's sixteen starts end within 2 in log density of one mode; the other two
+end about 890 below it.
 
-*Measured on the votable as it stood on 2026-10-08, nineteen points, before
-the four Strömgren rows of PR #83 (2026-10-16); the counts below are that
-run's and it has not been re-run on the twenty-three.*
+==========================  =========  ==============================  =========  ======  =====
+parameter                   mean       95 % interval                   truth      R-hat   ESS
+==========================  =========  ==============================  =========  ======  =====
+``beta``                    1.0234     [0.9759, 1.0728]                1.0 ok     1.0007  2984
+``feh``                     0.0648     [0.0182, 0.0985]                0.02 ok    1.0022  2030
+``lambda_0``                150.61     [146.15, 155.25]                150 ok     0.9996  2930
+``log_area``                0.5014     [0.4983, 0.5045]                0.5 ok     1.0006  3696
+``logg``                    4.427      [4.246, 4.621]                  4.478 ok   1.0000  2733
+``luminosity``              1.2138     [1.2057, 1.2224]                1.216 ok   1.0008  2785
+``t_dust``                  59.90      [59.68, 60.13]                  60 ok      1.0015  3377
+``teff``                    6049       [6025, 6072]                    6034 ok    1.0006  2101
+RVS calibration scale       0.9981     [0.9823, 1.0142]                           1.0017  1784
+RVS GP amplitude            3.3e-2     [1.1e-3, 1.0e-1]                           1.0012  1594
+RVS GP length scale         8.1e-3     [1.8e-4, 2.3e-2]                           1.0021  1405
+SL calibration scale        1.0062     [0.9897, 1.0225]                           1.0018  2648
+SL GP amplitude             1.5e-3     [8.1e-5, 3.5e-3]                           1.0011  1784
+SL GP length scale          8.5e-2     [3.5e-3, 2.1e-1]                           1.0024  1351
+LL calibration scale        1.0059     [0.9891, 1.0222]                           1.0008  3346
+LL GP amplitude             9.7e-4     [3.9e-5, 2.5e-3]                           1.0031  1409
+LL GP length scale          7.0e-2     [2.2e-3, 2.1e-1]                           1.0012  1443
+==========================  =========  ==============================  =========  ======  =====
 
-``pixi run -e dev python -m examples.star_disc --synthetic``: the twenty-one
-photometric points (the votable's nineteen and the two limits, each replaced
-by the model at ``generators.SYNTHETIC_TRUTH`` plus noise at the CSV's own
-uncertainty, with the censoring declaration kept) and the synthetic RVS
-spectrum, at ``generators.SEED`` (20260930); emcee on the reference backend at
-the legacy budget, 40 walkers, 4000 steps with 1000 burn-in (3000 kept draws
-per walker); 767 s wall clock, 2026-10-08. The default start fell back to
-prior draws (the optimiser's mode sits on a bound of the prior, as a
-half-normal GP amplitude's does whenever the model fits). All eight truths
-fall inside the 95 % intervals, **but the run has not converged**: R-hat is
-1.44-2.14 on the physical parameters and 1.24-1.47 on the others, against the
-criterion's R-hat < 1.05, and the minimum bulk ESS is 52, against ESS > 400.
-The coverage verdict therefore does not count at this budget. The data differ
-from the nineteen-point run this table replaces (two more points consume the
-random stream), so the numbers are not comparable draw for draw. The model
-flux at the truth is 80 and 17 mJy at the two bands, far above the real
-catalogue's 2.1 and 10.7 mJy, but the synthetic limits are regenerated at
-the truth, so the run does not score a contradiction.
+The run this replaces (emcee at the legacy budget, 40 walkers and 4000 steps, on
+the nineteen-point votable without the IRS spectrum, 2026-10-08) did not converge:
+R-hat 1.24 to 2.14.
 
-==========================  =========  ==============================  =========  =====
-parameter                   mean       95 % interval                   truth      R-hat
-==========================  =========  ==============================  =========  =====
-``beta``                    1.0128     [0.9569, 1.1153]                1.0 ok     1.438
-``feh``                     0.0220     [0.0103, 0.0593]                0.02 ok    1.424
-``lambda_0``                151.94     [145.60, 168.73]                150 ok     1.460
-``log_area``                0.4968     [0.4873, 0.5020]                0.5 ok     1.521
-``logg``                    4.474      [4.369, 4.514]                  4.478 ok   2.139
-``luminosity``              1.2168     [1.2144, 1.2294]                1.216 ok   1.474
-``t_dust``                  60.20      [59.80, 60.91]                  60 ok      1.508
-``teff``                    5996.7     [5502.0, 6095.9]                6034 ok    1.923
-calibration scale           0.9995     [0.9892, 1.0387]                           1.473
-GP amplitude                0.089      [0.0043, 0.215]                            1.343
-GP length scale             9.1e-3     [4.7e-4, 2.4e-2]                           1.240
-==========================  =========  ==============================  =========  =====
+The real data's upper limits, with and without the declaration
+--------------------------------------------------------------
+The two ``real-*`` arms of the same script and settings, on HD 105's present
+votable (twenty-three points), the RVS spectrum and the IRS spectrum, at
+``generators.SEED``, 2026-12-27; then ``compare`` for the table. Both runs
+converged. **This does not validate the fit:** the star sits on the corner of its
+prior box in both arms (``teff`` at 5500 K, ``logg`` at 4.1, ``feh`` at 0.1), so
+the table says what the declaration changes, not what HD 105 is.
 
-The real data's limits (measurement, 2026-10-08)
-------------------------------------------------
-*Also measured on the nineteen-point votable, before PR #83's Strömgren rows,
-and* **with the previous emulator and flux constant** *(before 2026-12-24):
-the photosphere was then ten times too bright for the real data, so the
-table and the posterior-median fluxes below do not describe the present
-model and have not been re-run.*
+================================  ======================  ======================
+quantity                          with the declaration    without it
+================================  ======================  ======================
+engine                            NUTS, jax               NUTS, jax
+chains x (warm-up + kept)         4 x (700 + 800)         4 x (700 + 800)
+wall time, summed over chains     1160 s                  1131 s
+gradients in the kept draws       5.0e4                   5.1e4
+divergences                       0                       0
+R-hat                             1.0002-1.0093           1.0001-1.0041
+minimum bulk ESS                  958                     1058
+photometric points                25                      23
+================================  ======================  ======================
 
-Real HD 105 data, ``gp=True``, 40 walkers x 800 steps (200 burn-in), prior
-start, three seeds, without then with the declaration; posterior medians. The
-shift is below the chains' noise, with no stable sign:
+Posterior medians and 95 % intervals:
 
-=========  ==================  ==================  ====================  ===================
-seed       ``t_dust``          ``beta``            ``lambda_0``          ``log_area``
-=========  ==================  ==================  ====================  ===================
-20260930   60.50 -> 60.50      2.342 -> 2.342      102.0 -> 101.8        -1.117 -> -1.117
-20260931   69.53 -> 68.75      3.872 -> 3.855      408.0 -> 415.1        -0.690 -> -0.693
-20260932   94.38 -> 94.38      1.473 -> 1.473      400.3 -> 400.3        -1.457 -> -1.457
-=========  ==================  ==================  ====================  ===================
+====================  =============================  =============================
+parameter             with the declaration           without it
+====================  =============================  =============================
+``t_dust``            47.87 [44.88, 50.02]           47.82 [44.66, 50.13]
+``beta``              0.608 [0.452, 0.860]           0.577 [0.427, 0.797]
+``lambda_0``          106.8 [57.6, 158.9]            105.3 [55.4, 171.7]
+``log_area``          0.113 [0.068, 0.205]           0.115 [0.065, 0.210]
+``luminosity``        1.0966 [1.0888, 1.1049]        1.0967 [1.0885, 1.1049]
+``teff``              5500.2 [5500.0, 5501.2]        5500.2 [5500.0, 5501.2]
+``logg``              4.1023 [4.1001, 4.1126]        4.1023 [4.1001, 4.1119]
+``feh``               0.0997 [0.0986, 0.1000]        0.0997 [0.0987, 0.1000]
+RVS scale             1.0175 [0.9917, 1.0332]        1.0176 [0.9931, 1.0314]
+RVS GP amplitude      3.6e-2 [1.4e-3, 1.4e-1]        3.5e-2 [1.6e-3, 1.3e-1]
+RVS GP length         6.8e-3 [2.6e-4, 2.3e-2]        6.8e-3 [2.3e-4, 2.2e-2]
+SL scale              0.9270 [0.9153, 0.9382]        0.9267 [0.9156, 0.9383]
+SL GP amplitude       3.0e-3 [4.0e-4, 5.0e-3]        2.9e-3 [2.9e-4, 5.1e-3]
+SL GP length          0.236 [0.035, 0.387]           0.232 [0.037, 0.393]
+LL scale              1.0161 [0.9948, 1.0368]        1.0158 [0.9954, 1.0374]
+LL GP amplitude       3.3e-4 [1.8e-5, 1.1e-3]        3.2e-4 [1.8e-5, 1.1e-3]
+LL GP length          6.8e-2 [3.7e-3, 2.4e-1]        7.0e-2 [4.2e-3, 2.3e-1]
+500 micron, mJy       13.2 [9.8, 15.7]               13.7 [11.1, 16.3]
+870 micron, mJy       3.5 [2.3, 4.5]                 3.7 [2.7, 4.7]
+====================  =============================  =============================
 
-The posterior-median model flux at 500 and 880 micron is 0.29 and 0.09 mJy,
-1.10 and 0.15 mJy, and 0.42 and 0.13 mJy at the three seeds, with and without
-the limits alike: below both recorded values (2.1 and 10.7 mJy), where the
-Tobit term is nearly flat. At a point that sits above them the limits do bind
-(the figures for the synthetic truth recomputed on 2026-12-24 with the present
-emulator and constant): at the synthetic truth the two terms are -65.1 and -1.8, and their
-sum falls monotonically as ``t_dust`` rises (-16 at 35 K, -67 at 60 K, -179 at
-90 K, the other parameters at the truth), which is the direction they imply, a cooler
-disc; ``tests/examples/test_star_disc.py`` pins that sign. A 40 x 3000
-independent-noise run moves ``t_dust`` from 53.64 to 53.64 (seed 20260930) and
-from 34.45 to 33.91 (seed 20260931), and importance-reweighting the
-nineteen-point draws by the Tobit terms moves it by -0.01 and +0.85 K: the
-posterior is multimodal and unconverged at these budgets, and the limits'
-recorded uncertainties (7 and 5.9 mJy) make them weak constraints.
+The last two rows are the model's flux at the limits' bands. The declaration moves
+``beta`` by 0.03, about a third of its posterior width, and lowers both fluxes, the
+direction it implies; every other shift is smaller than that. The model lies above
+the recorded 2.1 mJy at 500 micron, by about 1.6 times its 7 mJy uncertainty, and
+below the recorded 10.7 mJy at 870. In both arms the optimiser finds nothing else within 70 of
+the best mode in log density, so all the chains start at that one.
+
+At the synthetic truth, which sits far above both limits, they bind harder: the
+two terms are -65.1 and -1.8, and their sum falls monotonically as ``t_dust`` rises
+(-16 at 35 K, -67 at 60 K, -179 at 90 K, the other parameters at the truth), a
+cooler disc; ``tests/examples/test_star_disc.py`` pins that sign.
 """
 
 from __future__ import annotations
