@@ -4833,6 +4833,10 @@ spectral axis one channel unless the file says otherwise, refusals by
 name; CASA measurement sets out (the conversion is a one-liner in CASA,
 said in the docstring). The fixture: the small uv table `frank` ships
 (its licence permits) vendored under `tests/data` with provenance.
+*Amended at merge on Peter's word (2026-12-27):* no `frank` table is
+vendored; the table convention is tested on synthetic tables and the
+vendored fixture is a simulated CASA export, and files actually written
+by `frank` and `galario` are read in W8.36 with the other real data.
 **Depends:** nothing. **Accept:** the rows; the interferometry page's
 reader section; gates dev.
 
@@ -5610,7 +5614,13 @@ CASA writes and why, and makes the reader either drop the duplicate or
 refuse it with a message that names the fix. **Depends:** W8.12 (PR #98).
 **Accept:** a file in that layout (synthetic, always on) and CASA's own
 export (the optional suite) read to the same samples as the unpadded
-export of the same data; no change to any other file's result.
+export of the same data; no change to any other file's result. **Also
+here, from the fix pass on PR #98 (found, not changed):** an `.npz`
+`wavelength` is accepted up to 100 m where a text column stops at 0.1 m,
+so 1.3 meaning millimetres is read as metres; an `.npz` holding both `V`
+and a different `Re`/`Im` uses `V` silently; an `.npz` `flag` array and a
+second text header line of units are ignored silently. Each is refused
+or warned about, by the reader's own rule.
 
 ### W8.36 — Fits to real interferometric data read from disk [M; Opus] (drafted 2026-12-27 from Peter's ruling of 2026-12-27 on PR #98)
 W8.12's reader is checked row for row against CASA, and against `tclean`
@@ -5972,8 +5982,8 @@ reasoning is the horizon memo's §11 and the user-journeys memo's §5–§6.
 | W8.17 | merged 2026-12-27 at `be4fec4` (PR #100). `predictive_check` and `plot_predictive_check` in observation space; `excess` stays a number without a verdict. Follow-up: W8.25 |
 | W8.6 | merged 2026-12-27 at `498a7aa` (PR #101). `ampere.results.compare`: the evidence table, `bridge_evidence`, `savage_dickey`; `harmonic_evidence` refuses. One hand-resolved merge in `overview.rst`'s engine table (`d933129`). Follow-ups: W8.23, W8.24, W8.27 |
 | W8.20–W8.34 | **drafted and ruled**, merged as text 2026-12-27 at `fc4313c` (PR #102); none started. `1.0.0b3` waits for W8.20, W8.26, W8.27, W8.30 (less its held part) and W8.31 |
-| W8.12 | **open, PR #98** — the CASA check is done (twelve fixes, 2026-12-27) and Peter ruled its five questions the same day (above); the `convention=` keyword and the fixture are in work, an adversarial review follows, then the merge on Peter's word |
+| W8.12 | merged 2026-12-27 at `3023027` (PR #98, on Peter's word). `read_uvtable`: text, `.npz` and UVFITS; CASA's exports read natively from the header, `convention="casa"`/`"ampere"` elsewhere; a simulated CASA fixture in `tests/data`. Checked against CASA 6.7.6 and 6.4.4 (twelve fixes), then an adversarial review (findings 1–7 and 9 fixed in eight commits; finding 8 settled by amending the Accept line). Follow-ups: W8.35, W8.36 |
 | SBI leftovers | merged 2026-12-27 at `df9ee9d` (PR #105). The visibilities coverage row is the median of five fits at 1000 simulations; the narrowed arms assert spread, not a p-value; `sbi.rst`'s `c2st_ranks` passage corrected |
 | CI docs-only skip | merged 2026-12-27 at `a1b9130` (PR #104). A push to master that touches only prose or the site skips the heavy suites; pushes to master no longer cancel one another |
-| CI option 1 | **open, PR #106** (2026-12-27): the sbi `backends` cell runs its own rows, torch's is two cells. A trial; one new check name, `new-namespace suites (torch, backends-nuts)`, for Peter to add to branch protection if it is kept |
+| CI option 1 | merged 2026-12-27 at `e392d24` (PR #106, on Peter's word): the sbi `backends` cell runs its own rows, torch's is two cells. Longest job 39 and 33 min on its two runs (before: 54–55 median, 74–80 worst). The new check `new-namespace suites (torch, backends-nuts)` is **not required until Peter adds it to branch protection** |
 | W8.35, W8.36 | **drafted 2026-12-27** from the rulings on PR #98; neither started |
