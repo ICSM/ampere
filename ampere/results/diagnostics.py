@@ -1109,7 +1109,8 @@ def check_convergence(tree: Any, *, rhat: float = 1.1, ess: float = 100) -> Conv
             f"chain, so R-hat and ESS do not apply."
         )
     engine = attrs.get(f"{ATTR_PREFIX}engine", "")
-    if engine in _NESTED_SAMPLERS:
+    nested = attrs.get(f"{ATTR_PREFIX}evidence_method") == "nested_sampling"
+    if engine in _NESTED_SAMPLERS or nested:
         return inapplicable(
             f"{engine} is a nested sampler; its draws are an equal-weighted resample, not a "
             f"Markov chain, so R-hat and ESS do not apply."

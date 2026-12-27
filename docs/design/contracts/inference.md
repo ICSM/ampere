@@ -1237,6 +1237,25 @@ no meaning, so the ELBO is kept under the engine's own name. The triple stays
 what `results.md` §9 says it is: written by whichever engine *estimates* a
 marginal likelihood.
 
+### numpyro's other kernels (*Added W8.1*)
+
+`NumpyroEngine(method=)` joins the engine list, jax-only like
+`BlackjaxEngine` and reaching the problem the same way, through §10a's
+realisation. `method=` is required and has no default (`sa` is gradient-free
+and slow, so it is chosen knowingly); a call without it is an `EngineError`
+listing the methods. `sa` and `barker` consume `log_prob_unconstrained` alone and are
+Markov chains; `sa` uses no gradient, so it does not require
+`differentiable=True`. `nested` (numpyro's jaxns wrapper) needs the prior and
+likelihood apart, which §10a's mandatory surface does not offer: it takes the
+jax lowering's `parameters.numpyro_model()` and `log_likelihood`, refuses a
+realisation without them, and refuses a prior family with no inverse CDF. It
+No ampere extra provides jaxns or the (at present nightly)
+tensorflow-probability it needs: the user installs them, and the repository
+tests this path only through a stand-in and the refusal. It
+writes the evidence triple with `ampere_evidence_method =
+"nested_sampling"`. All three write `ampere_approximation = "none"` and record
+the method in `ampere_numpyro_method`. §10a itself is unchanged.
+
 ### Unconstrained space
 
 Gradient-based engines want the density on ℝⁿ with the change-of-variables term
