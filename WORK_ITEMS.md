@@ -5767,7 +5767,7 @@ reasoning is the horizon memo's §11 and the user-journeys memo's §5–§6.
   per-facility pieces (HDF or CSV) in a data repository, fetched by
   facility; or (c) both. **Recommended: (a)** — one artefact, no rebuild, the
   provenance intact, and the per-run SVO fetch already gives the small
-  library; (b) only if a hosting limit forces it. **Open**; W8.5 proceeds
+  library; (b) only if a hosting limit forces it. **Ruled 2026-12-24: (a), hosted on Zenodo** (the upload is Peter's; the licence of SVO-derived data in the bundle is an open point). As drafted: **Open**; W8.5 proceeds
   on (a) unless Peter rules otherwise before its dispatch.
   **Ruled 2026-10-15: as drafted.**
   **Ruled 2026-10-15: both, W8.0 first.**

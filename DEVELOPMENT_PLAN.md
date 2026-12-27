@@ -1217,6 +1217,16 @@ he rules on it.
 
 ### Phase 8 — Any model, any data: the foreign function, the radial profile, the readers
 *(Drafted as agent-sized items 2026-10-15 — `WORK_ITEMS.md`'s Phase 8 section, W8.0–W8.16 with decisions D1–D12, and W8.17, the posterior predictive check, added 2026-12-07 as a filler, and W8.18, `saturated_bounds` on a logarithmic box, and W8.19, `add_predictions`, added 2026-12-24 as fillers from `docs/design/design_intake_memo.md` (whose rulings of the same day also hook W8.3, W8.4, W8.11 and W8.13 and put the PHOENIX twin's repair before wave 1); the phase **ruled by Peter on the day it was drafted, 2026-10-15** — D2–D9 as recommended, D10–D12 with his amendments, D1 after the radial-profiles design memo (`docs/design/modalities/radial_profiles.md`). The sources are `docs/design/horizon_beyond_phase7.md` (§2, §3, §5, §6, §8, §9, §11, §12) re-ranked by `docs/design/user_journeys_memo.md` (§4 (2), §5, §6, §8.1, §8.1a) and Peter's rulings of 2026-10-06; the bullets below are the source the items execute once ruled.)*
+
+*Progress at 2026-12-27:* merged — W8.0, W8.1, W8.3, W8.5, W8.6, W8.10,
+W8.16, W8.17, W8.18, W8.19 and the repair of the PHOENIX twin; open —
+W8.12 (PR #98, pending a check against a file written by CASA); not
+started — W8.2, W8.4, W8.7, W8.8, W8.9, W8.11, W8.13, W8.14, W8.15.
+Fifteen follow-up items, W8.20–W8.34, were drafted from the reviews of
+those merges and ruled 2026-12-25/26; `1.0.0b3` waits for W8.20, W8.26,
+W8.27, W8.30 and W8.31 among them. `WORK_ITEMS.md`'s status table is the
+record.
+
 - **Any model** (horizon §2; user-journeys §4 (2)): `ForeignModel` on torch
   and jax (W8.0 — a host callable inside a traced computation through
   `pure_callback` and `autograd.Function`, `DIFFERENTIABLE = False` so the
