@@ -67,6 +67,14 @@ Unreleased
   with ``+``. ``family="student_t", n_realisations=N`` is for a covariance
   estimated from a finite sample; beside independent errors that density is a
   moment-matched approximation, and with a Gaussian process it is refused. See :doc:`sed_composition`.
+* **Spitzer IRS spectra from CASSIS.**
+  :func:`~ampere.spectroscopy.read_cassis` reads a low-resolution
+  ``cassis_yaaar_*.fits`` file into a ``Spectrum``, stitched or one module or
+  order at a time; see :ref:`photometry-spectra-cassis`. By default it masks on
+  ``status``, ``flag2`` and ``flag3``; ``flag1``, which marks a sample the
+  pipeline corrected, is kept. ``examples/star_disc``
+  now fits HD 105's IRS spectrum by default (``--no-irs`` leaves it out), so
+  its default fit differs from before.
 
 1.0.0b2 — the second beta
 -------------------------

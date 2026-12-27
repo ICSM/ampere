@@ -397,6 +397,47 @@ process beside it is the flexible likelihood doing its job, not a stellar
 measurement: the residual structure is the instrument's and the model's, and
 this page does not try to tell them apart.
 
+.. _photometry-spectra-cassis:
+
+Reading a Spitzer IRS spectrum from CASSIS
+-------------------------------------------
+
+The Cornell Atlas of *Spitzer*/IRS Sources (CASSIS) serves each low-resolution
+observation as one ``cassis_yaaar_*.fits`` file.
+:func:`~ampere.spectroscopy.read_cassis` reads it into a
+:class:`~ampere.core.Spectrum`::
+
+    from ampere.spectroscopy import read_cassis
+
+    spectrum = read_cassis("tests/data/cassis_yaaar_spcfw_5295616t.fits")
+    short_low = read_cassis(path, module="SL")    # or "LL", "SL1", "LL2", ...
+
+By default the orders are stitched into one spectrum in order of wavelength;
+where a bonus order repeats a wavelength, one sample is kept (an unmasked one
+before a masked one, then the nominal order), ``meta["n_duplicate"]`` counts
+the rest and ``meta["n_bonus_order"]`` those kept from a bonus order. Fit the two halves as separate
+datasets if you want a calibration scale of their own for each, which is what
+the star-disc twin (``examples/star_disc``) does with HD 105's spectrum. The
+header's AOR key is in ``meta["aorkey"]``.
+
+**What the flags mask.** By default a non-zero ``status``, ``flag2`` or
+``flag3`` masks a sample, and ``meta["n_masked"]`` says how many. ``flag1`` does
+not: in the CASSIS pipeline's source it marks a sample whose two nods disagreed
+and which was corrected towards one of them (values 1 and 2 say which), with the
+nod difference added to its uncertainty, or a module taken from a single nod. It
+is set on 91 of the 387 rows of HD 105's file (about a quarter). Add it with
+``mask_flags=("status", "flag1", "flag2", "flag3")`` for a stricter selection;
+this changes values as well as the mask, since an unmasked sample wins at a
+shared wavelength, and four of HD 105's samples are then taken from the bonus
+order. :func:`~ampere.spectroscopy.read_cassis` gives each flag's meaning and
+source. The uncertainties are
+``error (RMS+SYS)``, the linear sum (not the quadrature sum) of the statistical
+and systematic columns; the calibration offset column is not read, so put a
+:class:`~ampere.backends.reference.CalibrationScale` on each module.
+
+The line-spread function is not in the file either, and the high-resolution
+products are not read.
+
 .. _photometry-spectra-reader:
 
 Reading a photometric table: the reader
@@ -607,7 +648,7 @@ See also
   backends.
 * :mod:`ampere.spectroscopy` — the front door's API page, and
   :func:`~ampere.spectroscopy.read_jwst`'s full statement of what it reads,
-  masks and refuses.
+  masks and refuses, and :func:`~ampere.spectroscopy.read_cassis`'s.
 * :mod:`ampere.photometry` — the same for photometry: the reader, the filter
   library and every filter source in full.
 * :doc:`line_fluxes` — the same model compared with a table of integrated

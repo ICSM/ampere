@@ -69,12 +69,25 @@ The data
   0.01`` as the ``Matern32`` length-scale prior ``st.halfnorm(scale=0.01)``
   micron. The amplitude prior is weakly informative, ``st.halfnorm(scale=0.1)``
   Jy, a few per cent of the RVS flux. ``--no-gp`` uses ``IndependentNoise``.
-* **IRS.** The legacy reads ``examples/star_disc/cassis_yaaar_spcfw_5295616t.fits``,
-  which is **not in the repository**. The twin fits the photometry plus the
-  RVS spectrum by default. ``--irs PATH`` adds the SL and LL chunks of a
-  CASSIS file the user has fetched, read by :func:`.generators.read_irs`
-  (the :mod:`examples.linear_sed` SL/LL split, deduplicated), each with
-  ``Resample`` and a ``CalibrationScale`` and independent noise.
+* **IRS.** The Spitzer spectrum the legacy reads,
+  ``examples/star_disc/cassis_yaaar_spcfw_5295616t.fits`` (AOR 5295616), is fitted
+  by default, as two datasets, ``"sl"`` and ``"ll"``, read with
+  :func:`~ampere.spectroscopy.read_cassis` by :func:`.generators.read_irs`,
+  each with ``Resample``, a ``CalibrationScale`` and independent noise. Where
+  two orders share a wavelength one sample is kept, and ``flag1`` does not mask
+  (the reader's default), so the fit sees every sample the legacy
+  reads bar those repeats. ``--irs PATH`` reads another file of the same kind;
+  ``--no-irs`` leaves the spectrum out. Under ``--synthetic`` the fluxes are
+  replaced by the model at the truth with noise at the file's uncertainties.
+
+  A free scale per module can absorb part of a smooth additive excess, so the
+  IRS spectrum alone constrains the dust weakly: it is the mid- and
+  far-infrared photometry that holds the dust temperature.
+
+  **The default real-data fit with the IRS arm has not been validated.** No
+  converged real-data fit is recorded, and a quick optimiser run put the star
+  on its prior bounds, driven by the optical photometry (``STROMGREN_U`` lies
+  134 sigma from the model at the published star, which predates the IRS arm).
 * **The two upper limits.** ``HD105_SED.csv`` flags two points, SPIRE 500
   micron and LABOCA 880 micron, as upper limits. The votable the legacy reads
   does not carry them, so the legacy never used them. The twin adds them, by
@@ -119,19 +132,32 @@ What changed in the translation
   Rayleigh-Jeans tail beyond 5.5 micron adds about 0.1 % for these stars.
 * **Vacuum wavelengths**, and ``Resample`` in place of ``spectres``, as in
   :mod:`examples.phoenix_star`.
+* **The IRS noise model and calibration prior.** The legacy gives each IRS
+  chunk (SL and LL) three nuisance parameters: a scale with a
+  ``norm(0, 0.01)`` prior on its base-10 logarithm (about 2.3 per cent), the
+  weight of a correlated-noise (RBF) component with a ``halfnorm(0.2)`` prior,
+  and that component's length scale with a ``halfnorm(0.1)`` prior in micron.
+  The twin gives each only a scale, with a ``lognorm(0.10)`` prior, 4.3 times
+  wider, and independent noise. The gap to the legacy fit is therefore
+  narrowed, not closed. The quoted errors are far larger than the scatter (at
+  best fits with the star fixed, chi-squared is about 52 for the 183 SL samples
+  and 22 for the 177 LL samples), so they are not independent from sample to
+  sample, and a correlated component is what the legacy had for that.
 
 ::
 
-    python -m examples.star_disc                   # the votable + RVS, emcee
+    python -m examples.star_disc                   # votable + RVS + IRS, emcee
     python -m examples.star_disc --synthetic       # the coverage run
-    python -m examples.star_disc --irs PATH        # plus a fetched CASSIS file
+    python -m examples.star_disc --irs PATH        # another CASSIS file
+    python -m examples.star_disc --no-irs          # without the IRS spectrum
 
 Coverage run (Accept criterion)
 -------------------------------
 **Recorded with the previous emulator and the previous flux constant** (before
 2026-12-24, when the emulator was retrained and ``FNU_FACTOR`` corrected from
-3.34e5 to 3.34e4, which makes the photosphere ten times fainter): the run and
-its table have not been re-run.
+3.34e5 to 3.34e4, which makes the photosphere ten times fainter) and without
+the IRS spectrum (since W8.10 part of the default fit): the run and its table
+have not been re-run.
 
 *Measured on the votable as it stood on 2026-10-08, nineteen points, before
 the four Strömgren rows of PR #83 (2026-10-16); the counts below are that
@@ -458,9 +484,7 @@ def _gp_likelihood(*, gp: bool) -> Likelihood:
     return Likelihood(GaussianFamily(), GaussianProcessNoise(kernel, DenseGP()))
 
 
-def build_instruments(
-    names: list[str], irs: list[tuple[np.ndarray, np.ndarray, np.ndarray]] | None = None
-) -> dict[str, Instrument]:
+def build_instruments(names: list[str], irs: list[Spectrum] | None = None) -> dict[str, Instrument]:
     """The photometry (``"sed"``), the RVS spectrograph (``"rvs"``) and any IRS chunks."""
     instruments = {
         "photometry": Instrument([photometry_step(names)], channel="sed", label="photometry"),
@@ -470,9 +494,9 @@ def build_instruments(
             label="rvs",
         ),
     }
-    for label, (wavelength, _, _) in zip(("sl", "ll"), irs or [], strict=False):
+    for label, spectrum in zip(("sl", "ll"), irs or [], strict=False):
         instruments[label] = Instrument(
-            [Resample(wavelength), CalibrationScale(IRS_CALIBRATION_PRIOR)],
+            [Resample(spectrum.spectral_axis.values), CalibrationScale(IRS_CALIBRATION_PRIOR)],
             channel="sed",
             label=label,
         )
@@ -483,11 +507,14 @@ def build_problem(
     *,
     synthetic: bool = False,
     gp: bool = True,
-    irs: str | Path | None = None,
+    irs: str | Path | None = generators.IRS_FILE,
     limits: bool = True,
     seed: int = generators.SEED,
 ) -> FittingProblem:
-    """The composed problem: the votable (or its synthetic twin), RVS, optional IRS.
+    """The composed problem: the votable (or its synthetic twin), RVS, IRS.
+
+    ``irs`` is a CASSIS file, by default the vendored one, or ``None`` for no
+    IRS datasets.
 
     With ``limits`` (the default) the photometry also holds the CSV's two
     flagged upper limits as censored points, twenty-five in all; ``limits=False``
@@ -524,8 +551,16 @@ def build_problem(
         "photometry": generators.with_values(phot, values, error),
         "rvs": observed_rvs,
     }
-    for label, (_, irs_flux, irs_error) in zip(("sl", "ll"), chunks or [], strict=False):
-        observed[label] = generators.with_values(shapes[label], irs_flux, irs_error)
+    for label, spectrum in zip(("sl", "ll"), chunks or [], strict=False):
+        if synthetic:
+            sigma = spectrum.uncertainty
+            spectrum = generators.with_values(
+                shapes[label],
+                shapes[label].values + rng.normal(0.0, sigma),
+                sigma,
+                mask=spectrum.mask,
+            )
+        observed[label] = spectrum
 
     # The limits are a declaration on an independent-noise dataset: a flag per
     # photometric point, True for the CSV's two (likelihoods.md section 9).
@@ -600,7 +635,8 @@ def report(run: Any, *, synthetic: bool = True) -> str:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--synthetic", action="store_true", help="the coverage-run data")
-    parser.add_argument("--irs", type=Path, default=None, help="a fetched CASSIS file")
+    parser.add_argument("--irs", type=Path, default=generators.IRS_FILE, help="a CASSIS file")
+    parser.add_argument("--no-irs", dest="irs", action="store_const", const=None)
     parser.add_argument("--no-gp", dest="gp", action="store_false", help="IndependentNoise")
     parser.add_argument("--quick", action="store_true", help="800 steps, 200 burn-in")
     parser.add_argument("--seed", type=int, default=generators.SEED)

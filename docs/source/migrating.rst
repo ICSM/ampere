@@ -754,7 +754,18 @@ the corrected inverse-square law and no extinction (``QuickSED`` has none);
 the dust is transcribed exactly from the legacy ``__call__``. The model
 emits two channels, ``"sed"`` and ``"rvs"``, so the Gaia-RVS spectrum is
 modelled on its own grid. The photometry is read with
-:func:`~ampere.photometry.read_photometry`. Two bands with no measured curve
+:func:`~ampere.photometry.read_photometry`, and the Spitzer IRS spectrum the
+legacy script reads with :func:`~ampere.spectroscopy.read_cassis`
+(:ref:`photometry-spectra-cassis`). The IRS arm is not a like-for-like
+translation. The legacy gives each of its two IRS chunks a scale with a
+``norm(0, 0.01)`` prior in log10 (about 2.3 per cent) and a correlated-noise
+(RBF) component with a ``halfnorm(0.2)`` weight and a ``halfnorm(0.1)`` micron
+length scale; the twin gives each a ``lognorm(0.10)`` scale, 4.3 times wider,
+and independent noise, although the quoted errors are far larger than the
+scatter and so not independent from sample to sample. A free scale per module
+can also absorb part of a smooth additive excess, so the dust temperature
+rests on the photometry. The default real-data fit with the IRS arm has not
+been validated (see the module's docstring). Two bands with no measured curve
 (ALMA band 6 and ATCA 9 mm) are top-hats that every
 :class:`~ampere.photometry.FilterLibrary` holds, with ``detector="energy"``.
 Their points sit at the energy detector's pivot wavelength: on the twin's grid,
