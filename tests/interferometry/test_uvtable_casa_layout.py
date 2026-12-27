@@ -89,11 +89,15 @@ def write_casa(
     )
     width = bands[0, 1] - bands[0, 0] if n_chan > 1 else 2.0e9
     middle = n_chan // 2
+    # The field's position, but only in a file of one source.
+    ra, dec = (0.0, 0.0) if multisource else (150.0, -30.0)
     axes = [
         ("COMPLEX", 1.0, 1.0, 1.0),
         ("STOKES", float(codes[0]), -1.0 if len(codes) > 1 else 1.0, 1.0),
         ("FREQ", bands[0, middle], width, middle + 1.0),
-        *[(kind, 1.0 if kind == "IF" else 0.0, 1.0, 1.0) for kind in ("IF", "RA", "DEC")],
+        ("IF", 1.0, 1.0, 1.0),
+        ("RA", ra, 1.0, 1.0),
+        ("DEC", dec, 1.0, 1.0),
     ]
     for number, (kind, value, step, pixel) in enumerate(axes, start=2):
         primary.header[f"CTYPE{number}"] = kind
@@ -101,6 +105,8 @@ def write_casa(
         primary.header[f"CDELT{number}"] = step
         primary.header[f"CRPIX{number}"] = pixel
         primary.header[f"CROTA{number}"] = 0.0
+    for number in range(1, len(parameters) + 1):
+        primary.header[f"PSCAL{number}"], primary.header[f"PZERO{number}"] = 1.0, 0.0
     primary.header["BUNIT"] = "UNCALIB"
     primary.header["OBJECT"] = "MULTI" if multisource else "field0"
     primary.header["TELESCOP"] = primary.header["INSTRUME"] = telescope
