@@ -594,6 +594,22 @@ jobs:
       matrix:
         environment: [torch, jax, sbi, nested]
         group: [core, backends, studies]
+        # CI speed (2026-12-27): the `backends` group on torch and sbi was
+        # the workflow's longest job by a factor of two (54-55 min at the
+        # median of fourteen master runs, 74-80 at worst; jax's is 27).
+        # Torch's is two cells: this extra one runs the three NUTS files
+        # (`test-group-backends-nuts`) and the cell that keeps the name
+        # "(torch, backends)" runs the rest (`test-group-backends-rest`).
+        # The sbi cell runs only the rows that need the `sbi` extra
+        # (`test-group-backends-sbi`): its environment is torch's plus that
+        # extra, so every other row already ran in torch's cells. The gate
+        # step below maps a cell to its task; pyproject.toml's comment on the
+        # three tasks and tests/core/test_ci_groups.py say what keeps a row
+        # from falling between them. The extra cell is a NEW check name:
+        # branch protection does not require it until it is added there.
+        include:
+          - environment: torch
+            group: backends-nuts
     steps:
       - name: decide whether this leg's real work runs
         id: gate
@@ -615,8 +631,16 @@ jobs:
           case "$DOCTESTS-$CELL" in
             true-torch-core | true-jax-core) run=true ;;
           esac
-          echo "full=$full" >> "$GITHUB_OUTPUT"
-          echo "run=$run" >> "$GITHUB_OUTPUT"
+          case "$CELL" in
+            torch-backends) task=test-group-backends-rest ;;
+            sbi-backends)   task=test-group-backends-sbi ;;
+            *)              task="test-group-${{ matrix.group }}" ;;
+          esac
+          {
+            echo "full=$full"
+            echo "run=$run"
+            echo "task=$task"
+          } >> "$GITHUB_OUTPUT"
       - name: "skip note (path-gated: no paths for this leg changed)"
         if: steps.gate.outputs.run != 'true'
         run: echo "skipped -- see the path-filter table in this workflow's header comment and .github/scripts/path_filters.py"
@@ -630,7 +654,7 @@ jobs:
           # frozen, not locked: see the lint job's note (2026-09-22).
           locked: false
           frozen: true
-      - run: pixi run --frozen -e ${{ matrix.environment }} test-group-${{ matrix.group }}
+      - run: pixi run --frozen -e ${{ matrix.environment }} ${{ steps.gate.outputs.task }}
         if: steps.gate.outputs.run == 'true'
       # W3.7: `sbi`'s environment already contains `torch`, so running
       # `tests/benchmarks/` there would benchmark the same backend code the

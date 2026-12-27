@@ -125,6 +125,20 @@ dispatching agents. Agents themselves should start from `AGENTS.md`.
     weekly/on-demand `sbi-characterisation` job is unrelated: it exercises
     the *legacy* `ampere.infer.sbi` flow, not the new-namespace `sbi` gate,
     and stays non-blocking.
+    **Since 2026-12-27 two cells run a subset of the `backends` group**
+    (it was the longest job by a factor of two on torch and sbi: 54–55 min
+    at the median of fourteen master runs, 74–80 at worst). Torch's is two
+    cells: "new-namespace suites (torch, backends-nuts)" runs the three
+    NUTS files (`test-group-backends-nuts`) and "(torch, backends)" the
+    rest (`test-group-backends-rest`). The `sbi` cell runs
+    `test-group-backends-sbi`: `tests/conformance` plus the rows that need
+    the `sbi` extra (`--sbi-rows`, `tests/conftest.py`: a `skipif` whose
+    reason names sbi), since every other row runs identically in torch's
+    cells. On `ccc9180` that selection is 180 rows, of which 6 skip in the
+    `sbi` environment too; CI's own counts on that commit differ by the
+    same 174 (2821 passed in the sbi cell, 2647 in torch's).
+    `tests/core/test_ci_groups.py` keeps the divisions honest. `test-all`
+    is unchanged, so `pixi run -e sbi test-all` still runs every row.
   - **W4.10 — `typecheck` split out of the backend legs.** Since W4.10,
     `pixi run -e <env> typecheck` for `torch`/`jax`/`sbi` runs in its own
     matrix job, `backend-typecheck` (check name

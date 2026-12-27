@@ -193,7 +193,14 @@ DEV_JOBS = [
     *_suite_jobs("dev"),
     "minimal install (no extras)",
 ]
-TORCH_JOBS = ["typecheck (pyrefly, torch)", *_suite_jobs("torch")]
+# CI speed (2026-12-27): torch's `backends` group is two cells. The half that
+# keeps the old name runs pyproject.toml's `test-group-backends-rest`; the new
+# cell runs `test-group-backends-nuts`.
+TORCH_JOBS = [
+    "typecheck (pyrefly, torch)",
+    *_suite_jobs("torch"),
+    "new-namespace suites (torch, backends-nuts)",
+]
 JAX_JOBS = ["typecheck (pyrefly, jax)", *_suite_jobs("jax")]
 SBI_JOBS = ["typecheck (pyrefly, sbi)", *_suite_jobs("sbi")]
 # W5.14: the nautilus/ultranest environment. A small, numpy-only
