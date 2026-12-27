@@ -437,6 +437,34 @@ def _approximate_solvers(run: Any) -> Mapping[str, Mapping[str, Any]]:
     )
 
 
+def _unrecorded_groups(run: Any) -> tuple[str, ...]:
+    """The joint noise groups of a run written before their solver was recorded.
+
+    A group's term stands in the ``log_likelihood`` group under its own label,
+    which is how such a run is told from one with no group.
+    """
+    attrs = getattr(run, "attrs", {})
+    labels = attrs.get(f"{ATTR_PREFIX}dataset_labels")
+    if labels is None or f"{ATTR_PREFIX}joint_noise" in attrs or "log_likelihood" not in run:
+        return ()
+    terms = {str(name) for name in run["log_likelihood"].data_vars}
+    return tuple(sorted(terms - set(json.loads(labels))))
+
+
+def _warn_unrecorded_solver(groups: Sequence[str], what: str) -> None:
+    """Say that *what* cannot be marked, the solver of *groups* never having been recorded."""
+    if not groups:
+        return
+    warnings.warn(
+        f"ampere: the solver of joint noise group(s) {', '.join(map(repr, groups))} was not "
+        f"recorded (the run was written before ampere recorded it), so whether it is exact is "
+        f"unknown and {what} is not marked either way. Refit to record it, or check the solver "
+        f"by hand: DenseGP and QuasisepGP are exact and need no mark.",
+        ResultsWarning,
+        stacklevel=3,
+    )
+
+
 def _solver_names(used: Mapping[str, Mapping[str, Any]]) -> tuple[str, ...]:
     return tuple(sorted({solver["name"] for solver in used.values()}))
 
@@ -512,6 +540,15 @@ def evidence_table(
         else Evidence.from_run(entry, name=f"run {str(name)!r}")
         for name, entry in runs.items()
     }
+    _warn_unrecorded_solver(
+        [
+            f"{name}: {group}"
+            for name, entry in runs.items()
+            if not isinstance(entry, Evidence)
+            for group in _unrecorded_groups(entry)
+        ],
+        "the table",
+    )
     names = list(evidences)
     first = evidences[names[0]]
     known = {**EVIDENCE_METHODS, **PLANNED_EVIDENCE_METHODS}
@@ -709,6 +746,7 @@ def bridge_evidence(
     _require_exact(run, "bridge sampling")
     approximate = _approximate_solvers(run)
     _warn_approximate_likelihood(approximate, "the bridge's ln Z")
+    _warn_unrecorded_solver(_unrecorded_groups(run), "the bridge's ln Z")
     log_q = _stored_log_density(run, "bridge sampling")
     theta, _ = _stored_thetas(run, problem, 1)
     y, log_jacobian = _unconstrained(problem, theta)
@@ -1125,6 +1163,7 @@ def savage_dickey(
     _require_exact(run, "a Savage-Dickey ratio")
     approximate = _approximate_solvers(run)
     _warn_approximate_likelihood(approximate, "the Savage-Dickey ratio")
+    _warn_unrecorded_solver(_unrecorded_groups(run), "the Savage-Dickey ratio")
     identity = _identity(run)
     narrow_identity = _problem_identity(narrow)
     if narrow_identity["data_hash"] != identity["data_hash"]:
