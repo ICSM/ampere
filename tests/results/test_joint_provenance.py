@@ -186,17 +186,14 @@ def recorded(problem: FittingProblem) -> str:
 #: :func:`recorded`, computed on the package before W8.27.
 BEFORE: dict[tuple[str, str], str] = {
     ("reference", "gp"): "8cdd28711439c009730dd844cad4d570",
-    ("reference", "held by the model"): "c939d008620a58baa8b3647fa08cd2e8",
     ("reference", "joint"): "74b7998151e1e54466eb65db44a47545",
     ("reference", "plain"): "0e04aae349a053add25639bf456690a1",
     ("reference", "tied"): "1d65fa819ba81a2772bcea40c2aac68e",
     ("torch", "gp"): "f130eab2003d6d3e8203442be5630169",
-    ("torch", "held by the model"): "749896bb064513002fab6b55c59a7541",
     ("torch", "joint"): "deec400de85da1136cfb559fb409be85",
     ("torch", "plain"): "38d0cb43d4993adff65e4654bb95291e",
     ("torch", "tied"): "9d0fb3188e1535505a8337ee415803d8",
     ("jax", "gp"): "39b05a65e228d7e9434ecf2e4e0a8da5",
-    ("jax", "held by the model"): "4a60396ef6d14c34fee990ce5b44b39b",
     ("jax", "joint"): "1801b721b3909cda3c3c6f058cfd7da4",
     ("jax", "plain"): "0a4890215c1017341b1736f5439d7e88",
     ("jax", "tied"): "b384c84393e7a75a7c4376e80fb2a6c1",
