@@ -6,10 +6,19 @@ again computes only the chains that are missing, so an interrupted run resumes
 and a run can be extended by asking for more ``--chains``. Nothing is written
 into the repository: the files go to ``--output``.
 
-The chains start at the modes of the unconstrained density that sixteen L-BFGS-B
-runs from prior draws find, each jittered by the posterior's width there, and
-different chains at different modes when more than one is within :data:`NEAR` of
-the best in log density (``modes.json`` lists them all).
+Sixteen L-BFGS-B runs from prior draws look for the modes of the unconstrained
+density (``modes.json`` lists their end points, best first), and chain ``i`` starts
+from the ``i``-th end point within :data:`NEAR` of the best, jittered by the
+posterior's width there. End points that are copies of one optimum are not merged,
+and most runs end at the best one, so in practice every chain starts at the best
+optimum, with a different jitter. That is true of all four recorded runs.
+**R-hat therefore does not test separate basins**: it says that chains from one
+optimum agree. What speaks for the rest of the posterior is the end points
+themselves. In the two real-data runs of :mod:`examples.star_disc` the other optima
+lie 72.7 or more below the best in log density, except one 8.4 below at
+``lambda_0`` 77 micron, in the run without the limits; each of the eight chains
+spends 8 to 13 per cent of its draws below 77. In that twin's synthetic run the
+other optimum lies 893 below, and in this twin's run there is no other.
 
 ::
 
@@ -86,8 +95,9 @@ def _starts(problem: FittingProblem, directory: Path) -> np.ndarray:
         )
         found.append((float(fit.fun), np.asarray(fit.x)))
     found.sort(key=lambda item: item[0])
-    # Chain i starts at the i-th best mode, among those near enough the best
-    # to matter; so chains that agree have agreed from different places.
+    # Chain i starts at the i-th best end point near the best. Copies of one
+    # optimum are not merged, so the first chains all start at the best optimum
+    # and differ by the jitter alone: R-hat does not compare separate basins.
     near = [u for value, u in found if value - found[0][0] < NEAR]
     rng = np.random.default_rng(int(problem.seed or 0))
     positions = []

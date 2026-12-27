@@ -279,10 +279,14 @@ The last two rows are the model's flux at the limits' bands. The declaration mov
 ``beta`` by 0.03, about a third of its posterior width, and lowers both fluxes, the
 direction it implies; every other shift is smaller than that. The model lies above
 the recorded 2.1 mJy at 500 micron, by about 1.6 times its 7 mJy uncertainty, and
-below the recorded 10.7 mJy at 870. All the
-chains start at the best mode the optimiser finds; every other end point is at
-least 70 below it in log density, apart from one, 8.4 below in the arm without
-the declaration, at ``lambda_0`` 77 micron, inside the interval the chains cover.
+below the recorded 10.7 mJy at 870.
+
+All the chains, here and in the coverage run, start at the best optimum the
+optimiser finds, each with its own jitter, so R-hat does not test separate basins.
+The other optima lie 72.7 or more below it in log density, apart from one, 8.4
+below in the arm without the declaration, at ``lambda_0`` 77 micron. The chains do
+sample that region: each of the eight spends 8 to 13 per cent of its draws at
+``lambda_0`` below 77.
 
 At the synthetic truth, which sits far above both limits, they bind harder: the
 two terms are -65.1 and -1.8, and their sum falls monotonically as ``t_dust`` rises
