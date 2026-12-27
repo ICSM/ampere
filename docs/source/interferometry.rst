@@ -579,11 +579,24 @@ optionally gzipped), and UVFITS:
     )
     # header: u[m] v[m] ... and wavelength[m] = 0.00089
     galario = read_uvtable("uvtable.txt", conjugate=True)
-    casa = read_uvtable("source.uvfits", stokes="I", conjugate=True)  # check the sign, below
+    casa = read_uvtable("source.uvfits", stokes="I", conjugate=True)
 
-A CASA measurement set is not read; ``exportuvfits(vis="source.ms",
-fitsfile="source.uvfits", datacolumn="data")`` in CASA writes the UVFITS. The
-prediction side is the same as above:
+A CASA measurement set is not read; CASA's ``exportuvfits`` writes the UVFITS,
+and these are the two steps that matter there:
+
+.. code-block:: python
+
+    # in CASA: a weight for every channel, without which the weights come out too small
+    initweights(vis="source.ms", wtmode="weight", dowtsp=True)
+    exportuvfits(
+        vis="source.ms",
+        fitsfile="source.uvfits",
+        datacolumn="data",  # or "corrected": whichever holds the calibrated data
+        field="0",  # one source per file
+        padwithflags=True,  # for windows whose rows do not all match
+    )
+
+The prediction side is the same as above:
 ``FourierSample.from_observed(data, field_of_view=...)``, scored with a
 :class:`~ampere.core.ComplexGaussianFamily`.
 
@@ -603,13 +616,31 @@ prediction side is the same as above:
 * **Weights** are inverse variances of each of the real and imaginary parts,
   so the sigma is ``1 / sqrt(weight)``. Zero and negative weights are masked and
   counted in ``meta``, as are autocorrelations in a UVFITS
-  (``n_autocorrelation``). CASA's weights are those inverse variances only up
-  to a constant factor unless ``statwt`` or an equivalent was run, and a wrong
-  factor biases every posterior width: compare the scatter of visibilities at
-  similar ``(u, v)`` with the reported uncertainties, or fit a noise scale.
+  (``n_autocorrelation``). A wrong factor in them biases every posterior width,
+  and a CASA file has two ways of being wrong. First, a measurement set with no
+  ``WEIGHT_SPECTRUM`` column is exported with its ``WEIGHT`` **divided by the number
+  of channels in the window**, so every uncertainty is ``sqrt(n_channels)`` too
+  large; the file does not say so, and ``initweights(..., wtmode="weight",
+  dowtsp=True)`` before the export avoids it. Second, the weights are inverse
+  variances only up to a factor unless ``statwt`` or an equivalent was run. On
+  ``datacolumn="data"``, ``statwt`` changes ``SIGMA`` and not the ``WEIGHT`` that is
+  exported: follow it with ``initweights(..., wtmode="sigma", dowtsp=True)``; on
+  ``datacolumn="corrected"`` follow it with ``wtmode="weight"``. Then compare the
+  scatter of visibilities at similar ``(u, v)`` with the reported uncertainties,
+  or fit a noise scale.
+* **Flux unit.** CASA writes ``BUNIT = 'UNCALIB'`` for any column that states no
+  unit, which is nearly every measurement set, calibrated or not. Such a file is
+  read as jansky with a warning; from any other program ``UNCALIB`` is refused.
+* **Spectral windows** become IFs in the order of the measurement set, each with
+  its own frequencies. CASA itself refuses windows with different channel counts
+  or widths: export those one per file (``spw="2"``). A file written with
+  ``combinespw=False`` and more than one window is refused here. For telescopes
+  other than ALMA, CASA gives every IF the channel direction of the first, so do
+  not combine windows that run in opposite directions.
 * **Polarisation.** A UVFITS with several products is refused until ``stokes=``
   says which; ``"I"`` averages the parallel hands by weight, which assumes an
-  unpolarised source. Several sources or frequency setups in one file are
+  unpolarised source. With ``conjugate=True`` a cross-hand (``XY``, ``RL``) has its
+  own complex flux conjugated too. Several sources or frequency setups in one file are
   refused.
 * **Memory.** The whole file is read into memory as float64: about nine times
   the file's size for a UVFITS (203 MB at the peak for a 22 MB file).
@@ -619,12 +650,17 @@ exp(-2 pi i (u x + v y))`` with ``x`` east and ``y`` north. ``frank`` and
 ``galario`` use ``exp(+2 pi i (u x + v y))`` (``frank``'s ``io.py`` and
 ``geometry.py``, ``galario``'s ``galario.cpp``), so tables made for them need
 ``conjugate=True``; read as they stand, an off-centre source is fitted at its
-mirror position through the phase centre. A file does not say which it is, so
-``conjugate=None``, the default, reads the values as they stand and warns. The
-sign of a CASA ``exportuvfits`` file relative to ampere's has not been verified
-against a real file. To check a file, make the dirty image of a source whose
-offset from the phase centre you know (or compare with the image CASA makes of
-the same data) and see where the peak falls:
+mirror position through the phase centre. **A file written by CASA's
+``exportuvfits`` has that opposite sign as well and needs** ``conjugate=True``:
+CASA's visibilities follow ``exp(+2 pi i (u x + v y))`` with the ``(u, v)`` it
+stores, and the export changes neither. This was checked with CASA 6.4.4 and
+6.7.6 on simulated sources at known offsets and on ALMA data against CASA's own
+image (``tests/interferometry/test_uvtable_casa.py``). A file does not say which
+sign it has, so ``conjugate=None``, the default, reads the values as they stand
+and warns; for a CASA file that is the wrong one. To check a file from
+elsewhere, make the dirty image of a source whose offset from the phase centre
+you know (or compare with the image CASA makes of the same data) and see where
+the peak falls:
 
 .. code-block:: python
 
@@ -653,7 +689,8 @@ the right one.
 
 1. the units of ``u`` and ``v`` (the longest baseline should match the array's);
 2. the sign, as above;
-3. the weights, against the scatter of the data;
+3. the weights, against the scatter of the data (a reduced chi-square near one
+   over the number of channels is the missing ``WEIGHT_SPECTRUM`` above);
 4. the counts of masked samples in ``data.meta``.
 
 The next modalities follow the same shape when their first readers land: an

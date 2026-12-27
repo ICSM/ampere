@@ -13,9 +13,12 @@ line of CASA, which writes a UVFITS this reader takes::
 
     exportuvfits(vis="source.ms", fitsfile="source.uvfits", datacolumn="data")
 
+Such a file needs ``conjugate=True``, and a ``WEIGHT_SPECTRUM`` column in the
+measurement set for its weights to be right (see :func:`read_uvtable`).
+
 The conventions are those of the container (``ampere/core/results_schema.py``)
 and of the reference ``FourierSample``: ``u`` and ``v`` in wavelengths, the
-``exp(-2 pi i (u x + v y))`` sign (``frank`` and ``galario`` use the opposite
+``exp(-2 pi i (u x + v y))`` sign (``frank``, ``galario`` and CASA use the opposite
 one; see *conjugate*), and one real uncertainty per complex sample,
 applying to the real and imaginary parts independently.
 """
@@ -175,7 +178,9 @@ def read_uvtable(
 
     **Before trusting a new file**, check the units of ``u`` and ``v``, the sign,
     the weights against the scatter of the data (CASA's are inverse variances
-    only up to a constant factor unless ``statwt`` or an equivalent was run) and
+    only up to a constant factor unless ``statwt`` or an equivalent was run, and
+    ``exportuvfits`` divides ``WEIGHT`` by the number of channels when the measurement
+    set has no ``WEIGHT_SPECTRUM``: run ``initweights(..., dowtsp=True)`` first) and
     the counts of masked samples in ``meta``. Frequencies are taken as written,
     with no correction of the velocity frame, and the whole file is read into
     memory as float64 (about nine times the size of a UVFITS).
@@ -194,9 +199,10 @@ def read_uvtable(
     ``frank`` and ``galario`` are written with the opposite sign, ``exp(+2 pi i
     (u x + v y))``, and need ``conjugate=True``; read as they stand, an
     off-centre source appears at its mirror position through the phase centre.
-    Nothing in a file says which it is, so state it: ``conjugate=None`` (the
-    default) reads the values as they stand and warns. ``meta`` records
-    ``conjugated`` and ``conjugate_stated``.
+    UVFITS from CASA's ``exportuvfits`` has the opposite sign too, and needs
+    ``conjugate=True``. Nothing in a file says which it is, so state it:
+    ``conjugate=None`` (the default) reads the values as they stand and warns.
+    ``meta`` records ``conjugated`` and ``conjugate_stated``.
 
     **UVFITS.** One sample per random group, IF and channel. Each IF's channels
     are spaced by its own ``CH WIDTH`` from the ``AIPS FQ`` table, signed; a table
@@ -209,8 +215,12 @@ def read_uvtable(
     and otherwise averages ``XX``/``YY`` or ``RR``/``LL`` with their weights,
     summing the weights (a flagged hand contributes nothing; this assumes an
     unpolarised source). A file holding several sources or frequency setups is
-    refused (split it in CASA first). ``extra_coords`` carry ``channel`` and, when
-    the file has them, ``mjd`` and ``baseline`` (``"DA41-DA42"``).
+    refused (export one with ``field=``, and windows as IFs with
+    ``combinespw=True``). A ``BUNIT`` of ``UNCALIB``, which CASA writes for any
+    column without a unit, is read as jansky with a warning. ``extra_coords``
+    carry ``channel`` and, when the file has them, ``mjd`` and ``baseline``
+    (``"DA41-DA42"``; CASA's ``writestation=False`` gives antenna names, its default
+    the stations').
 
     Parameters
     ----------
@@ -228,8 +238,9 @@ def read_uvtable(
         UVFITS only: the polarisation product to read.
     conjugate
         ``True`` to conjugate the visibilities, for a file written with the
-        ``exp(+2 pi i ...)`` sign; ``False`` to take them as they stand;
-        ``None`` (not stated) takes them as they stand with a warning.
+        ``exp(+2 pi i ...)`` sign (CASA's, ``frank``'s, ``galario``'s);
+        ``False`` to take them as they stand; ``None`` (not stated) takes them as
+        they stand with a warning.
 
     Returns
     -------
