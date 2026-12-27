@@ -56,12 +56,12 @@ __all__ = [
 #: The three backends the guide names.
 BACKENDS: tuple[str, ...] = ("reference", "jax", "torch")
 #: The quickstart's model grid, micron.
-GRID = 10 ** np.linspace(0.0, 1.9, 2000)
+GRID = 10 ** np.linspace(0.0, 2.04, 2150)
 #: The quickstart's truth: slope 1, intercept 1, the calibration factor 1.
 TRUTH: dict[str, float] = {"slope": 1.0, "intercept": 1.0}
 SEED = 20260928
 FILTERS = ("WISE_RSR_W1", "SPITZER_MIPS_70")
-PHOTOMETRY_TABULATION = np.geomspace(1.0, 79.0, 500)
+PHOTOMETRY_TABULATION = np.geomspace(1.0, 109.0, 540)
 CALIBRATION_PRIOR = st.lognorm(0.0025, scale=1.0)
 #: The guide's NUTS budget, also the one its test runs.
 NUTS_BUDGET: dict[str, int] = {"draws": 500, "warmup": 500, "chains": 2}

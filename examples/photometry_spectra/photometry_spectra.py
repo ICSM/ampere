@@ -35,7 +35,7 @@ alone -- a feature no modified blackbody can express.
 
 **catalogue** -- :meth:`~ampere.backends.reference.SyntheticPhotometry.from_library`,
 six bundled mid/far-infrared filters spanning roughly 20-160 micron (see
-:data:`FILTERS`) tabulated on a 500-point grid.
+:data:`FILTERS`) tabulated on a 525-point grid.
 
 All three bind the model's one channel, ``"sed"``, with distinct labels
 (``"sl"``, ``"ll"``, ``"catalogue"``) -- :doc:`the sibling tutorial page
@@ -99,10 +99,9 @@ tuned to one would violate emcee's own ``2 x n_dim`` floor on another.
 a fast, always-on suite at a tiny budget. The full-budget recovery this
 item's tutorial page quotes is not part of that suite -- see its docstring
 for why -- and is instead verified by running this module directly, once per
-``tie``/``gp`` combination, through the gate lock; the branch report has the
-numbers from doing exactly that. ``model.scale``'s row is in Jy since W7.15:
-the recorded numbers map by :data:`generators.SCALE_TO_JY` (truth 6.749e-3 Jy
-at 250 µm), and the budgets were not re-run.
+``tie``/``gp`` combination, through the gate lock; the tutorial page's table
+holds the numbers from doing exactly that. ``model.scale`` is in Jy since W7.15
+(truth 6.749e-3 Jy at 250 µm).
 """
 
 from __future__ import annotations
@@ -166,7 +165,7 @@ __all__ = [
 
 #: The model's own grid -- a fallback only: negotiation replaces it the
 #: moment an instrument is bound (see :mod:`.generators`).
-GRID = np.geomspace(1.0, 200.0, 2000)
+GRID = np.geomspace(1.0, 230.0, 2060)
 
 #: "sl"'s own observed grid, micron -- the Spitzer IRS "Short-Low" module's
 #: shape, synthetic.
@@ -179,10 +178,11 @@ SL_RESOLVING_POWER = 100.0
 LL_RESOLVING_POWER = 60.0
 
 #: The photometry step's response tabulation, micron -- becomes its exact
-#: ``points=`` requirement. Wide enough to cover every chosen filter's
-#: passband core with margin (checked once against the loaded library --
-#: see :data:`FILTERS`).
-PHOTOMETRY_TABULATION = np.geomspace(10.0, 200.0, 500)
+#: ``points=`` requirement. It reaches 230 micron so that every filter in
+#: :data:`FILTERS` keeps at least 99 per cent of its response
+#: (``HERSCHEL_PACS_160`` needs 223); before W8.26 it stopped at 200 micron,
+#: which cut that band.
+PHOTOMETRY_TABULATION = np.geomspace(10.0, 230.0, 525)
 
 #: Six bundled mid/far-infrared filters spanning roughly 20-160 micron --
 #: the sibling example's ``FILTERS`` (dropping ``WISE_RSR_W3`` at 12 micron,
@@ -192,8 +192,8 @@ PHOTOMETRY_TABULATION = np.geomspace(10.0, 200.0, 500)
 #: WISE_RSR_W4 22.2, IRAS_60 58.2, SPITZER_MIPS_70 70.9, HERSCHEL_PACS_100
 #: 100.6, AKARI_FIS_WIDEL 146.4, HERSCHEL_PACS_160 161.0 -- the bundled
 #: library's longest-wavelength filters short of Herschel SPIRE (~250-500
-#: micron, well past this source's flux), so 161 micron is as close to the
-#: nominal 200 micron upper bound as the library's mid/far-infrared bands get.
+#: micron, well past this source's flux), so 161 micron is the longest pivot
+#: among the library's mid/far-infrared bands.
 FILTERS = (
     "WISE_RSR_W4",
     "IRAS_60",
