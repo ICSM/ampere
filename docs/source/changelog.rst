@@ -94,6 +94,13 @@ Unreleased
   pipeline corrected, is kept. ``examples/star_disc``
   now fits HD 105's IRS spectrum by default (``--no-irs`` leaves it out), so
   its default fit differs from before.
+* **Radio and millimetre visibilities from uv tables and UVFITS.**
+  :func:`~ampere.interferometry.read_uvtable` reads the ``.npz`` and text tables
+  that ``frank`` and ``galario`` use, and UVFITS, into a ``VisibilitySet``. The files
+  CASA's ``exportuvfits`` writes are read natively, their opposite phase sign
+  included; for any other file ``convention=`` states the sign, and leaving it out
+  warns. Units of ``u`` and ``v`` that the file does not state are asked for, never
+  guessed. See :doc:`interferometry`.
 
 1.0.0b2 — the second beta
 -------------------------
