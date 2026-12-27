@@ -79,14 +79,14 @@ and a long emcee run (32 walkers, 12000 steps) give the same medians to about
 the precision quoted here. The posterior has long tails, so these are medians with
 16 to 84 per cent intervals.
 
-============================ ================= ================================
-parameter                    independent noise GP, permissive prior
-============================ ================= ================================
-``index``                      1.111 ± 0.003     0.75 (0.53 to 0.99)
-``norm`` (Jy)                  0.00288 ± 0.00003 0.0078 (0.0034 to 0.016)
-GP amplitude (Jy)            —                 0.017 (0.012 to 0.026)
-GP length scale (µm)         —                 6.1 (4.5 to 8.5)
-============================ ================= ================================
+==================== ================= ========================
+parameter            independent noise GP, permissive prior
+==================== ================= ========================
+``index``            1.111 ± 0.003     0.75 (0.53 to 0.99)
+``norm`` (Jy)        0.00288 ± 0.00003 0.0078 (0.0034 to 0.016)
+GP amplitude (Jy)    —                 0.017 (0.012 to 0.026)
+GP length scale (µm) —                 6.1 (4.5 to 8.5)
+==================== ================= ========================
 
 The GP's amplitude is more than a quarter of the median flux (0.059 Jy), at a
 length scale of several microns (it is not noise in any sense; it is the
