@@ -248,6 +248,190 @@ non-default jitter and unequal channels are combined; the general
 (non-Kronecker) linear model of coregionalisation and mismatched grids
 remain a follow-on beyond both routes.
 
+4. Which solver, by data shape and device
+------------------------------------------
+
+Start from the data's shape. On a **CPU**, the measurements below decide:
+
+* **One ordered axis (a spectrum, a light curve), a quasiseparable kernel:**
+  :class:`~ampere.core.QuasisepGP`, at every size. It is exact and nothing in the
+  table is faster.
+* **One axis, many parameter vectors at once** (a batched sampler, simulation
+  for :doc:`sbi`): :class:`~ampere.core.EquispacedFourierGP`, whose batch shares the
+  sums over the data. On jax, ``QuasisepGP(provider="scan")`` is the exact
+  alternative, about ten times slower at 10 000 points.
+* **One axis, a kernel that is not quasiseparable** (a squared exponential):
+  either reduced-rank solver, or ``DenseGP`` at a thousand points or fewer.
+* **An image, or any two or three axes:** ``DenseGP`` up to about a thousand
+  samples, where it is exact and a gradient still takes a fifth of a second;
+  ``EquispacedFourierGP`` above that. ``HilbertSpaceGP`` answers the same question more
+  slowly and needs far more memory: it did not fit 3 GB at 100 000 pixels, where
+  ``EquispacedFourierGP`` used 0.5 to 0.8 GB.
+* **A rough process whose length scale is a small fraction of the field:** no
+  approximate solver here is cheap. Raise ``basis_size`` until the likelihood stops
+  moving, or stay with ``DenseGP``.
+
+The value with its gradient, one evaluation and a batch of 32, in milliseconds
+(the best of five):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 30 12 12 12 12
+
+   * - Data
+     - Solver
+     - jax
+     - jax × 32
+     - torch
+     - torch × 32
+   * - Spectrum, 1 000
+     - ``DenseGP``
+     - 157
+     - > 3 GB
+     - 129
+     - 6.26 s
+   * - Spectrum, 1 000
+     - ``QuasisepGP`` (celerite2)
+     - 0.39
+     - —
+     - 1.8
+     - —
+   * - Spectrum, 1 000
+     - ``QuasisepGP`` (scan)
+     - 2.6
+     - 18.9
+     - —
+     - —
+   * - Spectrum, 1 000
+     - ``HilbertSpaceGP``
+     - 5.4
+     - 99.6
+     - 3.9
+     - —
+   * - Spectrum, 1 000
+     - ``EquispacedFourierGP``
+     - 3.3
+     - 11.4
+     - 5.2
+     - 21.9
+   * - Spectrum, 10 000
+     - ``DenseGP``
+     - > 3 GB
+     - > 3 GB
+     - > 3 GB
+     - > 3 GB
+   * - Spectrum, 10 000
+     - ``QuasisepGP`` (celerite2)
+     - 4.2
+     - —
+     - 4.8
+     - —
+   * - Spectrum, 10 000
+     - ``QuasisepGP`` (scan)
+     - 27.8
+     - 235
+     - —
+     - —
+   * - Spectrum, 10 000
+     - ``HilbertSpaceGP``
+     - 22.6
+     - 647
+     - 42.7
+     - —
+   * - Spectrum, 10 000
+     - ``EquispacedFourierGP``
+     - 8.6
+     - 20.4
+     - 15.8
+     - 30.9
+   * - Spectrum, 100 000
+     - ``QuasisepGP`` (celerite2)
+     - 26.3
+     - —
+     - 36.4
+     - —
+   * - Spectrum, 100 000
+     - ``QuasisepGP`` (scan)
+     - 203
+     - > 3 GB
+     - —
+     - —
+   * - Spectrum, 100 000
+     - ``HilbertSpaceGP``
+     - 253
+     - > 3 GB
+     - 511
+     - —
+   * - Spectrum, 100 000
+     - ``EquispacedFourierGP``
+     - 129
+     - 273
+     - 140
+     - 514
+   * - Image, 32 × 32
+     - ``DenseGP``
+     - 184
+     - > 3 GB
+     - 206
+     - 5.20 s
+   * - Image, 32 × 32
+     - ``HilbertSpaceGP``
+     - 56.3
+     - 1.65 s
+     - 88.8
+     - —
+   * - Image, 32 × 32
+     - ``EquispacedFourierGP``
+     - 28.4
+     - 1.56 s
+     - 50.8
+     - 1.80 s
+   * - Image, 100 × 100
+     - ``DenseGP``
+     - > 3 GB
+     - > 3 GB
+     - > 3 GB
+     - > 3 GB
+   * - Image, 100 × 100
+     - ``HilbertSpaceGP``
+     - 332
+     - > 3 GB
+     - 468
+     - —
+   * - Image, 100 × 100
+     - ``EquispacedFourierGP``
+     - 41.0
+     - 1.45 s
+     - 47.3
+     - 2.41 s
+   * - Image, 316 × 316
+     - ``HilbertSpaceGP``
+     - > 3 GB
+     - > 3 GB
+     - > 3 GB
+     - > 3 GB
+   * - Image, 316 × 316
+     - ``EquispacedFourierGP``
+     - 161
+     - > 3 GB
+     - 262
+     - 8.76 s
+
+"> 3 GB" is a cell stopped at the memory limit the measurement ran under; a dash
+means that the solver does not batch, or does not exist, on that backend. The
+timings come from a shared 12-core machine and are indicative. The basis is 64 or
+65 functions for the spectrum and 24² or 25² for the image; a process with more
+structure needs more. The whole table, with values alone, a million points, memory
+and compilation, is ``docs/design/performance_memo.md`` §10. **On the jax CPU
+backend, set** ``OPENBLAS_NUM_THREADS=1`` **before starting a fit with a reduced-rank
+solver**: at 1 000 points it made one gradient three to six times faster, and
+EquispacedFourierGP's batch thirty times.
+
+On an **accelerator** the same rows have not been run yet, so this page makes no
+speed recommendation for one. What is settled is what can run: on torch,
+``DenseGP``, ``HilbertSpaceGP`` and ``EquispacedFourierGP``; on jax those three and
+``QuasisepGP`` through its scan provider.
+
 See also
 ------------
 

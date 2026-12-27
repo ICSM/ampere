@@ -1583,6 +1583,28 @@ name: `DIFFERENTIABLE`, `BATCHABLE`, and in the conformance battery at the same
   1 024 pixels, 28 to 30 at 3 025. A basis is therefore chosen at the N being
   fitted, by refining it until the likelihood stops moving.
 
+**The bake-off, repeated on the twins.** `examples/image/bakeoff.py` now times and
+scores the solvers of the backend it is given. Every accuracy figure above for
+`DenseGP`, `HilbertSpaceGP` and `EquispacedFourierGP`, at N = 576 and 2 304 and in
+the smoothness table, is reproduced to every printed digit on torch and on jax. The
+cost is not the same: one `log_prob`, in milliseconds, best of three on a shared
+machine (torch and jax eager, jax with one OpenBLAS thread):
+
+| N | m | reference HSGP | reference EFGP | torch HSGP | torch EFGP | jax HSGP | jax EFGP |
+|---|---|---|---|---|---|---|---|
+| 4 096 | 256 / 289 | 40 | 199 | 11 | 5.3 | 31 | 71 |
+| 16 384 | 64 / 81 | 24 | 96 | 9.6 | 7.9 | 34 | 70 |
+| 16 384 | 256 / 289 | 77 | 226 | 57 | 11 | 94 | 66 |
+| 16 384 | 576 / 625 | 233 | 313 | 151 | 17 | 223 | 83 |
+| 16 384 | 1 024 / 1 089 | 617 | 955 | 423 | 51 | 494 | 104 |
+| 65 536 | 256 / 289 | 233 | 417 | 226 | 68 | 435 | 131 |
+
+On torch `EquispacedFourierGP` is the faster at every size and on jax from
+`m = 256` at 16 384 pixels, by up to nine times; on the reference path it is the
+slower throughout this run, where W5.6 had the two cross near `m = 576`. The
+`DenseGP` anchor at 4 096 took 1.3 s, 1.0 s and 1.7 s on the reference, torch and
+jax, and Vecchia, on the reference alone, 0.64, 2.6 and 10.2 s at the three sizes.
+
 Which solver to use, by data shape and device, is
 `docs/source/solvers.rst`'s table, from the measurement in
 `docs/design/performance_memo.md` §10.

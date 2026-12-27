@@ -140,6 +140,11 @@ def run_cell(
     command += [json.dumps(dataclasses.asdict(cell)), "--repeats", str(repeats)]
     # Several processes take turns on one accelerator, so none may claim it all.
     environment = {**os.environ, "XLA_PYTHON_CLIENT_PREALLOCATE": "false"}
+    if cell.backend == "jax" and cell.device == "cpu":
+        # jaxlib calls scipy's OpenBLAS, whose threads cost more than they do on
+        # matrices of m rows: the gradient of a batch of 32 is thirty times slower
+        # with twelve of them than with one. Set the variable to time it otherwise.
+        environment.setdefault("OPENBLAS_NUM_THREADS", "1")
     child = subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment
     )
