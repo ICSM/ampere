@@ -228,7 +228,10 @@ def read_uvtable(
     ``convention_source``: ``"header"``, ``"convention"`` or ``"conjugate"`` for the
     keyword that settled it, or ``"unstated"``.
 
-    **UVFITS.** One sample per random group, IF and channel. Each IF's channels
+    **UVFITS.** One sample per random group, IF and channel. Frequencies are in
+    hertz unless a ``CUNIT`` card, or the unit of an ``AIPS FQ`` column, says kHz,
+    MHz, GHz or THz; any other unit is refused, and so is a channel outside 3 MHz to
+    3000 THz. Each IF's channels
     are spaced by its own ``CH WIDTH`` from the ``AIPS FQ`` table, signed; a table
     whose width and ``SIDEBAND`` leave the direction unclear is refused, as are
     ``UU-L``/``VV-L`` parameters (wavelengths, not seconds). Autocorrelations
@@ -1073,6 +1076,28 @@ def _parameter(data: Any, prefix: str) -> np.ndarray | None:
     return None
 
 
+#: The units of a UVFITS frequency, in any case (``HZ``; ``mHz`` can only mean mega).
+_HERTZ = {"": 1.0, "hz": 1.0, "khz": 1e3, "mhz": 1e6, "ghz": 1e9, "thz": 1e12}
+
+
+def _to_hertz(file: Path, what: str, unit: Any) -> float:
+    """What multiplies frequencies in *unit* to give hertz, which a blank unit means."""
+    label = "" if unit is None else str(unit).strip()
+    if label.lower() not in _HERTZ:
+        raise UVTableError(
+            f"read_uvtable: {file.name}'s {what} is in {label!r}, which is not a frequency unit "
+            f"this reader knows (Hz, kHz, MHz, GHz or THz). Correct the card, or export the file "
+            f"again with frequencies in hertz."
+        )
+    return _HERTZ[label.lower()]
+
+
+def _fq_hertz(file: Path, rows: Any, name: str) -> np.ndarray:
+    """A frequency column of the ``AIPS FQ`` table, in hertz."""
+    scale = _to_hertz(file, f"AIPS FQ column {name}", rows.columns[name].unit)
+    return np.asarray(rows[name], dtype=np.float64).reshape(-1) * scale
+
+
 def _read_uvfits(
     file: Path, *, stokes: str | None, convention: str | None, conjugate: bool | None
 ) -> VisibilitySet:
@@ -1136,7 +1161,8 @@ def _read_uvfits(
             )
         axis = dims["FREQ"][0]
         pixels = np.arange(n_freq) + 1.0 - float(header.get(f"CRPIX{axis}", 1.0))
-        cdelt = float(header.get(f"CDELT{axis}", 1.0))
+        to_hertz = _to_hertz(file, f"frequency axis (CUNIT{axis})", header.get(f"CUNIT{axis}"))
+        cdelt = float(header.get(f"CDELT{axis}", 1.0)) * to_hertz
         offsets, widths = _if_setup(
             file,
             hdus,
@@ -1144,15 +1170,22 @@ def _read_uvfits(
             n_if,
             cdelt,
             one_channel=not pixels.any(),
+            axis_in_hertz=to_hertz == 1.0,
             telescope=str(header.get("TELESCOP", "")).strip(),
         )
         channel_freqs = (
-            float(header.get(f"CRVAL{axis}", 0.0))
+            float(header.get(f"CRVAL{axis}", 0.0)) * to_hertz
             + offsets[:, np.newaxis]
             + pixels[np.newaxis, :] * widths[:, np.newaxis]
         ).reshape(-1)
         if not (channel_freqs > 0).all():
             raise UVTableError(f"read_uvtable: {file.name} has a non-positive channel frequency.")
+        _check_plausible(
+            f"{file.name}'s frequency axis",
+            channel_freqs,
+            _NPZ_BOUNDS["frequency"],
+            f" If its CRVAL{axis} is in another unit, say so in a CUNIT{axis} card ('GHz').",
+        )
 
         products = [
             _STOKES.get(round(float(code)), f"code {code:g}")
@@ -1260,6 +1293,7 @@ def _if_setup(
     cdelt: float,
     *,
     one_channel: bool,
+    axis_in_hertz: bool,
     telescope: str,
 ) -> tuple[np.ndarray, np.ndarray]:
     """The frequency offset and channel width of each IF, from the ``AIPS FQ`` table."""
@@ -1286,7 +1320,15 @@ def _if_setup(
             f"read_uvtable: {file.name}'s AIPS FQ table has {len(rows)} rows for this data; "
             f"one frequency setup per file is read."
         )
-    offsets = np.asarray(rows["IF FREQ"], dtype=np.float64).reshape(-1)
+    offsets = _fq_hertz(file, rows, "IF FREQ")
+    if not axis_in_hertz:
+        for name in ("IF FREQ", "CH WIDTH", "TOTAL BANDWIDTH"):
+            if name in rows.names and not rows.columns[name].unit and np.any(rows[name]):
+                raise UVTableError(
+                    f"read_uvtable: {file.name}'s frequency axis has a CUNIT that is not hertz, "
+                    f"and its AIPS FQ column {name} states no unit, so which one it is in cannot "
+                    f"be told. Give that column a unit (TUNIT)."
+                )
     if n_if > 1 and telescope.upper() in ("IRAM PDB", "IRAM_PDB") and not offsets.any():
         raise UVTableError(
             f"read_uvtable: {file.name} gives all {n_if} IFs the same frequency, as CASA's "
@@ -1313,7 +1355,7 @@ def _if_widths(file: Path, rows: Any, n_if: int, cdelt: float) -> np.ndarray:
     """
     if "CH WIDTH" not in rows.names:
         return np.full(n_if, cdelt)
-    widths = np.asarray(rows["CH WIDTH"], dtype=np.float64).reshape(-1)
+    widths = _fq_hertz(file, rows, "CH WIDTH")
     sidebands = (
         np.asarray(rows["SIDEBAND"], dtype=np.float64).reshape(-1)
         if "SIDEBAND" in rows.names
@@ -1329,7 +1371,7 @@ def _if_widths(file: Path, rows: Any, n_if: int, cdelt: float) -> np.ndarray:
     widths = np.where(same, cdelt, widths)
     if "TOTAL BANDWIDTH" in rows.names:
         # CASA gives every IF of a telescope other than ALMA the first one's CH WIDTH.
-        total = np.asarray(rows["TOTAL BANDWIDTH"], dtype=np.float64).reshape(-1)
+        total = _fq_hertz(file, rows, "TOTAL BANDWIDTH")
         sidebands = np.where((total < 0) & (widths > 0), -1.0, sidebands)
     lower_but_rising = (sidebands < 0) & (widths > 0)
     unconfirmed = (sidebands > 0) & (widths < 0) & ~same

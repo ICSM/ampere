@@ -456,6 +456,48 @@ class TestUVFITS:
         assert got.meta["target"] == "synthetic"
         assert got.meta["stokes"] == "XX"
 
+    @staticmethod
+    def rescale(path: Path, factor: float, cunit: str | None, *, table_unit: str = "") -> Path:
+        """Divide every frequency in the file by *factor*; the CUNIT and TUNIT are optional."""
+        with fits.open(path) as hdus:
+            header = hdus[0].header
+            header["CRVAL4"] /= factor
+            header["CDELT4"] /= factor
+            if cunit is not None:
+                header["CUNIT4"] = cunit
+            if "AIPS FQ" in hdus:
+                table = hdus["AIPS FQ"]
+                for number, name in enumerate(table.columns.names, start=1):
+                    if name in ("IF FREQ", "CH WIDTH"):
+                        table.data[name][:] /= factor
+                        if table_unit:
+                            table.header[f"TUNIT{number}"] = table_unit
+            hdus.writeto(path.with_name("rescaled.uvfits"), overwrite=True)
+        return path.with_name("rescaled.uvfits")
+
+    @pytest.mark.parametrize(("cunit", "factor"), [("GHz", 1e9), ("MHZ", 1e6), ("HZ", 1.0)])
+    def test_the_frequency_axis_has_its_unit_honoured(
+        self, tmp_path: Path, cunit: str, factor: float
+    ) -> None:
+        path, freqs = write_uvfits(tmp_path / "one.uvfits", n_freq=2, fq=False)
+        got = read_uvtable(self.rescale(path, factor, cunit))
+        np.testing.assert_allclose(C / got.spectral_axis.values[:2] * 1e6, freqs, rtol=1e-12)
+        path, freqs = write_uvfits(
+            tmp_path / "two.uvfits", n_if=2, n_freq=2, widths=(2.0e9, 2.0e9), sidebands=(1, 1)
+        )
+        got = read_uvtable(self.rescale(path, factor, cunit, table_unit=cunit))
+        np.testing.assert_allclose(C / got.spectral_axis.values[:4] * 1e6, freqs, rtol=1e-6)
+
+    def test_a_frequency_axis_in_an_unknown_unit_is_refused(self, tmp_path: Path) -> None:
+        path, _ = write_uvfits(tmp_path / "one.uvfits", n_freq=2, fq=False)
+        with pytest.raises(UVTableError, match=r"230.*read in hertz.*CUNIT4"):
+            read_uvtable(self.rescale(path, 1e9, None))
+        with pytest.raises(UVTableError, match="'km/s', which is not a frequency unit"):
+            read_uvtable(self.rescale(path, 1.0, "km/s"))
+        path, _ = write_uvfits(tmp_path / "two.uvfits", n_if=2, n_freq=2)
+        with pytest.raises(UVTableError, match="IF FREQ states no unit"):
+            read_uvtable(self.rescale(path, 1e9, "GHz"))
+
     def test_each_if_has_its_own_width_and_sideband(self, tmp_path: Path) -> None:
         path, freqs = write_uvfits(
             tmp_path / "v.uvfits", n_if=2, n_freq=4, widths=(2.0e9, -2.0e6), sidebands=(1, -1)

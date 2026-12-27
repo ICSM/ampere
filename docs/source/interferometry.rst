@@ -621,6 +621,8 @@ The prediction side is the same as above:
   column without one is read in hertz or metres, and the file is refused when a
   frequency is outside 3 MHz to 3000 THz or a wavelength outside 100 nm to 0.1 m
   (``.npz`` arrays, which cannot state a unit, are refused beyond 100 m).
+  A UVFITS frequency is in hertz unless its ``CUNIT`` card says kHz, MHz, GHz or
+  THz, and is refused outside 3 MHz to 3000 THz.
   Frequencies are taken as written: no correction of the velocity frame is
   applied.
 * **A column or array called** ``w`` may be the weights or the third baseline
