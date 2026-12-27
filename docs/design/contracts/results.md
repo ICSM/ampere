@@ -1141,7 +1141,7 @@ began, not what problem it was over — but the schema constant is, so
 
 **One conditional attribute, and the constant does not move** *(Added W8.0,
 2026-12-24; decision-log row "A host callable on the native path")*.
-**`ampere_foreign_callables`** is written only when a model holds a
+**`ampere_foreign_callables`** is written only when the problem holds a
 `ForeignFunction` (`lowering.md` §8.1): canonical JSON, per model label and
 attribute, of the callable's qualified name, source hash and `version=`, its
 declared arguments, shape and dtype, and where its derivative comes from. The
@@ -1149,6 +1149,22 @@ same record joins that model's fingerprint, so an edited routine moves
 `ampere_model_hash` and `ampere_problem_hash`. No run an earlier ampere could
 make carries one, so nothing that exists changes, as with
 `ampere_foreign_parts`.
+
+*(Amended W8.20, 2026-12-27; decision-log row "A foreign function, wherever it is
+held")* The record covers every `ForeignFunction` the problem holds and not only
+the models': its first key is the top-level component (a model, a dataset or a
+joint noise group) and its second the path within it, as
+`{"sed": {"instrument.gain.helper.routine": {...}}}`. A dataset's enter
+`dataset_fingerprint` under a `foreign` key and a joint group's enter
+`problem_fingerprint` and `model_hash_fingerprint` under `joint_foreign`, each
+present only where there is one, and `"fixed_arguments": true` appears in a
+function's own record only where declared. `PROVENANCE_SCHEMA_VERSION` therefore
+stays 12: the hashes of a problem with no foreign function, and of one whose
+models hold theirs directly, are byte for byte what they were
+(`tests/results/test_foreign_provenance.py` pins values computed before the
+change). The hashes of a problem with one in a step, a likelihood or a helper
+object do move, which is the correction, and no release has written any.
+`lowering.md` §8.1 tabulates what is seen and what is not.
 
 **The start's kind, and the constant is now 11** *(Amended W7.12,
 2026-10-07; decision-log row "The ensembles' default start")*. Since W7.12

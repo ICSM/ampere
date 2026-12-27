@@ -207,9 +207,16 @@ Inside a :class:`~ampere.core.PortableModel`, ``self.FOREIGN`` is the wrapper fo
             return column(context) * self.opacity(grid, context) * planck(grid, context)
 
 The ``self.DIFFERENTIABLE`` line says that the model has a gradient when its routine does.
-If you forget it, assigning a routine with no ``jacobian=`` to the model already sets the flag to ``False``, so NUTS and VI still refuse the model by name.
-That works for a direct attribute only: for a routine inside a list or a helper object, on an instrument step or on a noise model, set the flag yourself.
-If all of the routine's arguments are held fixed no Jacobian is needed, and you can set the flag to ``True`` after assigning it.
+If you forget it nothing goes wrong: when the problem is composed, AMPERE looks for routines with no ``jacobian=`` in every model, instrument step and noise model and in the objects they hold, and NUTS and VI refuse the problem, naming the routine and where it is.
+
+**When the routine's arguments are all held fixed** no Jacobian is needed.
+A ``ForeignModel`` whose parameters are all fixed works that out for itself.
+Anywhere else, say so where you wrap the routine::
+
+    self.opacity = self.FOREIGN(grain_opacity, ["log_size"], fixed_arguments=True)
+
+AMPERE checks it as the fit runs: a call with other arguments than the first one's stops the run, naming the argument.
+For a second fit at another fixed value, wrap the routine again.
 
 ``examples/foreign_opacity/`` is that model in full: a grain-size quadrature with a Fortran calling convention, its ``ctypes`` wrapper, one-line twins on both backends and a NUTS fit.
 
@@ -224,10 +231,11 @@ A routine that returns NaN or infinity without raising is treated as having fail
 **What the run records.** The routine's qualified name and a hash of its Python source, in ``ampere_foreign_callables``, and both enter the model hash a cached artefact is keyed on.
 A hash of a wrapper cannot see the compiled library behind it, so say which version it is with ``version=``.
 
-**This covers a routine held by the model itself**, as ``self.opacity`` is above, or in a list or dictionary the model holds.
-A routine inside an instrument step, a noise model or a helper object is *not* recorded: swapping it changes the fit and no hash, and ``version=`` does not help there.
-Hold the routine on the model.
-On a step or a noise model, where you cannot, register a number that you change with the routine, ``self.register_buffer("routine_version", 2.0)``, which the hashes do include.
+**It is found wherever you hold it**: on a model, an instrument step or a noise model, in a list or a dictionary, or in a helper object any of them holds.
+The record says where, as ``instrument.gain.helper.routine`` under the dataset's label.
+What is *not* found is a ``ForeignFunction`` that you build afresh inside a method, or reach through another module's function, and a routine that you call without wrapping it.
+Swapping one of those changes the fit and no hash, and ``version=`` does not help there.
+Hold the wrapped routine on the piece that calls it; if you cannot, register a number that you change with the routine, ``self.register_buffer("routine_version", 2.0)``, which the hashes do include.
 
 
 Very slow models

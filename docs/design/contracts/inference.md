@@ -1367,6 +1367,12 @@ Phase 2's backends override these on their own `Model` and `Transformation`
 subclasses; the `Capable` protocol remains the statement of the surface for
 anything duck-typed into `capability_parts`.
 
+*(Amended W8.20.)* One claim is checked rather than believed: a piece holding a
+`ForeignFunction` that no gradient passes through is not `differentiable`,
+whatever its flag says, and `FittingProblem` asks the same of the families and
+joint noise groups, which are not capability parts. `lowering.md` §8.1 is the
+rule; `capabilities=` still overrides it, as it does every flag.
+
 ### Non-native parts in a native problem
 
 *(Added by W3.8, ruled by Peter 2026-09-08 on W2.4 slice 3's carried finding —

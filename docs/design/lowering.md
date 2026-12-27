@@ -1073,24 +1073,67 @@ A callable may be wrapped that way when all of the following hold:
    difference the same rule makes the gradient NaN, while the density stays
    finite.
 
-Where nothing foreign is being differentiated (the callable's arguments are all
-held fixed) no Jacobian is needed, and the native pieces around it carry their
-own gradient. A model cannot see that about itself, so holding a
-`ForeignFunction` with no Jacobian as a direct attribute sets the model
-instance's `DIFFERENTIABLE` to `False` when it is assigned, and an author who
-knows better sets it back afterwards. A function held any other way (in a
-container or a helper object, on an instrument step or a noise model) does not
-move the flag of the piece that holds it: that piece's author states it.
+**The flag is the piece's** (*amended W8.20*). A foreign function with no
+derivative anywhere in a piece makes that piece non-differentiable, and so the
+problem; the gradient engines then refuse it before the first draw, naming the
+function and where it is held (`FittingProblem.underivable_functions`). It is
+found by a walk over the piece and everything it holds, taken when the problem
+is composed, over the models, the instrument steps, the likelihood's noise model,
+solver, kernel and family, and the joint noise groups. Until W8.20 only a model's
+direct attribute cleared a flag; a function on a step failed loudly, but at the
+first gradient. An author's own `DIFFERENTIABLE = True` does not overrule the
+walk. A core `ForeignFunction` in a native piece counts as having no derivative
+whatever it declares, because it runs in numpy and cuts the graph.
 
-**What provenance does not see.** `ampere_foreign_callables` and the model hash
-record a `ForeignFunction` that is a direct attribute of a *model* (or an item
-of a list, tuple or mapping that is). They do not record one inside an
-instrument step, a noise model, or an object the model holds. Swapping such a
-routine changes the density and moves no hash, so a cached artefact can be
-served for the wrong one, and `version=` does not help, because it is recorded
-only where the function is. Until that changes, hold the function on the model
-itself; on a step or a noise model, register a numeric buffer standing for the
-routine's version, which the hashes do cover.
+Where nothing foreign is being differentiated, because the function's arguments
+are all held fixed, no Jacobian is needed and the piece stays differentiable:
+
+- **`ForeignModel` works it out.** Its parameters are its function's arguments,
+  so it has a gradient, an empty one, when none of them is free (a derived
+  parameter is free if anything it is computed from is).
+- **Elsewhere the author declares it**, `ForeignFunction(fn, [...],
+  fixed_arguments=True)`, since which value reaches an argument is that piece's
+  own code. The declaration is checked as the fit runs: the first call's
+  arguments are kept, and one that differs by more than rounding (64 units in the
+  last place, element by element) raises `TransformationError` naming the
+  argument, inside a compiled or a mapped call too, because the check is on the
+  host side of the crossing (jax wraps it there, as a `JaxRuntimeError` or a plain
+  `ValueError`, with the message inside). A gradient asked of it raises
+  `ForeignDerivativeError`. The kept values belong to the object, so a second fit
+  at another fixed value takes a function of its own; a process pool keeps one
+  set per worker. The grid is not compared, since channels and predictions have
+  their own; a gradient with respect to it raises in any case.
+
+**What provenance sees** (*amended W8.20*). `ampere_foreign_callables` and the
+model and problem hashes record every `ForeignFunction` the same walk finds, by
+component and path (`"sed"`, `"instrument.gain.helper.routine"`), with its
+argument names. The walk runs none of the piece's code except a mapping's own
+iteration; it looks into each object once, so it ends on a cycle; and it takes the
+least private and then the shortest path, so a cache filled during a run renames
+nothing a public attribute leads to. `tests/core/test_foreign_walk.py` pins both
+columns.
+
+| Held by the piece, or by anything it holds | Seen |
+|---|---|
+| an attribute; a slot, a dataclass or named-tuple field; a class attribute | yes |
+| an item of a list, tuple, deque, set, mapping or object array, at any depth | yes; in a set, members are told apart by their content |
+| a helper object, or a helper's helper, in a cycle or not | yes |
+| a closure, a default argument, a method defined where the function was | yes |
+| a `functools.partial`, a bound method's object, a `functools.wraps` or `lru_cache` wrapper | yes |
+| a module global that a method or a held function names | yes, if its own code names the `ForeignFunction` itself |
+| a compiled handle inside a `ForeignFunction` | yes, by its name and `version=`; nothing can hash the machine code |
+| a module global reached through another function, or through a module's attribute | **no** |
+| one built inside a method at each call | **no** |
+| behind a weak reference, in a generator, or inside a compiled object | **no** |
+| a host routine called with no `ForeignFunction` round it | **no** |
+
+Swapping a routine the walk does not see changes the density and moves no hash,
+so a cached artefact can be served for the wrong one, and `version=` does not
+help, because it is recorded only where the function is. Hold the function on the
+piece; where that cannot be done, register a numeric buffer standing for the
+routine's version, which the hashes do cover. The flag has the same blind spots
+and fails loudly in them, at the first gradient, except in the last row, where a
+numpy call on detached values is a silent zero that nothing here can detect.
 
 ### 8.2 A given covariance lowers as constants (*Added W8.16*)
 
