@@ -189,6 +189,7 @@ from ampere.core.realisation import (
 from .engine import (
     DEFAULT_CACHE_SIZE,
     Engine,
+    _has_gradient,
     _non_differentiable_parts,
     _refuse_foreign_parts,
     unconstrained_jacobian_correction,
@@ -388,7 +389,7 @@ class VIEngine(Engine):
                 f"a gradient-free engine (emcee, dynesty, zeus), which run every backend on the "
                 f"contract path."
             )
-        if not problem.differentiable:
+        if not _has_gradient(problem):
             raise EngineError(
                 f"{self.NAME} needs a differentiable problem, and this one declares "
                 f"differentiable=False. That flag is aggregated from what the models, instrument "

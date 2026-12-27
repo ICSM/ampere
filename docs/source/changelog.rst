@@ -36,7 +36,8 @@ Unreleased
   enters the hashes a cached artefact is keyed on, and one with no ``jacobian=``
   makes NUTS and VI refuse the problem before they start, naming it. Where all
   its arguments are held fixed, say ``fixed_arguments=True`` (a
-  ``ForeignModel`` works it out); a call that breaks the promise stops the run.
+  ``ForeignModel`` works it out, on its own or as a part of another model); a call
+  that breaks the promise stops the run, and a grid that keeps changing warns.
   Setting ``DIFFERENTIABLE = True`` by hand no longer does.
 * **Photometry has a front door,** ``ampere.photometry``.
   :func:`~ampere.photometry.read_photometry` reads a table of fluxes (CSV,

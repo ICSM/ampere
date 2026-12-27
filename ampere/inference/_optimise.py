@@ -96,6 +96,7 @@ from ampere.core.foreign import ForeignDerivativeError
 from ampere.results import Optimum, StartSummary, hash_of, provenance_attrs
 
 from .engine import (
+    _has_gradient,
     _non_differentiable_parts,
     draw_prior_positions,
     unconstrained_jacobian_correction,
@@ -615,7 +616,7 @@ def _resolve(problem: FittingProblem, method: str) -> str:
     """Which route *method* means for *problem*, refusing a native one by name."""
     from ampere.core.realisation import registered_realisations
 
-    native = problem.differentiable and problem.backend in registered_realisations()
+    native = _has_gradient(problem) and problem.backend in registered_realisations()
     if method == "auto":
         return "map" if native else "scipy"
     if method in ("map", "vi") and not native:

@@ -125,12 +125,12 @@ import numpy as np
 
 from ampere.core.dataset import Evaluation, FittingProblem, part_name
 from ampere.core.exceptions import LoweringError
-from ampere.core.simulate import Executor
 from ampere.core.realisation import (
     log_likelihood_terms_of,
     realise,
     registered_realisations,
 )
+from ampere.core.simulate import Executor
 from ampere.results import Optimum, emit
 from ampere.results.exceptions import ResultsError
 from ampere.results.optimum import aligned
@@ -1168,6 +1168,18 @@ def _refuse_foreign_parts(engine: str, problem: FittingProblem) -> None:
     )
 
 
+def _has_gradient(problem: FittingProblem) -> bool:
+    """Whether a gradient reaches every part of *problem*, as it stands now (W8.20).
+
+    ``problem.differentiable`` is settled at composition. A piece may build its
+    routine at the first evaluation, or be given one later, so the walk is made
+    again here, unless ``capabilities=`` was passed and overrules it.
+    """
+    return problem.differentiable and (
+        problem.capabilities_given or not problem.underivable_functions
+    )
+
+
 def _non_differentiable_parts(problem: FittingProblem) -> str:
     """What takes the gradient away, for a refusal to name (W8.0).
 
@@ -1181,9 +1193,10 @@ def _non_differentiable_parts(problem: FittingProblem) -> str:
     routines = [f"{path} = {held!r}" for path, held in problem.underivable_functions.items()]
     if routines:
         named.append(
-            f"the host callable(s) no gradient passes through: {'; '.join(routines)} — pass "
-            f"jacobian= to this backend's ForeignFunction, or fixed_arguments=True where every "
-            f"argument is held fixed"
+            f"the host callable(s) no gradient passes through: {'; '.join(routines)} — wrap each "
+            f"with this backend's ForeignFunction or ForeignModel and pass jacobian=, or, where "
+            f"every argument is held fixed, say so: fixed_arguments=True on a ForeignFunction, "
+            f"fixed=True on every Parameter of a ForeignModel"
         )
     return ", ".join(named) or "none by their own flags; capabilities= was passed explicitly"
 

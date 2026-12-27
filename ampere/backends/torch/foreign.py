@@ -74,41 +74,42 @@ class _Jacobian(torch.autograd.Function):
 
 
 class _Call(torch.autograd.Function):
-    """``(function, levels, grid, *values) -> output``.
+    """``(function, given, levels, grid, *values) -> output``.
 
-    *levels* counts the leading batch axes every tensor already carries, one
-    per surrounding ``torch.func.vmap``, so a nested map recurses through the
-    same rule.
+    *given* is the precision each value was passed in, before its cast. *levels*
+    counts the leading batch axes every tensor already carries, one per surrounding
+    ``torch.func.vmap``, so a nested map recurses through the same rule.
     """
 
     @staticmethod
     def forward(  # pyrefly: ignore[bad-override]
-        function: Any, levels: int, *tensors: Any
+        function: Any, given: tuple[float, ...], levels: int, *tensors: Any
     ) -> torch.Tensor:
         grid = tensors[0]
-        result = function.host_values(_ranks(levels, tensors), *(_host(t) for t in tensors))
+        ranks = _ranks(levels, tensors)
+        result = function.host_values(ranks, *(_host(t) for t in tensors), given=given)
         return torch.as_tensor(result, dtype=grid.dtype, device=grid.device)
 
     @staticmethod
     def setup_context(ctx: Any, inputs: Any, output: Any) -> None:
-        ctx.function, ctx.levels = inputs[0], inputs[1]
-        ctx.save_for_backward(output, *inputs[2:])
+        ctx.function, ctx.levels = inputs[0], inputs[2]
+        ctx.save_for_backward(output, *inputs[3:])
 
     @staticmethod
     def vmap(  # pyrefly: ignore[bad-override]
-        info: Any, in_dims: Any, function: Any, levels: int, *tensors: Any
+        info: Any, in_dims: Any, function: Any, given: Any, levels: int, *tensors: Any
     ) -> tuple[Any, int]:
-        moved = [_lead(t, d) for t, d in zip(tensors, in_dims[2:], strict=True)]
-        return _Call.apply(function, levels + 1, *moved), 0
+        moved = [_lead(t, d) for t, d in zip(tensors, in_dims[3:], strict=True)]
+        return _Call.apply(function, given, levels + 1, *moved), 0
 
     @staticmethod
     def backward(ctx: Any, cotangent: Any) -> Any:  # pyrefly: ignore[bad-override]
         function, levels = ctx.function, ctx.levels
         output, grid, *values = ctx.saved_tensors
-        if ctx.needs_input_grad[2]:
+        if ctx.needs_input_grad[3]:
             raise ForeignDerivativeError(function.no_grid_derivative())
-        active = tuple(ctx.needs_input_grad[3:])
-        gradients: list[Any] = [None] * (3 + len(values))
+        active = tuple(ctx.needs_input_grad[4:])
+        gradients: list[Any] = [None] * (4 + len(values))
         if not any(active):
             return tuple(gradients)
         if function.jacobian is None:
@@ -123,7 +124,7 @@ class _Call(torch.autograd.Function):
             matrix = next(slopes).reshape((*lead, size, math.prod(event)))
             product = (cotangent.reshape((*lead, 1, size)) @ matrix).reshape((*lead, *event))
             # A value shared across a mapped axis collects every row's share.
-            gradients[3 + index] = product.sum_to_size(value.shape)
+            gradients[4 + index] = product.sum_to_size(value.shape)
         return tuple(gradients)
 
 
@@ -152,8 +153,8 @@ class ForeignFunction(_CoreForeignFunction):
         )
         if not points.is_floating_point():
             points = points.to(DEFAULT_DTYPE)
+        passed = self._select(values)
         tensors = [
-            torch.as_tensor(value, dtype=points.dtype, device=points.device)
-            for value in self._select(values)
+            torch.as_tensor(value, dtype=points.dtype, device=points.device) for value in passed
         ]
-        return _Call.apply(self, 0, points, *tensors)
+        return _Call.apply(self, self.precisions(passed), 0, points, *tensors)

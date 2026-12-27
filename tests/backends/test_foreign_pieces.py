@@ -17,6 +17,7 @@ import scipy.stats as st
 from ampere.core import (
     Dataset,
     DatasetCollection,
+    Derived,
     FittingProblem,
     ForeignDerivativeError,
     ForeignFunction,
@@ -335,3 +336,207 @@ class TestFixedArguments:
         assert problem(native, model=model).differentiable is True
         model.promote_buffer("value", prior=st.uniform(0, 5))
         assert problem(native, model=model).differentiable is False
+
+
+# -- a ForeignModel that is a part of another piece ------------------------------------------
+
+
+def composite(native: Native, *parameters: Parameter, how: str = "own value", **kwargs: Any) -> Any:
+    """A native line over a background that is a ``ForeignModel``.
+
+    *how* says what the outer model passes for the inner one's argument: its own
+    fixed value, or the outer model's free parameter, whole or cut from the graph.
+    """
+
+    class Sum(native.module.PortableModel):
+        def __init__(self) -> None:
+            super().__init__(GRID)
+            self.register_parameter(Parameter("norm", st.uniform(0.5, 1.0)))
+            self.background = native.module.ForeignModel(
+                level, output=GRID, parameters=list(parameters), **kwargs
+            )
+
+        def _flux(self, grid: Any, context: Any) -> Any:
+            norm = context["norm"]
+            value = {"own value": 0.5, "free": norm, "cut": native.cut(norm)}[how]
+            return norm * grid + self.background.foreign(grid, {"value": value})
+
+    return Sum()
+
+
+FIXED = Parameter("value", value=0.5, fixed=True)
+
+
+class TestAForeignModelInsideAnother:
+    def test_with_every_parameter_fixed_it_is_accepted_and_runs(self, native: Native) -> None:
+        target = problem(native, model=composite(native, FIXED))
+        assert target.models["model"].background.DIFFERENTIABLE is True
+        assert target.differentiable is True
+        short_runs(target)
+
+    @pytest.mark.parametrize("engine", [NUTSEngine, VIEngine])
+    def test_one_called_with_other_values_stops_the_run(self, native: Native, engine: Any) -> None:
+        """Its parameters say fixed; the piece round it passes something that varies."""
+        target = problem(native, model=composite(native, FIXED, how="cut"))
+        assert target.differentiable is True
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(native.raised, match="belongs to a ForeignModel whose param"):
+                short = {"draws": 10, "steps" if engine is VIEngine else "warmup": 10}
+                engine(target).run(**short)
+
+    def test_the_refusal_s_advice_can_be_followed(self, native: Native) -> None:
+        free = Parameter("value", st.uniform(0, 1))
+        target = problem(native, model=composite(native, free))
+        assert target.differentiable is False
+        with pytest.raises(EngineError) as caught:
+            NUTSEngine(target)
+        assert "model.background.foreign" in str(caught.value)
+        assert "fixed=True on every Parameter of a ForeignModel" in str(caught.value)
+        assert problem(native, model=composite(native, FIXED)).differentiable is True
+        assert problem(native, model=composite(native, free, **SLOPE)).differentiable is True
+
+    def test_it_is_let_go_where_no_gradient_is_asked(self, native: Native) -> None:
+        """The same model in a second problem, freed: nothing holds it to a first value."""
+        model = composite(native, FIXED, how="cut")
+        assert problem(native, model=model).differentiable is True
+        inner = model.background
+        inner.demote_parameter("value")
+        inner.promote_buffer("value", prior=st.uniform(0, 1))
+        target = problem(native, model=model)
+        assert target.differentiable is False
+        for norm in (0.6, 0.9):
+            assert np.isfinite(target.log_prob([norm]))
+
+    @pytest.mark.parametrize("fixed", [True, False])
+    def test_a_derived_parameter_varies_if_what_it_is_made_of_does(
+        self, native: Native, fixed: bool
+    ) -> None:
+        """``base`` is not itself an argument, so only the derived one can tell."""
+        base = (
+            Parameter("base", value=0.7, fixed=True)
+            if fixed
+            else Parameter("base", st.uniform(0.5, 1.0))
+        )
+
+        class Derives(native.module.ForeignModel):
+            def register_parameter(self, parameter: Parameter) -> None:
+                super().register_parameter(base)
+                super().register_parameter(parameter)
+
+        model = Derives(level, output=GRID, parameters=[Parameter("value", Derived("2 * base"))])
+        assert model.DIFFERENTIABLE is fixed
+        target = problem(native, native.module.CalibrationScale(FREE, label="gain"), model=model)
+        assert target.differentiable is fixed
+        assert bool(target.underivable_functions) is not fixed
+
+
+# -- what the flag does not count, and what it asks again ---------------------------------------
+
+
+def holder(native: Native, **members: Any) -> Any:
+    kind = type("Holder", (native.module.CalibrationScale,), members)
+    return kind(FREE, label="gain")
+
+
+def test_a_default_that_was_replaced_does_not_refuse_the_problem(native: Native) -> None:
+    bare = native.module.ForeignFunction(level, ["value"])
+    sloped = native.module.ForeignFunction(level, ["value"], **SLOPE)
+    base = type(holder(native, routine=bare))
+    assert problem(native, base(FREE, label="gain")).differentiable is False
+    for replacement in (sloped, None):
+        assert problem(
+            native, type("Child", (base,), {"routine": replacement})(FREE)
+        ).differentiable
+        own = base(FREE, label="gain")
+        own.routine = replacement
+        assert problem(native, own).differentiable is True
+
+
+def test_a_registry_or_a_project_does_not_spread_the_flag(native: Native) -> None:
+    clean = holder(native, made=[])
+    other = type(clean)(FREE, label="gain")
+    clean.project = type("Project", (), {"__init__": lambda self: None})()
+    clean.project.steps = [clean, other]
+    type(clean).made.extend([clean, other])
+    other.routine = native.module.ForeignFunction(level, ["value"])
+    assert problem(native, clean).differentiable is True
+    assert problem(native, other).differentiable is False
+
+
+class TestARoutineBuiltLater:
+    @staticmethod
+    def memoised(native: Native, **kwargs: Any) -> Any:
+        class Memo(native.module.CalibrationScale):
+            routine: Any = None
+
+            def _made(self) -> None:
+                if self.routine is None:
+                    self.routine = native.module.ForeignFunction(level, ["value"], **kwargs)
+
+            def apply(self, samples: Any, values: Any) -> Any:
+                self._made()
+                return super().apply(samples, values)
+
+        return Memo(FREE, label="gain")
+
+    def test_the_engines_ask_again(self, native: Native) -> None:
+        target = problem(native, self.memoised(native))
+        assert target.differentiable is True, "the walk at composition came before the evaluation"
+        for engine in (NUTSEngine, VIEngine):
+            with pytest.raises(EngineError, match=r"default\.instrument\.gain\.routine"):
+                engine(target)
+        with pytest.raises(EngineError, match=r"gain\.routine"):
+            optimise(target, method="map")
+        assert optimise(target, starts=1).route == "scipy"
+
+    def test_and_accept_one_with_a_derivative(self, native: Native) -> None:
+        NUTSEngine(problem(native, self.memoised(native, **SLOPE)))
+
+    def test_capabilities_given_by_hand_still_overrule_it(self, native: Native) -> None:
+        built = problem(native)
+        likelihood = Likelihood(GaussianFamily(), native.module.IndependentNoise())
+        data = Dataset(observed(), Instrument([self.memoised(native)]), likelihood=likelihood)
+        NUTSEngine(FittingProblem(line(native), [data], seed=1, capabilities=built.capabilities))
+
+
+def test_the_caller_s_own_precision_sets_the_tolerance(native: Native) -> None:
+    """Both backends cast to float64 on the way in, which hides where a value came from."""
+    grid = native.asarray(GRID.copy())
+    single = native.asarray(np.array(0.1, dtype=np.float32))
+    for first, second in [(0.1, single), (single, 0.1)]:
+        call = native.module.ForeignFunction(level, ["value"], fixed_arguments=True)
+        call(grid, {"value": first})
+        native.jit(lambda value, call=call: call(grid, {"value": value}))(second)
+    call = native.module.ForeignFunction(level, ["value"], fixed_arguments=True)
+    call(grid, {"value": 0.1})
+    with pytest.raises(TransformationError, match="'value' changed"):
+        call(grid, {"value": float(np.float32(0.1))})
+    call(grid, {"value": single})
+    with pytest.raises(TransformationError, match="'value' changed"):
+        call(grid, {"value": float(np.float32(0.1))})
+
+
+def test_a_moving_grid_that_was_cut_from_the_graph_warns(native: Native) -> None:
+    """The one gradient that ``fixed_arguments=True`` can lose without an error."""
+
+    class Shift(native.module.CalibrationScale):
+        def __init__(self) -> None:
+            super().__init__(FREE, label="gain")
+            self.routine = native.module.ForeignFunction(
+                lambda grid, value: value * grid, ["value"], version="1", fixed_arguments=True
+            )
+
+        def apply_flux(self, flux: Any, grid: Any, values: Any) -> Any:
+            moved = native.cut(grid * self.context(values)["scale"])
+            return flux * self.routine(moved, {"value": 1.0}), grid
+
+        def apply(self, samples: Any, values: Any) -> Any:
+            moved = native.asarray(samples.spectral_axis.values * self.context(values)["scale"])
+            factor = np.asarray(self.routine(moved, {"value": 1.0}))
+            return samples.with_values(np.asarray(samples.values) * factor)
+
+    engine = NUTSEngine(problem(native, Shift()))
+    with pytest.warns(UserWarning, match="more than 64 different grids") as caught:
+        engine.run(draws=20, warmup=20, chains=1)
+    assert len([w for w in caught if "different grids" in str(w.message)]) == 1

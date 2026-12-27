@@ -1180,11 +1180,24 @@ joint noise group) and its second the path within it, as
 present only where there is one, and `"fixed_arguments": true` appears in a
 function's own record only where declared. `PROVENANCE_SCHEMA_VERSION` therefore
 stays 12: the hashes of a problem with no foreign function, and of one whose
-models hold theirs directly, are byte for byte what they were
+models hold theirs directly and nowhere else, are byte for byte what they were
 (`tests/results/test_foreign_provenance.py` pins values computed before the
-change). The hashes of a problem with one in a step, a likelihood or a helper
-object do move, which is the correction, and no release has written any.
+change, and W8.0's own recipe for the models). Two kinds of direct holding are
+excepted, because reading them would run the user's code: a mapping of a class that
+is not built on Python's own (its functions are found through its attributes, or not
+at all), and a mapping whose keys are objects of the user's own class, or
+enumeration members with a `__str__` of their own, which are named by their position
+or as `Class.MEMBER`. The hashes of a problem with a function in a step, a
+likelihood or a helper object, in a class attribute or in a method's closure do
+move, which is the correction. No release has written any of these.
 `lowering.md` §8.1 tabulates what is seen and what is not.
+
+**A record with a function in it is not always portable between Python versions.**
+The source hash is of whatever Python source the callable has, and that of a bare
+`ctypes` handle is a class inside Python's own `ctypes` module, which 3.12 and 3.13
+write differently: such a problem has one hash on 3.12 and another on 3.13 and
+3.14, and an artefact cached under the one is not found under the other. This is so
+since W8.0. A Python function round the handle, with a `version=`, does not have it.
 
 **The start's kind, and the constant is now 11** *(Amended W7.12,
 2026-10-07; decision-log row "The ensembles' default start")*. Since W7.12

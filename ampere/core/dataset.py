@@ -140,7 +140,14 @@ from .exceptions import (
     LoweringFallbackWarning,
     TransformationError,
 )
-from .foreign import ForeignFunction, held_foreign_functions, underivable_functions
+from .foreign import (
+    ForeignFunction,
+    held_foreign_functions,
+    hold_nested_arguments,
+    model_foreign_functions,
+    underivable_functions,
+    warn_unreadable,
+)
 from .likelihood import (
     DTYPE,
     GaussianFamily,
@@ -689,7 +696,7 @@ def declared_capabilities(
         # W8.20: a host callable with no derivative, however deep a piece holds it,
         # withdraws the piece's own claim.
         differentiable=all(
-            bool(part.DIFFERENTIABLE) and not underivable_functions({"": part})  # type: ignore[attr-defined]
+            bool(part.DIFFERENTIABLE) and not underivable_functions({"": part}, unreadable={})  # type: ignore[attr-defined]
             for part in parts
         ),
         batchable=all(bool(part.BATCHABLE) for part in parts),  # type: ignore[attr-defined]
@@ -2555,6 +2562,10 @@ class FittingProblem:
             if capabilities is None
             else capabilities
         )
+        #: Whether ``capabilities=`` was passed, and so overrules what the pieces hold.
+        self.capabilities_given = capabilities is not None
+        #: The objects already reported as unreadable by the walk (W8.20): once each.
+        self._unreadable: set[str] = set()
         if capabilities is None and self.capabilities.differentiable and self.underivable_functions:
             # What no capability part carries: a family, or a joint noise group (W8.20).
             self.capabilities = dataclasses.replace(self.capabilities, differentiable=False)
@@ -2563,6 +2574,10 @@ class FittingProblem:
                 f"capabilities must be a Capabilities record, got "
                 f"{type(self.capabilities).__name__}."
             )
+        if self.capabilities.backend != "reference":
+            taken_on_trust = capabilities is None and self.capabilities.differentiable
+            for roots in self._foreign_holders().values():
+                hold_nested_arguments(roots, taken_on_trust)
 
         self.reference_values: dict[str, Value] = (
             self._prior_median()
@@ -3155,10 +3170,28 @@ class FittingProblem:
         ``ampere_foreign_callables``. ``lowering.md`` §8.1 tabulates the holdings the
         walk behind it sees and the few it cannot.
         """
-        found = {
-            label: held_foreign_functions(roots) for label, roots in self._foreign_holders().items()
-        }
+        found: dict[str, dict[str, ForeignFunction]] = {}
+        unreadable: dict[str, dict[str, str]] = {}
+        for label, roots in self._foreign_holders().items():
+            missed = unreadable[label] = {}
+            found[label] = (
+                model_foreign_functions(self._compiled[label], unreadable=missed)
+                if label in self._compiled
+                else held_foreign_functions(roots, unreadable=missed)
+            )
+        self._report_unreadable(unreadable)
         return {label: functions for label, functions in found.items() if functions}
+
+    def _report_unreadable(self, unreadable: Mapping[str, Mapping[str, str]]) -> None:
+        """One warning for each object the walk could not read, however often it is walked."""
+        paths = {
+            f"{label}.{path}" if path else label: why
+            for label, missed in unreadable.items()
+            for path, why in missed.items()
+        }
+        new = {path: why for path, why in paths.items() if path not in self._unreadable}
+        self._unreadable.update(new)
+        warn_unreadable(new)
 
     @property
     def underivable_functions(self) -> dict[str, ForeignFunction]:
@@ -3168,11 +3201,14 @@ class FittingProblem:
         refuse it naming them. See
         :func:`~ampere.core.foreign.underivable_functions` for the ones left out.
         """
-        return {
-            f"{label}.{path}": function
-            for label, roots in self._foreign_holders().items()
-            for path, function in underivable_functions(roots).items()
-        }
+        found: dict[str, ForeignFunction] = {}
+        unreadable: dict[str, dict[str, str]] = {}
+        for label, roots in self._foreign_holders().items():
+            missed = unreadable[label] = {}
+            held = underivable_functions(roots, unreadable=missed)
+            found.update({f"{label}.{path}": function for path, function in held.items()})
+        self._report_unreadable(unreadable)
+        return found
 
     @property
     def foreign_part_names(self) -> tuple[str, ...]:

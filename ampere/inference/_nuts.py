@@ -110,6 +110,7 @@ from .engine import (
     _JITTER_SPREAD,
     DEFAULT_CACHE_SIZE,
     Engine,
+    _has_gradient,
     _kept,
     _non_differentiable_parts,
     _refuse_foreign_parts,
@@ -291,7 +292,7 @@ class NUTSEngine(Engine):
                 f"solver; or use a gradient-free engine (emcee, dynesty, zeus), which run every "
                 f"backend on the contract path."
             )
-        if not problem.differentiable:
+        if not _has_gradient(problem):
             raise EngineError(
                 f"{self.NAME} needs a differentiable problem, and this one declares "
                 f"differentiable=False. That flag is aggregated from what the models, instrument "

@@ -506,6 +506,53 @@ class TestFixedArguments:
         with pytest.raises(TransformationError, match="'norm' changed"):
             call(GRID, {"norm": 0.3 * (1 + 1e-12), "index": 1.0})
 
+    def test_the_first_call_s_precision_is_kept(self) -> None:
+        call = ForeignFunction(times, ["norm"], fixed_arguments=True)
+        call(GRID, {"norm": np.float32(0.1)})
+        call(GRID, {"norm": 0.1})
+
+    @pytest.mark.parametrize("first", [np.inf, -np.inf, np.nan, 1.0])
+    def test_a_value_that_is_not_finite_is_compared_exactly(self, first: float) -> None:
+        call = ForeignFunction(times, ["norm"], fixed_arguments=True)
+        for _ in range(2):
+            call(GRID, {"norm": first})
+        for other in {np.inf, -np.inf, 2.0} - {first}:
+            with pytest.raises(TransformationError, match="'norm' changed"):
+                call(GRID, {"norm": other})
+
+    def test_an_exact_zero_and_what_rounding_leaves_are_the_same(self) -> None:
+        left_over = 1.0 - 0.9 - 0.1
+        assert left_over != 0.0
+        for first, second in [(0.0, left_over), (left_over, 0.0)]:
+            call = ForeignFunction(times, ["norm"], fixed_arguments=True)
+            call(GRID, {"norm": first})
+            call(GRID, {"norm": second})
+            with pytest.raises(TransformationError, match="'norm' changed"):
+                call(GRID, {"norm": 1e-14})
+        # Between two small numbers it does not help: an argument may be of that size.
+        call = ForeignFunction(times, ["norm"], fixed_arguments=True)
+        call(GRID, {"norm": 1e-20})
+        with pytest.raises(TransformationError, match="'norm' changed"):
+            call(GRID, {"norm": 2e-20})
+
+    def test_grids_that_keep_changing_are_warned_about_once(self) -> None:
+        call = ForeignFunction(times, ["norm"], fixed_arguments=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            for n in range(64):
+                for _ in range(2):
+                    call(GRID + n, {"norm": 1.0})
+        with pytest.warns(UserWarning, match="ampere: .*more than 64 different grids") as caught:
+            for n in range(64, 200):
+                call(GRID + n, {"norm": 1.0})
+        assert len(caught) == 1
+        assert "gradient" in str(caught[0].message)
+        plain = ForeignFunction(times, ["norm"])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            for n in range(200):
+                plain(GRID + n, {"norm": 1.0})
+
     def test_an_array_is_compared_element_by_element_and_by_shape(self) -> None:
         call = ForeignFunction(weights, ["coefficients"], fixed_arguments=True)
         call(GRID, {"coefficients": np.array([1e12, 1.0])})

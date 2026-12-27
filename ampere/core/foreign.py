@@ -23,15 +23,24 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import dataclasses
+import datetime
+import decimal
 import dis
+import enum
+import fractions
 import functools
+import gc
 import hashlib
 import heapq
 import inspect
 import itertools
 import json
 import math
+import pathlib
+import sys
 import types
+import uuid
 import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any, ClassVar
@@ -48,7 +57,10 @@ __all__ = [
     "callable_identity",
     "foreign_callables",
     "held_foreign_functions",
+    "hold_nested_arguments",
+    "model_foreign_functions",
     "underivable_functions",
+    "warn_unreadable",
 ]
 
 #: The one string ``jacobian=`` accepts: forward differences with an explicit step.
@@ -58,6 +70,13 @@ FINITE_DIFFERENCE = "finite-difference"
 #: How many units in the last place a fixed argument may differ by between two
 #: calls: what the same arithmetic gives compiled and uncompiled, and no more.
 _FIXED_ULPS = 64
+#: What the same arithmetic may leave where the other call has an exact zero (1 - 0.9 - 0.1).
+_FIXED_ZERO = 1e-15
+#: How many grids a function with fixed arguments may be called on before it says so. A grid
+#: for each channel and each prediction is a handful; one that follows a parameter is a new
+#: one at every evaluation.
+_FIXED_GRIDS = 64
+_PRECISION = {"float16": 2.0**-10, "bfloat16": 2.0**-7, "float32": 2.0**-23}
 
 
 class ForeignDerivativeError(TransformationError):
@@ -225,8 +244,17 @@ class ForeignFunction:
         checked as the fit runs. The first call's arguments are kept, and a later
         call with others raises :class:`~ampere.core.TransformationError` (a
         gradient asked of it raises :class:`ForeignDerivativeError`), so a fit at
-        another fixed value needs a function of its own. The grid is not
-        compared: it may differ between channels, and has no derivative anyway.
+        another fixed value needs a function of its own. Values that differ only by
+        rounding are the same, in the coarser of the two calls' dtypes, and so
+        are an exact zero and anything below 1e-15.
+
+        **The grid is not covered.** It may differ between channels. If it follows
+        a fitted parameter, a gradient with respect to it raises; but if your code
+        cuts it from the graph first (``detach``, ``stop_gradient``, a numpy
+        copy), that gradient is missing and nothing raises. A function called on more
+        than 64 different grids warns, once. Pass such a parameter as an argument,
+        with a *jacobian*, instead.
+
         A :class:`~ampere.core.ForeignModel` works this out from its parameters
         and does not take it.
 
@@ -297,8 +325,12 @@ class ForeignFunction:
         #: The arguments already warned about in :meth:`_unresponsive`: once each.
         self._flat: set[str] = set()
         self.fixed_arguments = bool(fixed_arguments)
+        #: Set by :meth:`hold_arguments`: the same check, on a ``ForeignModel``'s word.
+        self._held_fixed = False
         #: Each argument as :meth:`_check_fixed` first saw it, and its dtype's precision.
         self._first: dict[str, tuple[np.ndarray, float]] = {}
+        #: A digest of each grid seen, until there are too many: see :meth:`_check_grid`.
+        self._grids: set[bytes] | None = set()
         self._identity = callable_identity(fn, version=version)
         self._jacobian_identity: Any = (
             callable_identity(jacobian, version=version) if callable(jacobian) else jacobian
@@ -387,32 +419,81 @@ class ForeignFunction:
     # not mapped (jax's vmap_method="expand_dims"). *ndims* are the unbatched
     # ranks, grid first, which is how many of the axes are the call's own.
 
-    def host_values(self, ndims: Sequence[int], grid: Any, *values: Any) -> np.ndarray:
-        """The output, float64, over whatever leading batch axes the arrays carry."""
-        if self.fixed_arguments:
-            self._check_fixed(ndims, values)
+    def host_values(
+        self,
+        ndims: Sequence[int],
+        grid: Any,
+        *values: Any,
+        given: Sequence[float] | None = None,
+    ) -> np.ndarray:
+        """The output, float64, over whatever leading batch axes the arrays carry.
+
+        *given* is :meth:`precisions` of the values as the caller passed them.
+        """
+        if self.fixed_arguments or self._held_fixed:
+            self._check_fixed(ndims, values, given)
+            self._check_grid(ndims, grid)
         lead, grids, shared, stacks = self._unstack(ndims, grid, values)
         result = self._rows(grids, shared, stacks)
         return result.reshape(lead + result.shape[1:])
 
-    def _check_fixed(self, ndims: Sequence[int], values: Sequence[Any]) -> None:
-        """Refuse a call whose arguments are not the first call's, whatever the batch axes."""
-        for name, value, rank in zip(self.arguments, values, ndims[1:], strict=True):
-            array = np.asarray(value)
+    def hold_arguments(self, held: bool) -> None:
+        """Start, or stop, holding every call to the first one's arguments, as declared ones are.
+
+        For a function whose arguments are fixed by the declarations of the
+        ``ForeignModel`` it belongs to, where another piece makes the calls
+        (:func:`hold_nested_arguments`). It is no part of :meth:`describe`.
+        """
+        self._held_fixed = held
+        if held:
+            self._first.clear()
+
+    @staticmethod
+    def precisions(values: Sequence[Any]) -> tuple[float, ...]:
+        """How coarse each value's own dtype is, for a backend to ask before it casts them."""
+        kinds = (str(getattr(value, "dtype", "")).rpartition(".")[2] for value in values)
+        return tuple(_PRECISION.get(kind, 2.0**-52) for kind in kinds)
+
+    def _check_fixed(
+        self, ndims: Sequence[int], values: Sequence[Any], given: Sequence[float] | None
+    ) -> None:
+        """Refuse a call whose arguments are not the first call's, whatever the batch axes.
+
+        Finite values may differ by rounding, in the coarser of the two precisions they
+        came in (*given*, before a backend's cast); infinities and NaN may not differ at all.
+        """
+        arrays = [np.asarray(value) for value in values]
+        cast = self.precisions(arrays)
+        coarse = [max(pair) for pair in zip(given or cast, cast, strict=True)]
+        for name, array, rank, mine in zip(self.arguments, arrays, ndims[1:], coarse, strict=True):
             if not array.size:
                 continue
-            precision = float(np.finfo(array.dtype).eps) if array.dtype.kind == "f" else 0.0
             rows = array.astype(np.float64).reshape((-1, *array.shape[array.ndim - int(rank) :]))
             # setdefault, because a callback may arrive on more than one thread.
-            first, kept = self._first.setdefault(name, (rows[0].copy(), precision))
+            first, kept = self._first.setdefault(name, (rows[0].copy(), mine))
             same = rows.shape[1:] == first.shape
             if same:
-                with np.errstate(invalid="ignore"):
-                    slack = _FIXED_ULPS * max(precision, kept) * np.abs(first)
-                    near = np.abs(rows - first) <= slack
-                same = bool(np.all(near | (rows == first) | (np.isnan(rows) & np.isnan(first))))
+                finite = np.isfinite(rows) & np.isfinite(first)
+                with np.errstate(invalid="ignore", over="ignore"):
+                    apart = np.abs(rows - first)
+                    near = apart <= _FIXED_ULPS * max(mine, kept) * np.abs(first)
+                    zero = ((rows == 0.0) | (first == 0.0)) & (apart <= _FIXED_ZERO)
+                equal = (rows == first) | (np.isnan(rows) & np.isnan(first))
+                same = bool(np.all(equal | (finite & (near | zero))))
             if not same:
                 raise TransformationError(self.argument_moved(name, first, rows))
+
+    def _check_grid(self, ndims: Sequence[int], grid: Any) -> None:
+        """Warn, once, where the grid keeps changing: nothing else would show it."""
+        if self._grids is None:
+            return
+        points = np.asarray(grid, dtype=np.float64)
+        for row in points.reshape((-1, *points.shape[points.ndim - int(ndims[0]) :])):
+            self._grids.add(hashlib.blake2b(row.tobytes(), digest_size=16).digest())
+            if len(self._grids) > _FIXED_GRIDS:
+                self._grids = None
+                warnings.warn(self.grid_moving(), UserWarning, stacklevel=2)
+                return
 
     def host_jacobian(
         self, ndims: Sequence[int], active: Sequence[bool], output: Any, grid: Any, *values: Any
@@ -703,6 +784,15 @@ class ForeignFunction:
     def argument_moved(self, name: str, first: np.ndarray, rows: np.ndarray) -> str:
         """Why a call that breaks ``fixed_arguments=True`` is refused."""
         seen = np.unique(rows, axis=0)[:3].tolist()
+        if not self.fixed_arguments:
+            return (
+                f"ampere: {self!r} belongs to a ForeignModel whose parameters are all held fixed, "
+                f"inside another piece, and it was called with another {name!r}: it was "
+                f"{first.tolist()!r} at the first call and is now among {seen!r}. The problem was "
+                f"taken as differentiable because those parameters are fixed, and this routine's "
+                f"derivative would be missing from the fit. If {name!r} varies, give that "
+                f"ForeignModel a jacobian=, or a prior on the parameter and a gradient-free engine."
+            )
         return (
             f"ampere: {self!r} was declared fixed_arguments=True, and its argument {name!r} "
             f"changed: it was {first.tolist()!r} at the first call and is now among {seen!r}. The "
@@ -710,6 +800,18 @@ class ForeignFunction:
             f"which would be missing from the fit. If {name!r} varies, drop fixed_arguments and "
             f"pass jacobian=, or use a gradient-free engine; if this is another fit at another "
             f"fixed value, build a ForeignFunction for it."
+        )
+
+    def grid_moving(self) -> str:
+        """What a grid that is a new one at every call may mean."""
+        return (
+            f"ampere: {self!r} has fixed arguments, and has now been called on more than "
+            f"{_FIXED_GRIDS} different grids. If its grid follows a fitted parameter (a redshift, "
+            f"say) and was cut from the graph (detach, stop_gradient, a numpy copy), that part of "
+            f"the gradient is silently missing, and a gradient-based fit is wrong. Pass the "
+            f"parameter as an argument with a jacobian= and shift the grid inside the callable, or "
+            f"use a gradient-free engine. If the grids are only many channels or predictions, "
+            f"nothing is wrong."
         )
 
     def no_jacobian(self) -> str:
@@ -724,7 +826,7 @@ class ForeignFunction:
             f"{self!r} has no derivative: it is a host callable and no Jacobian was declared. "
             f"Pass jacobian= (a callable, or {FINITE_DIFFERENCE!r} with an explicit step=), or "
             f"use a gradient-free engine. If every argument is held fixed, declare "
-            f"fixed_arguments=True."
+            f"fixed_arguments=True, or, on a ForeignModel, every parameter fixed=True."
         )
 
     def no_second_derivative(self) -> str:
@@ -750,27 +852,151 @@ class ForeignFunction:
 #: Libraries whose arrays and classes are never looked into: none of them can hold a routine of
 #: the user's except in an attribute of an instance, which is walked like any other.
 _LIBRARIES = frozenset({"astropy", "jax", "jaxlib", "numpy", "pandas", "scipy", "torch", "xarray"})
-_ATOMS = (str, bytes, bytearray, bool, int, float, complex, type, types.ModuleType, type(None))
-_PLAIN_KEYS = (str, bool, int, float, type(None))
+_ATOMS = (
+    *(str, bytes, bytearray, bool, int, float, complex, type(None)),
+    *(types.ModuleType, types.CodeType, types.MemberDescriptorType, types.GetSetDescriptorType),
+)
+#: Mapping keys whose text says the same in every process, if their own class did not write it.
+_TEXT_KEYS = (
+    *(str, bytes, bool, int, float, complex, type(None), np.generic, enum.Enum, uuid.UUID),
+    *(datetime.date, datetime.time, datetime.timedelta, decimal.Decimal, fractions.Fraction),
+    pathlib.PurePath,
+)
+#: Python's own class attributes, and the methods that make, copy or print an object rather
+#: than compute with it: a routine named only there is not one the finished object runs.
+_UNREAD_DUNDERS = frozenset(
+    f"__{name}__"
+    for name in (
+        "abstractmethods annotate annotate_func annotations annotations_cache class_getitem copy "
+        "dataclass_fields dataclass_params deepcopy del dict dir doc firstlineno getnewargs "
+        "getnewargs_ex getstate init init_subclass match_args module new orig_bases parameters "
+        "post_init qualname reduce reduce_ex replace repr set_name setstate sizeof slots "
+        "static_attributes str subclasshook type_params weakref"
+    ).split()
+)
+#: The commonest things that hold nothing, and the containers that hold only their items.
+_QUICK = frozenset({str, bytes, bool, int, float, complex, type(None)})
+_CONTAINERS = frozenset({dict, list, tuple, set, frozenset, collections.deque})
+_DICT_VIEWS = (type({}.keys()), type({}.values()), type({}.items()))
+_BOUND_BUILTINS = (types.BuiltinMethodType, types.MethodWrapperType)
+#: Objects that are ways of calling something, and not a place where things are kept.
+_CALLS = (
+    *(types.FunctionType, types.MethodType, *_BOUND_BUILTINS, functools.partial, type),
+    *(staticmethod, classmethod, property, functools.cached_property),
+)
+
+
+# The walk runs none of the user's code. An isinstance test asks an object for its __class__,
+# getattr reaches __getattr__ and properties, and iterating or printing one calls its methods;
+# any of these can raise, load a file, or answer differently the second time. So the objects are
+# read through type() and Python's own descriptors, which a class cannot override.
+
+
+def _mro(cls: type) -> tuple[type, ...]:
+    return type.__dict__["__mro__"].__get__(cls)
+
+
+def _namespace(cls: type) -> Mapping[str, Any]:
+    """A class's own dictionary, whatever its metaclass says."""
+    return type.__dict__["__dict__"].__get__(cls)
+
+
+def _field(owner: type, name: str, obj: Any) -> Any:
+    """A built-in type's own attribute *name* of *obj*, whatever a subclass put over it."""
+    return owner.__dict__[name].__get__(obj)
+
+
+def _module(cls: type) -> str:
+    """The top-level package *cls* says it is from."""
+    named = _namespace(cls).get("__module__")
+    if named is None:  # a class written in C keeps it in its name
+        named = type.__dict__["__module__"].__get__(cls)
+    return named.partition(".")[0] if type(named) is str else ""
 
 
 def _library(cls: type) -> bool:
-    return cls.__module__.partition(".")[0] in _LIBRARIES
+    return _module(cls) in _LIBRARIES
+
+
+def _defines(cls: type, name: str) -> bool:
+    return any(name in _namespace(base) for base in _mro(cls))
+
+
+def _instance_dict(obj: Any) -> Mapping[str, Any]:
+    """The attributes stored on *obj* itself; empty for one that has no dictionary."""
+    for cls in _mro(type(obj)):
+        stored = _namespace(cls).get("__dict__")
+        if type(stored) in (types.GetSetDescriptorType, types.MemberDescriptorType):
+            return _raw_mapping(stored.__get__(obj)) or {}
+    return {}
+
+
+def _raw_mapping(obj: Any) -> dict[Any, Any] | None:
+    """The dictionary a mapping keeps its items in, or None where it is not one of Python's own.
+
+    A mapping class of a library's or the user's may make each value on request
+    (an open ``.npz`` reads an array from the disk), so those are not iterated.
+    """
+    kind = type(obj)
+    if issubclass(kind, dict):
+        return obj
+    if kind is types.MappingProxyType:
+        return _raw_mapping(gc.get_referents(obj)[0])
+    if _is(kind, (collections.UserDict,)):
+        return _raw_mapping(_instance_dict(obj).get("data"))
+    if _is(kind, (collections.ChainMap,)):
+        merged: dict[Any, Any] = {}
+        for layer in reversed(_instance_dict(obj).get("maps", [])):
+            kept = _raw_mapping(layer)
+            if kept is None:
+                return None
+            merged.update(list(dict.items(kept)))
+        return merged
+    return None
+
+
+def _prints_itself(cls: type, method: str) -> bool:
+    """Whether *cls*'s text comes from Python or a library, and not from the user's code."""
+    found = next((space[method] for c in _mro(cls) if method in (space := _namespace(c))), None)
+    if type(found) is types.FunctionType:
+        written = str(found.__globals__.get("__name__", "")).partition(".")[0]
+        return written in _LIBRARIES or written in sys.stdlib_module_names
+    if found is object.__str__:
+        return _prints_itself(cls, "__repr__")
+    return type(found) is types.WrapperDescriptorType
 
 
 def _key(key: Any, position: int) -> str:
     """A mapping key as a path segment: its text where that is the same in every process."""
-    plain = all(isinstance(k, _PLAIN_KEYS) for k in (key if isinstance(key, tuple) else (key,)))
-    return str(key) if plain else f"[{position}]"
+
+    def stable(item: Any, method: str) -> bool:
+        if type(item) is tuple:
+            return all(stable(member, "__repr__") for member in item)
+        return issubclass(type(item), _TEXT_KEYS) and _prints_itself(type(item), method)
+
+    if type(key) is str:
+        return key
+    with contextlib.suppress(Exception):
+        if stable(key, "__str__"):
+            return str(key)
+        if issubclass(type(key), enum.Enum):
+            return f"{_field(type, '__name__', type(key))}.{_instance_dict(key)['_name_']}"
+    return f"[{position}]"
+
+
+def _codes(function: types.FunctionType) -> list[types.CodeType]:
+    """*function*'s code and that of every function written inside it."""
+    codes = [function.__code__]
+    for code in codes:  # which grows as it is read
+        codes.extend(const for const in code.co_consts if isinstance(const, types.CodeType))
+    return codes
 
 
 def _named_globals(function: types.FunctionType) -> Iterator[tuple[str, ForeignFunction]]:
     """The module-level foreign functions *function*'s own code names, inner functions included."""
-    codes, names = [function.__code__], function.__globals__
-    while codes:
-        code = codes.pop()
-        codes.extend(const for const in code.co_consts if isinstance(const, types.CodeType))
-        held = [name for name in code.co_names if isinstance(names.get(name), ForeignFunction)]
+    names = function.__globals__
+    for code in _codes(function):
+        held = [n for n in code.co_names if issubclass(type(dict.get(names, n)), ForeignFunction)]
         if held:  # co_names holds attribute names too, so ask the instructions
             read = {
                 i.argval for i in dis.get_instructions(code) if i.opname.startswith("LOAD_GLOBAL")
@@ -778,113 +1004,297 @@ def _named_globals(function: types.FunctionType) -> Iterator[tuple[str, ForeignF
             yield from ((name, names[name]) for name in held if name in read)
 
 
-def _held(obj: Any) -> Iterator[tuple[str, Any]]:
-    """What *obj* holds, one level down, by name.
+def _function_of(value: Any) -> Any:
+    """The Python function behind a method, or None."""
+    if issubclass(type(value), (staticmethod, classmethod)):
+        value = _field(
+            staticmethod if issubclass(type(value), staticmethod) else classmethod,
+            "__func__",
+            value,
+        )
+    elif issubclass(type(value), property):
+        value = _field(property, "fget", value)
+    return value if type(value) is types.FunctionType else None
 
-    Reads and runs nothing of the user's but a mapping's own iteration.
+
+def _plain_data(value: Any) -> bool:
+    """A built-in container of numbers and text, or a numeric array: nothing to look into.
+
+    Only a short cut, for a piece that keeps a large table as tuples or small arrays.
     """
-    if isinstance(obj, np.ndarray):
-        if obj.dtype.hasobject:
-            yield from ((str(index), item) for index, item in enumerate(obj.flat))
+    kind = type(value)
+    if kind is np.ndarray:
+        return not value.dtype.hasobject
+    if kind is dict:
+        return _QUICK.issuperset(map(type, value.values())) and _QUICK.issuperset(map(type, value))
+    return kind in _CONTAINERS and _QUICK.issuperset(map(type, value))
+
+
+def _is(kind: type, bases: tuple[type, ...]) -> bool:
+    """``issubclass`` by the real base classes, asking no metaclass."""
+    return any(base is wanted for base in _mro(kind) for wanted in bases)
+
+
+def _members(cls: type) -> list[tuple[str, Any, type, str]]:
+    """What an instance of *cls* finds on its class: name, value, the class it is on, and why.
+
+    One value for each name, the one attribute lookup finds, so a default that a
+    subclass replaced does not count. A base class's version is still used where
+    the method over it calls it, by ``super()`` or by the base's name; it is
+    listed too, and the last item is the name that led to it.
+    """
+    spaces = [(base, _namespace(base)) for base in _mro(cls)]
+    while spaces and (_module(spaces[-1][0]) == "builtins" or _library(spaces[-1][0])):
+        spaces.pop()
+    first: dict[str, int] = {}
+    for index, (_, space) in enumerate(spaces):
+        for name in list(space):
+            first.setdefault(name, index)
+    chosen = [(index, name, name) for name, index in first.items() if name not in _UNREAD_DUNDERS]
+    listed = {(index, name) for index, name, _ in chosen}
+    members = []
+    for index, name, why in chosen:  # which grows as it is read
+        base, space = spaces[index]
+        value = space[name]
+        if _module(base) != "builtins" and not _library(base):
+            members.append((name, value, base, why))
+        function = _function_of(value)
+        if function is None:
+            continue
+        called = {used for code in _codes(function) for used in code.co_names}
+        for used in sorted((called & first.keys()) - _UNREAD_DUNDERS):
+            above = range(index + 1, len(spaces))
+            if "super" not in called:
+                above = [n for n in above if _field(type, "__name__", spaces[n][0]) in called]
+            above = range(above[0], len(spaces)) if above else above
+            later = next((n for n in above if used in spaces[n][1]), None)
+            if later is not None and (later, used) not in listed:
+                listed.add((later, used))
+                chosen.append((later, used, why))
+    return members
+
+
+def _held(obj: Any, members: Callable[[type], Any]) -> Iterator[tuple[str, Any, type | None]]:
+    """What *obj* holds, one level down: a name, the value, and the class it is on if on one."""
+    kind = type(obj)
+    if issubclass(kind, np.ndarray):
+        if np.ndarray.dtype.__get__(obj).hasobject:
+            items = np.ndarray.flat.__get__(obj)
+            yield from ((str(index), item, None) for index, item in enumerate(items))
         return
-    if isinstance(obj, Mapping):
-        try:
-            items = list(obj.items())
-        except Exception:  # a lazy mapping that cannot be read now: its attributes still are
-            items = []
-        yield from ((_key(key, index), item) for index, (key, item) in enumerate(items))
-    elif isinstance(obj, (list, tuple, collections.deque)):
-        yield from ((str(index), item) for index, item in enumerate(obj))
-    elif isinstance(obj, (set, frozenset)):
-        # No order that another process would share, so the members share a name.
-        yield from (("{}", item) for item in obj)
-    elif isinstance(obj, types.FunctionType):
-        yield from _named_globals(obj)
+    if issubclass(kind, type):
+        for name, value, owner, _ in members(obj):
+            yield name, value, owner
+        return
+    unwrapped = ()
+    stored = _raw_mapping(obj)
+    if stored is not None:
+        for index, (key, item) in enumerate(list(dict.items(stored))):
+            if type(item) not in _QUICK:
+                yield _key(key, index), item, None
+            if type(key) not in _QUICK:
+                yield f"key[{index}]", key, None
+        unwrapped = () if issubclass(kind, dict) else ("data", "maps")
+    elif kind is types.MappingProxyType:
+        yield "mapping", gc.get_referents(obj)[0], None
+    elif issubclass(kind, _DICT_VIEWS):
+        yield "mapping", gc.get_referents(obj)[0], None
+    for sequence in (list, tuple, collections.deque):
+        if issubclass(kind, sequence):
+            for index, item in enumerate(sequence.__iter__(obj)):
+                if type(item) not in _QUICK:
+                    yield str(index), item, None
+    for group in (set, frozenset):
+        if issubclass(kind, group):
+            # No order that another process would share, so the members share a name.
+            yield from (("{}", item, None) for item in group.__iter__(obj))
+    if kind in _CONTAINERS:
+        return
+    if kind is types.FunctionType:
+        yield from ((name, value, None) for name, value in _named_globals(obj))
         for name, cell in zip(obj.__code__.co_freevars, obj.__closure__ or (), strict=True):
             try:
-                yield name, cell.cell_contents
+                yield name, cell.cell_contents, None
             except ValueError:  # named, and not yet assigned
                 continue
-        yield from (("defaults", item) for item in obj.__defaults__ or ())
-        yield from (obj.__kwdefaults__ or {}).items()
-    elif isinstance(obj, types.MethodType):
-        yield "self", obj.__self__
-        yield "func", obj.__func__
-    elif isinstance(obj, functools.partial):
-        yield "func", obj.func
-        yield from ((str(index), item) for index, item in enumerate(obj.args))
-        yield from obj.keywords.items()
-    elif isinstance(obj, (staticmethod, classmethod)):
-        yield "func", obj.__func__
-    elif isinstance(obj, property):
-        yield from (("get", getter) for getter in (obj.fget,) if getter is not None)
-    attributes = getattr(obj, "__dict__", None)
-    if isinstance(attributes, Mapping):
-        named = [(str(name), value) for name, value in attributes.items()]
-        yield from sorted(named, key=lambda item: item[0])
-    if isinstance(obj, types.FunctionType):
+        yield from (("defaults", item, None) for item in obj.__defaults__ or ())
+        yield from ((name, item, None) for name, item in (obj.__kwdefaults__ or {}).items())
+    elif kind is types.MethodType:
+        yield "self", obj.__self__, None
+        yield "func", obj.__func__, None
+    elif kind in _BOUND_BUILTINS:
+        yield "self", obj.__self__, None
+    elif issubclass(kind, functools.partial):
+        yield "func", _field(functools.partial, "func", obj), None
+        for index, item in enumerate(_field(functools.partial, "args", obj)):
+            yield str(index), item, None
+        for name, item in _field(functools.partial, "keywords", obj).items():
+            yield name, item, None
+    elif issubclass(kind, (staticmethod, classmethod)):
+        owner = staticmethod if issubclass(kind, staticmethod) else classmethod
+        yield "func", _field(owner, "__func__", obj), None
+    elif issubclass(kind, property):
+        yield "get", _field(property, "fget", obj), None
+    attributes = _instance_dict(obj)
+    for index, (name, value) in enumerate(list(dict.items(attributes))):
+        if name not in unwrapped:
+            yield _key(name, index), value, None
+    if kind is types.FunctionType:
         return
-    for cls in type(obj).__mro__:
-        if cls.__module__ == "builtins" or _library(cls):
-            continue
-        for name, value in list(vars(cls).items()):
-            if isinstance(value, types.MemberDescriptorType):  # a slot, its name mangled or not
-                with contextlib.suppress(AttributeError):
-                    yield name, value.__get__(obj, cls)
-            elif not (name.startswith("__") and name.endswith("__")) or name == "__call__":
-                yield name, value
+    for name, value, owner, why in members(kind):
+        if type(value) is types.MemberDescriptorType:  # a slot, its name mangled or not
+            with contextlib.suppress(AttributeError):
+                yield name, value.__get__(obj, owner), None
+        elif (
+            why not in attributes
+            or _defines(type(value), "__set__")
+            or _defines(type(value), "__delete__")
+        ):
+            yield name, value, owner
 
 
-def held_foreign_functions(roots: Mapping[str, object]) -> dict[str, ForeignFunction]:
-    """Every :class:`ForeignFunction` the *roots* hold, at any depth, by where it is.
-
-    A path is the root's name, then the attributes, keys, positions and closure
-    variables that lead to the function, dotted; the empty root name adds
-    nothing. Each object is looked into once, by its least private and then
-    shortest path, so a cycle ends the walk and a cache filled during a run
-    does not rename what a public attribute already leads to.
-
-    **Seen**: attributes and ``__slots__``, lists, tuples, sets, deques, object
-    arrays and mappings, closures, default arguments, :func:`functools.partial`,
-    bound methods, wrappers with ``__wrapped__``, class attributes, and the
-    methods of a class defined where the function was. **Not seen**, because
-    nothing the piece holds leads there: a function reached through a module
-    global, built inside a method at each call, behind a weak reference, in a
-    generator, or inside a compiled object; and a routine called without a
-    :class:`ForeignFunction` round it. The table is ``lowering.md`` §8.1's.
-    """
+@functools.cache
+def _known_types() -> tuple[tuple[type, ...], tuple[type, ...], type]:
+    """What is never looked into, the pieces a problem is made of, and ``ForeignModel``."""
+    from .foreign_model import ForeignModel
+    from .kernels import Kernel
+    from .likelihood import ChannelCoupling, GPSolver, LikelihoodFamily, NoiseModel
     from .parameter import BufferSet, ParameterSet
+    from .transform import Model, Transformation
 
+    pieces = (Model, Transformation, NoiseModel, Kernel, LikelihoodFamily, GPSolver)
     closed = (*_ATOMS, np.generic, np.dtype, ParameterSet, BufferSet)
+    return closed, (*pieces, ChannelCoupling), ForeignModel
+
+
+@dataclasses.dataclass
+class _Found:
+    """What one walk brings back."""
+
+    #: The functions, by path; several where only a set's members tell the paths apart.
+    functions: dict[str, list[ForeignFunction]]
+    #: Every ``ForeignModel`` met, and whether it was one of the roots.
+    models: list[tuple[Any, bool]]
+    #: The objects that could not be read, by path, and why.
+    unreadable: dict[str, str]
+
+
+def _walk(roots: Mapping[str, object]) -> _Found:
+    closed, pieces, foreign_model = _known_types()
+    # Both for this walk only: a class can change between two.
+    members = functools.cache(_members)
+    is_a = functools.cache(_is)
+
+    def skipped(value: Any) -> bool:
+        kind = type(value)
+        if issubclass(kind, type):
+            return _library(value) or _module(value) in ("builtins", "ampere")
+        return is_a(kind, closed)
+
+    def array(value: Any) -> bool:
+        """A library's own array or table, whose contents are data. numpy's are read for objects."""
+        kind = type(value)
+        return _library(kind) and _defines(kind, "__array__") and not issubclass(kind, np.ndarray)
+
+    def leads_back(gate: Any, anchors: tuple[Any, ...]) -> bool:
+        """Whether *gate* holds a piece it was reached from, without going through another."""
+        wanted, looked, todo = {id(piece) for piece in anchors}, {id(gate): gate}, [gate]
+        while todo:
+            with contextlib.suppress(Exception):  # reported when the walk itself comes to it
+                for _, value, _ in _held(todo.pop(), members):
+                    if id(value) in wanted:
+                        return True
+                    if (
+                        id(value) in looked
+                        or skipped(value)
+                        or is_a(type(value), (*pieces, ForeignFunction))
+                        or array(value)
+                    ):
+                        continue
+                    looked[id(value)] = value
+                    todo.append(value)
+        return False
+
+    found = _Found({}, [], {})
     order = itertools.count()
-    queue: list[tuple[int, int, int, str, Any]] = [
-        (0, 0, next(order), name, root) for name, root in roots.items()
+    # Least private, then shortest, then by the path's own text, so that two walks agree in any
+    # two processes. The rest of an entry: the object, the classes whose attributes led here, the
+    # pieces passed through, and the first object after the last of them that keeps things.
+    queue: list[tuple[int, int, str, int, Any, tuple[type, ...], tuple[Any, ...], Any]] = [
+        (0, 0, name, next(order), root, (), (), None) for name, root in roots.items()
     ]
     seen: dict[int, Any] = {}  # the object too, so that no id is reused during the walk
-    found: dict[str, list[ForeignFunction]] = {}
+    back: dict[int, bool] = {}
     while queue:
-        private, depth, _, path, obj = heapq.heappop(queue)
-        if isinstance(obj, ForeignFunction):
-            if all(obj is not other for other in found.setdefault(path, [])):
-                found[path].append(obj)
+        private, depth, path, _, obj, owners, anchors, gate = heapq.heappop(queue)
+        kind = type(obj)
+        if id(obj) in seen:
             continue
-        if isinstance(obj, closed) or id(obj) in seen:
+        if issubclass(kind, ForeignFunction):
+            seen[id(obj)] = obj
+            found.functions.setdefault(path, []).append(obj)
             continue
+        if skipped(obj):
+            continue
+        # A class that keeps a list of its instances does not make each hold the others.
+        if owners and _is(obj if issubclass(kind, type) else kind, owners):
+            continue
+        if is_a(kind, pieces):
+            # Nor does a project that holds the piece make the piece hold the project's others.
+            if anchors and gate is not None:
+                if id(gate) not in back:
+                    back[id(gate)] = leads_back(gate, anchors)
+                if back[id(gate)]:
+                    continue
+            anchors, gate = (*anchors, obj), None
+        elif gate is None and not issubclass(kind, _CALLS):
+            gate = obj
         seen[id(obj)] = obj
-        if (
-            not isinstance(obj, np.ndarray)
-            and _library(type(obj))
-            and hasattr(type(obj), "__array__")
-        ):
+        if is_a(kind, (foreign_model,)):
+            found.models.append((obj, depth == 0))
+        if array(obj):
             continue
-        for name, value in _held(obj):
-            if isinstance(value, closed):
-                continue
-            hidden = private + name.startswith("_")
-            where = f"{path}.{name}" if path else name
-            heapq.heappush(queue, (hidden, depth + 1, next(order), where, value))
+        try:
+            for name, value, owner in _held(obj, members):
+                if skipped(value) or _plain_data(value):
+                    continue
+                entry = (
+                    private + name.startswith("_"),
+                    depth + 1,
+                    f"{path}.{name}" if path else name,
+                    next(order),
+                    value,
+                    owners if owner is None else (*owners, owner),
+                    anchors,
+                    gate,
+                )
+                heapq.heappush(queue, entry)
+        except Exception as error:
+            label = f"a {_field(type, '__name__', kind)}"
+            found.unreadable[path] = f"{label}, {type(error).__name__}"
+    return found
+
+
+def warn_unreadable(unreadable: Mapping[str, str]) -> None:
+    """Say, once for the lot, which objects the walk had to leave out."""
+    if not unreadable:
+        return
+    listed = "; ".join(f"{path or 'the object itself'} ({why})" for path, why in unreadable.items())
+    warnings.warn(
+        f"ampere: could not look for foreign functions inside {listed}. If one is held there, "
+        f"swapping its routine moves no hash, so a cached artefact could be served for the wrong "
+        f"one, and a gradient engine may not refuse it before it starts. Hold the "
+        f"ForeignFunction as an attribute of the piece that calls it, or give the piece a number "
+        f"that you change with the routine: self.register_buffer('routine_version', 2.0).",
+        UserWarning,
+        stacklevel=3,
+    )
+
+
+def _named(found: _Found) -> dict[str, ForeignFunction]:
+    """The functions by path, those that share one numbered by what they are."""
     named: dict[str, ForeignFunction] = {}
-    for path, functions in sorted(found.items()):
+    for path, functions in sorted(found.functions.items()):
         if len(functions) == 1:
             named[path] = functions[0]
             continue
@@ -893,37 +1303,136 @@ def held_foreign_functions(roots: Mapping[str, object]) -> dict[str, ForeignFunc
     return named
 
 
+def held_foreign_functions(
+    roots: Mapping[str, object], *, unreadable: dict[str, str] | None = None
+) -> dict[str, ForeignFunction]:
+    """Every :class:`ForeignFunction` the *roots* hold, at any depth, by where it is.
+
+    A path is the root's name, then the attributes, keys, positions and closure
+    variables that lead to the function, dotted; the empty root name adds
+    nothing. Each object, a function included, is recorded once, by its least
+    private and then shortest path, so a cycle ends the walk and a cache filled
+    during a run does not rename what a public attribute already leads to.
+
+    **The walk runs none of the user's code**: no ``__getattr__``, property,
+    iterator or ``__str__``. An object that cannot be read is left out and never
+    raises; it is put in *unreadable*, by path, or warned about where that is not
+    given.
+
+    **Seen**: attributes and ``__slots__``, lists, tuples, sets, deques, object
+    arrays and dictionaries (their keys too), closures, default arguments,
+    :func:`functools.partial`, bound methods, wrappers with ``__wrapped__``, a
+    held class, the class attributes and methods that attribute lookup would
+    find, and a module global that a method or a held function names itself.
+    **Not seen**: one reached through a second function's global, built inside a
+    method at each call, made on request by a mapping of the user's or a
+    library's, behind a weak reference, in a generator, or inside a compiled
+    object; and a routine called without a :class:`ForeignFunction` round it.
+    The table is ``lowering.md`` §8.1's.
+    """
+    found = _walk(roots)
+    if unreadable is None:
+        warn_unreadable(found.unreadable)
+    else:
+        unreadable.update(found.unreadable)
+    return _named(found)
+
+
+def _directly_held(owner: object) -> dict[str, ForeignFunction]:
+    """What W8.0 recorded of a model: its attributes, and the items of its containers."""
+    direct: dict[str, Any] = {}
+    for name, value in dict.items(_instance_dict(owner)):  # type: ignore[arg-type]
+        kind = type(value)
+        direct[name] = value
+        stored = _raw_mapping(value)
+        if stored is not None:
+            pairs = enumerate(list(dict.items(stored)))
+            direct.update({f"{name}.{_key(key, n)}": item for n, (key, item) in pairs})
+        elif issubclass(kind, (list, tuple)):
+            items = (list if issubclass(kind, list) else tuple).__iter__(value)
+            direct.update({f"{name}.{n}": item for n, item in enumerate(items)})
+    return {path: item for path, item in direct.items() if issubclass(type(item), ForeignFunction)}
+
+
+def model_foreign_functions(
+    model: object, *, unreadable: dict[str, str] | None = None
+) -> dict[str, ForeignFunction]:
+    """:func:`held_foreign_functions` of one model, with every direct holding named.
+
+    A function that a model holds directly in two places, itself or in a list,
+    tuple or dictionary, is recorded at both, as it was before the walk (W8.0), so
+    that the hashes of such a model are what they were.
+    """
+    found = held_foreign_functions({"": model}, unreadable=unreadable)
+    direct: dict[str, ForeignFunction] = {}
+    with contextlib.suppress(Exception):  # which the walk above has reported
+        direct = _directly_held(model)
+    named = {id(function) for function in direct.values()}
+    deeper = {path: function for path, function in found.items() if id(function) not in named}
+    return dict(sorted({**deeper, **direct}.items()))
+
+
 def foreign_callables(owner: object) -> dict[str, dict[str, Any]]:
     """Every :class:`ForeignFunction` *owner* holds, described, by where it is.
 
-    :func:`held_foreign_functions` of one object. What
+    :func:`model_foreign_functions`, as plain data. What
     :func:`~ampere.results.provenance.model_fingerprint` folds into a model's
     identity, so a native model with a foreign piece inside it is identified by
     that piece without its author writing a ``describe()``. A direct attribute is
     named by itself and an item of a container by ``attribute.key``, as before the
-    walk went deeper (W8.20).
+    walk went deeper (W8.20). What could not be read is reported by the problem's
+    own walk (:attr:`~ampere.core.FittingProblem.foreign_functions`), not here.
     """
-    return {
-        path: function.describe() for path, function in held_foreign_functions({"": owner}).items()
-    }
+    found = model_foreign_functions(owner, unreadable={})
+    return {path: function.describe() for path, function in found.items()}
 
 
-def underivable_functions(roots: Mapping[str, object]) -> dict[str, ForeignFunction]:
+def _settled(models: Sequence[tuple[Any, bool]], *, nested: bool = False) -> list[ForeignFunction]:
+    """The functions of those *models* whose own parameters are all held fixed."""
+    settled: list[ForeignFunction] = []
+    for model, root in models:
+        if not (nested and root):
+            with contextlib.suppress(Exception):  # an overridden property: not known to be fixed
+                settled.extend(model._foreign_held_fixed())
+    return settled
+
+
+def underivable_functions(
+    roots: Mapping[str, object], *, unreadable: dict[str, str] | None = None
+) -> dict[str, ForeignFunction]:
     """The foreign functions under *roots* that no gradient passes through, by where they are.
 
     One is enough to make the piece that holds it non-differentiable
     (``lowering.md`` §8.1). Left out: a function with a derivative on its own
     backend, one declared ``fixed_arguments=True``, and the one a
     :class:`~ampere.core.ForeignModel` calls when no free parameter of that model
-    reaches it, which the model works out for itself.
+    reaches it, which the model works out for itself, whether it is the problem's
+    model or a part of another piece.
     """
-    settled = {
-        id(function)
-        for root in roots.values()
-        for function in getattr(root, "_foreign_held_fixed", tuple)()
-    }
+    found = _walk(roots)
+    if unreadable is None:
+        warn_unreadable(found.unreadable)
+    else:
+        unreadable.update(found.unreadable)
+    settled = {id(function) for function in _settled(found.models)}
     return {
         path: function
-        for path, function in held_foreign_functions(roots).items()
+        for path, function in _named(found).items()
         if not (function.DIFFERENTIABLE or function.fixed_arguments or id(function) in settled)
     }
+
+
+def hold_nested_arguments(roots: Mapping[str, object], trusted: bool) -> None:
+    """Check from now on the calls of each all-fixed :class:`~ampere.core.ForeignModel` inside.
+
+    The parameters of a model that is part of another piece are not the problem's:
+    that piece decides what it is called with. So where a problem was taken as
+    differentiable on the word of those parameters (*trusted*), its function is held
+    to the first call's arguments, as ``fixed_arguments=True`` holds one (W8.20).
+    Any other is let go again, since a model may be in one problem after another.
+    """
+    models = _walk(roots).models
+    fixed = {id(function) for function in _settled(models, nested=True)}
+    for model, root in models:
+        if not root:
+            model.foreign.hold_arguments(trusted and id(model.foreign) in fixed)
