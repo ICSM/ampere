@@ -1,0 +1,191 @@
+"""``read_uvtable`` on synthetic files in the layout CASA's ``exportuvfits`` writes (W8.12).
+
+These run everywhere. The writer below reproduces, card for card, what CASA 6.4.4
+and 6.7.6 were seen to write (``test_uvtable_casa.py`` holds it to the real
+files where they are available): the reference channel in the middle of the band,
+two ``DATE`` parameters, ``BUNIT = 'UNCALIB'``, ``OBJECT = 'MULTI'``, one ``AIPS AN``
+table per observation and an ``AIPS FQ`` table whose ``SIDEBAND`` and ``CH WIDTH``
+depend on the telescope. The sky has CASA's sign, ``exp(+2 pi i (u x + v y))``.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import astropy.units as u
+import numpy as np
+import pytest
+from astropy.io import fits
+
+from ampere.interferometry import BinaryVisibilities, UVTableError, VisibilitySet, read_uvtable
+
+pytestmark = pytest.mark.filterwarnings("ignore:.*BUNIT")
+
+C = 299792458.0
+ARCSEC = np.pi / 180.0 / 3600.0
+OFFSET = (1.3, -0.5)  # arcsec, east and north
+#: AIPS code to the flux of a source of Stokes (1, 0.2, 0.1, 0.05) Jy in each product.
+PRODUCTS = {
+    **{-1: 1.05, -2: 0.95, -3: 0.2 + 0.1j, -4: 0.2 - 0.1j},
+    **{-5: 1.2, -6: 0.8, -7: 0.1 + 0.05j, -8: 0.1 - 0.05j},
+}
+ALMA_BAND = ((230.0e9, 230.5e9, 231.0e9, 231.5e9),)
+
+
+def write_casa(
+    path: Path,
+    windows: tuple[tuple[float, ...], ...] = ALMA_BAND,
+    *,
+    codes: tuple[int, ...] = (-5, -6),
+    telescope: str = "ALMA",
+    multisource: bool = True,
+    names: tuple[bytes, ...] = (b"A001", b"A002", b"A003", b"A004"),
+    pairs: tuple[tuple[int, int], ...] = ((1, 2), (1, 3), (1, 4), (2, 3), (2, 4), (3, 4)),
+    observations: int = 1,
+    origin: str = "casacore",
+    freqsel: tuple[int, ...] = (1,),
+    weights: np.ndarray | None = None,
+    tables: bool = True,
+) -> tuple[Path, np.ndarray, np.ndarray]:
+    """Write the file; return its path and ``(u, v)`` in metres of each group."""
+    bands = np.array(windows)
+    n_if, n_chan = bands.shape
+    rng = np.random.default_rng(8124)
+    times = 5
+    n = times * len(pairs)
+    first, second = np.tile(np.array(pairs), (times, 1)).T
+    um, vm = rng.uniform(-250.0, 250.0, (2, n))
+    um, vm = np.where(first == second, 0.0, um), np.where(first == second, 0.0, vm)
+    x, y = (o * ARCSEC for o in OFFSET)
+    cube = np.zeros((n, 1, 1, n_if, n_chan, len(codes), 3), dtype=np.float32)
+    turns = (um * x + vm * y)[:, None, None] * bands[None] / C
+    for s, code in enumerate(codes):
+        vis = PRODUCTS[code] * np.exp(2j * np.pi * turns)
+        cube[:, 0, 0, :, :, s, 0], cube[:, 0, 0, :, :, s, 1] = vis.real, vis.imag
+    cube[..., 2] = 25.0 if weights is None else weights
+
+    parameters: list[tuple[str, Any]] = [
+        ("UU", um / C),
+        ("VV", vm / C),
+        ("WW", np.zeros(n)),
+        ("DATE", np.full(n, 2459000.5)),
+        ("DATE", np.repeat(np.arange(times) / 128.0, len(pairs))),
+    ]
+    if max(max(pair) for pair in pairs) < 256:
+        parameters += [("BASELINE", 256.0 * first + second)]
+    else:
+        parameters += [("SUBARRAY", np.ones(n)), ("ANTENNA1", first), ("ANTENNA2", second)]
+    parameters += [("FREQSEL", np.resize(freqsel, n))]
+    if multisource:
+        parameters += [("SOURCE", np.ones(n)), ("INTTIM", np.full(n, 600.0))]
+    primary = fits.GroupsHDU(
+        fits.GroupData(
+            cube,
+            bitpix=-32,
+            parnames=[name for name, _ in parameters],
+            pardata=[np.asarray(values, dtype=np.float32) for _, values in parameters],
+        )
+    )
+    width = bands[0, 1] - bands[0, 0] if n_chan > 1 else 2.0e9
+    middle = n_chan // 2
+    axes = [
+        ("COMPLEX", 1.0, 1.0, 1.0),
+        ("STOKES", float(codes[0]), -1.0 if len(codes) > 1 else 1.0, 1.0),
+        ("FREQ", bands[0, middle], width, middle + 1.0),
+        *[(kind, 1.0 if kind == "IF" else 0.0, 1.0, 1.0) for kind in ("IF", "RA", "DEC")],
+    ]
+    for number, (kind, value, step, pixel) in enumerate(axes, start=2):
+        primary.header[f"CTYPE{number}"] = kind
+        primary.header[f"CRVAL{number}"] = value
+        primary.header[f"CDELT{number}"] = step
+        primary.header[f"CRPIX{number}"] = pixel
+        primary.header[f"CROTA{number}"] = 0.0
+    primary.header["BUNIT"] = "UNCALIB"
+    primary.header["OBJECT"] = "MULTI" if multisource else "field0"
+    primary.header["TELESCOP"] = primary.header["INSTRUME"] = telescope
+    primary.header["SPECSYS"] = "TOPOCENT"
+    primary.header["ORIGIN"] = origin
+    hdus = fits.HDUList([primary])
+    if tables:
+        hdus.append(_frequencies(bands, width, telescope, len(freqsel)))
+        hdus += [_antennas(names) for _ in range(observations)]
+        if multisource:
+            sources = [
+                fits.Column("ID. NO.", "1J", array=[1]),
+                fits.Column("SOURCE", "20A", array=np.array([b"field0".ljust(20)])),
+            ]
+            hdus.append(fits.BinTableHDU.from_columns(sources, name="AIPS SU"))
+    hdus.writeto(path)
+    return path, um, vm
+
+
+def _frequencies(bands: np.ndarray, width: float, telescope: str, setups: int) -> fits.BinTableHDU:
+    n_if, n_chan = bands.shape
+    middle = n_chan // 2
+    offsets = bands[:, middle] - bands[0, middle]
+    if telescope == "IRAM_PDB":
+        offsets = np.zeros(n_if)
+    if n_chan == 1:
+        # exportuvfits compares with a second channel that does not exist.
+        widths, falling = np.full(n_if, width), np.ones(n_if, dtype=bool)
+    else:
+        falling = bands[:, 1] < bands[:, 0]
+        widths = np.where(falling, -abs(width), abs(width))
+    sideband = np.where(falling, -1, 1)
+    total = np.where(falling & (n_chan > 1), -1.0, 1.0) * abs(width) * n_chan
+    if telescope != "ALMA":  # the first window's width, and the table's own sideband
+        widths, sideband = np.full(n_if, width), np.ones(n_if, dtype=int)
+    columns = [
+        fits.Column("FRQSEL", "1J", array=np.arange(setups) + 1),
+        fits.Column("IF FREQ", f"{n_if}D", unit="HZ", array=np.tile(offsets, (setups, 1))),
+        fits.Column("CH WIDTH", f"{n_if}E", unit="HZ", array=np.tile(widths, (setups, 1))),
+        fits.Column("TOTAL BANDWIDTH", f"{n_if}E", unit="HZ", array=np.tile(total, (setups, 1))),
+        fits.Column("SIDEBAND", f"{n_if}J", array=np.tile(sideband, (setups, 1))),
+    ]
+    table = fits.BinTableHDU.from_columns(columns, name="AIPS FQ")
+    table.header["NO_IF"] = n_if
+    return table
+
+
+def _antennas(names: tuple[bytes, ...]) -> fits.BinTableHDU:
+    count = len(names)
+    columns = [
+        fits.Column("ANNAME", "8A", array=np.array(names, dtype="S8")),
+        fits.Column("STABXYZ", "3D", unit="METERS", array=np.zeros((count, 3))),
+        fits.Column("NOSTA", "1J", array=np.arange(count) + 1),
+        fits.Column("MNTSTA", "1J", array=np.zeros(count, dtype=int)),
+    ]
+    return fits.BinTableHDU.from_columns(columns, name="AIPS AN")
+
+
+def model(data: VisibilitySet, flux: complex) -> np.ndarray:
+    """The package's closed form of a point at ``OFFSET`` (the bright one of a pair)."""
+    x, y = OFFSET
+    pair = BinaryVisibilities.from_observed(
+        data,
+        separation=float(np.hypot(x, y)) * 1e3,
+        position_angle=float(np.arctan2(x, y)),
+        flux_ratio=1e12,
+        flux=1.0,
+        component_fwhm=1e-6,
+    )
+    return flux * pair.evaluate()["vis"].visibility
+
+
+class TestFlux:
+    def test_uncalib_from_casa_is_read_with_a_warning(self, tmp_path: Path) -> None:
+        path, um, vm = write_casa(tmp_path / "v.uvfits")
+        with pytest.warns(UserWarning, match="UNCALIB.*datacolumn"):
+            data = read_uvtable(path, stokes="XX", conjugate=True)
+        assert data.unit == u.Jy
+        frequency = np.tile(ALMA_BAND[0], um.size)
+        np.testing.assert_allclose(C / data.spectral_axis.values * 1e6, frequency, rtol=1e-12)
+        np.testing.assert_allclose(data.u.values, np.repeat(um, 4) * frequency / C, rtol=2e-7)
+        np.testing.assert_allclose(data.v.values, np.repeat(vm, 4) * frequency / C, rtol=2e-7)
+        np.testing.assert_allclose(data.uncertainty, 0.2)
+
+    def test_uncalib_from_elsewhere_is_refused(self, tmp_path: Path) -> None:
+        path, *_ = write_casa(tmp_path / "v.uvfits", origin="AIPSelsewhere")
+        with pytest.raises(UVTableError, match="UNCALIB"):
+            read_uvtable(path, stokes="XX", conjugate=True)

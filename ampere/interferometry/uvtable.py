@@ -962,7 +962,19 @@ def _read_uvfits(file: Path, *, stokes: str | None, conjugate: bool | None) -> V
             auto = np.repeat(first == second, n_channels)
 
         unit = str(header.get("BUNIT", "JY")).strip()
-        if unit.upper() not in ("JY", ""):
+        origin = str(header.get("ORIGIN", "")).strip().lower()
+        if unit.upper() == "UNCALIB" and origin.startswith("casa"):
+            # What exportuvfits writes when the column it exports names no unit, which is
+            # nearly every measurement set, calibrated or not.
+            warnings.warn(
+                f"ampere.interferometry.read_uvtable: {file.name} has BUNIT = 'UNCALIB', which "
+                f"CASA writes for any column that states no unit, calibrated or not. The "
+                f"visibilities are read as jansky: make sure that the exported column "
+                f"(datacolumn=) was the calibrated one.",
+                UserWarning,
+                stacklevel=3,
+            )
+        elif unit.upper() not in ("JY", ""):
             raise UVTableError(
                 f"read_uvtable: {file.name} has BUNIT = {unit!r}; calibrated visibilities in Jy "
                 f"are read."
