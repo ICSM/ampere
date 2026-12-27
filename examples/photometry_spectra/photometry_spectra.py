@@ -382,7 +382,8 @@ def _initial_positions(problem: FittingProblem, walkers: int) -> np.ndarray:
     """A tight ball around a good starting guess, not the raw prior span.
 
     :meth:`~ampere.inference.engine.Engine.initial_positions` -- what
-    ``fit`` would otherwise fall back on -- draws each walker from the joint
+    ``initial="prior"`` asks for, and the ensembles' default before 1.0.0b2
+    -- draws each walker from the joint
     prior and keeps the first draw that scores *finitely*, which accepts a
     technically-scoreable but astronomically improbable point exactly when a
     prior spans much more range than the posterior's own footprint (here,
@@ -455,7 +456,8 @@ def fit(
     for why this module does not hardcode one, unlike
     :func:`examples.sed_composition.sed_composition.fit`. Walkers start in
     :func:`_initial_positions`'s tight ball rather than the engine's own
-    prior-draw default -- see that function's docstring for why.
+    default start (the optimiser's mode since 1.0.0b2) -- see that function's
+    docstring for why.
     """
     engine = EmceeEngine(problem, walkers=walkers)
     return engine.run(
