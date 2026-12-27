@@ -83,7 +83,8 @@ class ForeignFunction(_CoreForeignFunction):
 
     The same declaration, called with and returning jax arrays, under
     ``jit``, ``vmap`` and (with a declared Jacobian) ``grad``.
-    ``DIFFERENTIABLE`` is ``True`` on an instance that declares one.
+    ``DIFFERENTIABLE`` is ``True`` on an instance that declares one, or
+    ``fixed_arguments=True``.
 
     Called outside a trace it runs the callable directly, so its own exception
     reaches the caller; inside one, jax reports it as a runtime error.
@@ -94,7 +95,8 @@ class ForeignFunction(_CoreForeignFunction):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         require_x64("a jax ForeignFunction")
         super().__init__(*args, **kwargs)
-        object.__setattr__(self, "DIFFERENTIABLE", self.jacobian is not None)
+        differentiable = self.jacobian is not None or self.fixed_arguments
+        object.__setattr__(self, "DIFFERENTIABLE", differentiable)
 
     def __call__(self, grid: Any, values: Mapping[str, Any]) -> Any:
         points = jnp.asarray(grid, dtype=jnp.float64)

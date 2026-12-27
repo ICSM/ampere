@@ -133,7 +133,7 @@ class ForeignFunction(_CoreForeignFunction):
     The same declaration, called with and returning tensors on the grid's dtype
     (float64 for an integer grid) and device, under ``torch.func.vmap`` and
     (with a declared Jacobian) autograd. ``DIFFERENTIABLE`` is ``True`` on an
-    instance that declares one.
+    instance that declares one, or ``fixed_arguments=True``.
 
     In a float32 problem the values and the gradient are rounded to float32, but
     a finite difference is taken on the host in float64, at one extra call.
@@ -143,7 +143,8 @@ class ForeignFunction(_CoreForeignFunction):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        object.__setattr__(self, "DIFFERENTIABLE", self.jacobian is not None)
+        differentiable = self.jacobian is not None or self.fixed_arguments
+        object.__setattr__(self, "DIFFERENTIABLE", differentiable)
 
     def __call__(self, grid: Any, values: Mapping[str, Any]) -> Any:
         points = (

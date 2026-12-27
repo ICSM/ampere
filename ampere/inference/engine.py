@@ -1169,11 +1169,22 @@ def _refuse_foreign_parts(engine: str, problem: FittingProblem) -> None:
 
 
 def _non_differentiable_parts(problem: FittingProblem) -> str:
-    """The pieces declaring ``DIFFERENTIABLE = False``, for a refusal to name (W8.0)."""
+    """What takes the gradient away, for a refusal to name (W8.0).
+
+    The pieces declaring ``DIFFERENTIABLE = False``, and every host callable with
+    no derivative by where it is held (W8.20), with the remedies.
+    """
     parts = (*problem.models.values(), *problem.datasets.capability_parts)
     named = sorted(
         {part_name(part) for part in parts if not getattr(part, "DIFFERENTIABLE", False)}
     )
+    routines = [f"{path} = {held!r}" for path, held in problem.underivable_functions.items()]
+    if routines:
+        named.append(
+            f"the host callable(s) no gradient passes through: {'; '.join(routines)} — pass "
+            f"jacobian= to this backend's ForeignFunction, or fixed_arguments=True where every "
+            f"argument is held fixed"
+        )
     return ", ".join(named) or "none by their own flags; capabilities= was passed explicitly"
 
 

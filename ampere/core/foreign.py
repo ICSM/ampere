@@ -21,13 +21,19 @@ the two backends cannot disagree about what a foreign call means.
 
 from __future__ import annotations
 
+import collections
+import contextlib
+import dis
 import functools
 import hashlib
+import heapq
 import inspect
+import itertools
+import json
 import math
 import types
 import warnings
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any, ClassVar
 
 import astropy.units as u
@@ -41,10 +47,17 @@ __all__ = [
     "ForeignFunction",
     "callable_identity",
     "foreign_callables",
+    "held_foreign_functions",
+    "underivable_functions",
 ]
 
 #: The one string ``jacobian=`` accepts: forward differences with an explicit step.
 FINITE_DIFFERENCE = "finite-difference"
+
+
+#: How many units in the last place a fixed argument may differ by between two
+#: calls: what the same arithmetic gives compiled and uncompiled, and no more.
+_FIXED_ULPS = 64
 
 
 class ForeignDerivativeError(TransformationError):
@@ -205,6 +218,17 @@ class ForeignFunction:
     version
         Your own statement of the callable's identity, where its source does
         not carry it: see :func:`callable_identity`.
+    fixed_arguments
+        Your statement that **every named argument is held fixed** for the whole
+        fit, so that there is no gradient to carry and none is lost: the piece
+        holding the function then stays differentiable without a *jacobian*. It is
+        checked as the fit runs. The first call's arguments are kept, and a later
+        call with others raises :class:`~ampere.core.TransformationError` (a
+        gradient asked of it raises :class:`ForeignDerivativeError`), so a fit at
+        another fixed value needs a function of its own. The grid is not
+        compared: it may differ between channels, and has no derivative anyway.
+        A :class:`~ampere.core.ForeignModel` works this out from its parameters
+        and does not take it.
 
     Examples
     --------
@@ -236,6 +260,7 @@ class ForeignFunction:
         vectorised: bool = False,
         failures: Sequence[type[Exception]] = (),
         version: str | None = None,
+        fixed_arguments: bool = False,
     ) -> None:
         if not callable(fn):
             raise TransformationError(f"a foreign function wraps a callable, got {fn!r}.")
@@ -253,6 +278,11 @@ class ForeignFunction:
             )
         if jacobian is not None and not isinstance(jacobian, str) and not callable(jacobian):
             raise TransformationError(f"jacobian= is not callable: {jacobian!r}.")
+        if fixed_arguments and jacobian is not None:
+            raise TransformationError(
+                "fixed_arguments=True says that no argument varies, so there is nothing for "
+                "jacobian= to differentiate. Give one or the other."
+            )
         _check_signature(fn, names, "the foreign callable")
         if callable(jacobian):
             _check_signature(jacobian, names, "the foreign Jacobian")
@@ -266,6 +296,9 @@ class ForeignFunction:
         self.failures: tuple[type[Exception], ...] = tuple(failures)
         #: The arguments already warned about in :meth:`_unresponsive`: once each.
         self._flat: set[str] = set()
+        self.fixed_arguments = bool(fixed_arguments)
+        #: Each argument as :meth:`_check_fixed` first saw it, and its dtype's precision.
+        self._first: dict[str, tuple[np.ndarray, float]] = {}
         self._identity = callable_identity(fn, version=version)
         self._jacobian_identity: Any = (
             callable_identity(jacobian, version=version) if callable(jacobian) else jacobian
@@ -304,7 +337,12 @@ class ForeignFunction:
         return FINITE_DIFFERENCE if isinstance(self.jacobian, str) else "user"
 
     def describe(self) -> dict[str, Any]:
-        """The declaration and the callable's identity, as plain data for provenance."""
+        """The declaration and the callable's identity, as plain data for provenance.
+
+        ``fixed_arguments`` is there only where it was declared, so the record of a
+        function that does not use it is what it was before W8.20.
+        """
+        declared = {"fixed_arguments": True} if self.fixed_arguments else {}
         return {
             **self._identity,
             "arguments": list(self.arguments),
@@ -315,6 +353,7 @@ class ForeignFunction:
             "step": self.step,
             "vectorised": self.vectorised,
             "failures": [f"{kind.__module__}.{kind.__qualname__}" for kind in self.failures],
+            **declared,
         }
 
     def __repr__(self) -> str:
@@ -327,7 +366,7 @@ class ForeignFunction:
 
     def __call__(self, grid: Any, values: Mapping[str, Any]) -> Any:
         """The output on *grid*, reading :attr:`arguments` out of *values*."""
-        arrays = [np.asarray(value, dtype=np.float64) for value in self._select(values)]
+        arrays = [np.asarray(value) for value in self._select(values)]
         points = np.asarray(grid, dtype=np.float64)
         return self.host_values((points.ndim, *(a.ndim for a in arrays)), points, *arrays)
 
@@ -350,9 +389,30 @@ class ForeignFunction:
 
     def host_values(self, ndims: Sequence[int], grid: Any, *values: Any) -> np.ndarray:
         """The output, float64, over whatever leading batch axes the arrays carry."""
+        if self.fixed_arguments:
+            self._check_fixed(ndims, values)
         lead, grids, shared, stacks = self._unstack(ndims, grid, values)
         result = self._rows(grids, shared, stacks)
         return result.reshape(lead + result.shape[1:])
+
+    def _check_fixed(self, ndims: Sequence[int], values: Sequence[Any]) -> None:
+        """Refuse a call whose arguments are not the first call's, whatever the batch axes."""
+        for name, value, rank in zip(self.arguments, values, ndims[1:], strict=True):
+            array = np.asarray(value)
+            if not array.size:
+                continue
+            precision = float(np.finfo(array.dtype).eps) if array.dtype.kind == "f" else 0.0
+            rows = array.astype(np.float64).reshape((-1, *array.shape[array.ndim - int(rank) :]))
+            # setdefault, because a callback may arrive on more than one thread.
+            first, kept = self._first.setdefault(name, (rows[0].copy(), precision))
+            same = rows.shape[1:] == first.shape
+            if same:
+                with np.errstate(invalid="ignore"):
+                    slack = _FIXED_ULPS * max(precision, kept) * np.abs(first)
+                    near = np.abs(rows - first) <= slack
+                same = bool(np.all(near | (rows == first) | (np.isnan(rows) & np.isnan(first))))
+            if not same:
+                raise TransformationError(self.argument_moved(name, first, rows))
 
     def host_jacobian(
         self, ndims: Sequence[int], active: Sequence[bool], output: Any, grid: Any, *values: Any
@@ -640,13 +700,31 @@ class ForeignFunction:
             f"for {name!r}, or a callable jacobian=."
         )
 
+    def argument_moved(self, name: str, first: np.ndarray, rows: np.ndarray) -> str:
+        """Why a call that breaks ``fixed_arguments=True`` is refused."""
+        seen = np.unique(rows, axis=0)[:3].tolist()
+        return (
+            f"ampere: {self!r} was declared fixed_arguments=True, and its argument {name!r} "
+            f"changed: it was {first.tolist()!r} at the first call and is now among {seen!r}. The "
+            f"declaration lets a gradient-based engine run without this routine's derivative, "
+            f"which would be missing from the fit. If {name!r} varies, drop fixed_arguments and "
+            f"pass jacobian=, or use a gradient-free engine; if this is another fit at another "
+            f"fixed value, build a ForeignFunction for it."
+        )
+
     def no_jacobian(self) -> str:
         """Why a first derivative is refused."""
+        if self.fixed_arguments:
+            return (
+                f"{self!r} was declared fixed_arguments=True, and a derivative with respect to "
+                f"one of its arguments was asked for, so that argument varies. Drop the "
+                f"declaration and pass jacobian=, or use a gradient-free engine."
+            )
         return (
             f"{self!r} has no derivative: it is a host callable and no Jacobian was declared. "
             f"Pass jacobian= (a callable, or {FINITE_DIFFERENCE!r} with an explicit step=), or "
-            f"use a gradient-free engine. A model holding this function should declare "
-            f"DIFFERENTIABLE = False."
+            f"use a gradient-free engine. If every argument is held fixed, declare "
+            f"fixed_arguments=True."
         )
 
     def no_second_derivative(self) -> str:
@@ -665,21 +743,187 @@ class ForeignFunction:
         )
 
 
-def foreign_callables(owner: object) -> dict[str, dict[str, Any]]:
-    """Every :class:`ForeignFunction` *owner* holds, described, by attribute name.
+# ---------------------------------------------------------------------------
+# Finding them: the walk over a piece (W8.20)
+# ---------------------------------------------------------------------------
 
-    Direct attributes, and the items of a list, tuple or mapping one level
-    down. What :func:`~ampere.results.provenance.model_fingerprint` folds into
-    a model's identity, so a native model with a foreign piece inside it is
-    identified by that piece without its author writing a ``describe()``.
+#: Libraries whose arrays and classes are never looked into: none of them can hold a routine of
+#: the user's except in an attribute of an instance, which is walked like any other.
+_LIBRARIES = frozenset({"astropy", "jax", "jaxlib", "numpy", "pandas", "scipy", "torch", "xarray"})
+_ATOMS = (str, bytes, bytearray, bool, int, float, complex, type, types.ModuleType, type(None))
+_PLAIN_KEYS = (str, bool, int, float, type(None))
+
+
+def _library(cls: type) -> bool:
+    return cls.__module__.partition(".")[0] in _LIBRARIES
+
+
+def _key(key: Any, position: int) -> str:
+    """A mapping key as a path segment: its text where that is the same in every process."""
+    plain = all(isinstance(k, _PLAIN_KEYS) for k in (key if isinstance(key, tuple) else (key,)))
+    return str(key) if plain else f"[{position}]"
+
+
+def _named_globals(function: types.FunctionType) -> Iterator[tuple[str, ForeignFunction]]:
+    """The module-level foreign functions *function*'s own code names, inner functions included."""
+    codes, names = [function.__code__], function.__globals__
+    while codes:
+        code = codes.pop()
+        codes.extend(const for const in code.co_consts if isinstance(const, types.CodeType))
+        held = [name for name in code.co_names if isinstance(names.get(name), ForeignFunction)]
+        if held:  # co_names holds attribute names too, so ask the instructions
+            read = {
+                i.argval for i in dis.get_instructions(code) if i.opname.startswith("LOAD_GLOBAL")
+            }
+            yield from ((name, names[name]) for name in held if name in read)
+
+
+def _held(obj: Any) -> Iterator[tuple[str, Any]]:
+    """What *obj* holds, one level down, by name.
+
+    Reads and runs nothing of the user's but a mapping's own iteration.
     """
-    found: dict[str, dict[str, Any]] = {}
-    for name, value in sorted(getattr(owner, "__dict__", {}).items()):
-        if isinstance(value, ForeignFunction):
-            found[name] = value.describe()
-        elif isinstance(value, (list, tuple, Mapping)):
-            items = value.items() if isinstance(value, Mapping) else enumerate(value)
-            for key, item in items:
-                if isinstance(item, ForeignFunction):
-                    found[f"{name}.{key}"] = item.describe()
-    return found
+    if isinstance(obj, np.ndarray):
+        if obj.dtype.hasobject:
+            yield from ((str(index), item) for index, item in enumerate(obj.flat))
+        return
+    if isinstance(obj, Mapping):
+        try:
+            items = list(obj.items())
+        except Exception:  # a lazy mapping that cannot be read now: its attributes still are
+            items = []
+        yield from ((_key(key, index), item) for index, (key, item) in enumerate(items))
+    elif isinstance(obj, (list, tuple, collections.deque)):
+        yield from ((str(index), item) for index, item in enumerate(obj))
+    elif isinstance(obj, (set, frozenset)):
+        # No order that another process would share, so the members share a name.
+        yield from (("{}", item) for item in obj)
+    elif isinstance(obj, types.FunctionType):
+        yield from _named_globals(obj)
+        for name, cell in zip(obj.__code__.co_freevars, obj.__closure__ or (), strict=True):
+            try:
+                yield name, cell.cell_contents
+            except ValueError:  # named, and not yet assigned
+                continue
+        yield from (("defaults", item) for item in obj.__defaults__ or ())
+        yield from (obj.__kwdefaults__ or {}).items()
+    elif isinstance(obj, types.MethodType):
+        yield "self", obj.__self__
+        yield "func", obj.__func__
+    elif isinstance(obj, functools.partial):
+        yield "func", obj.func
+        yield from ((str(index), item) for index, item in enumerate(obj.args))
+        yield from obj.keywords.items()
+    elif isinstance(obj, (staticmethod, classmethod)):
+        yield "func", obj.__func__
+    elif isinstance(obj, property):
+        yield from (("get", getter) for getter in (obj.fget,) if getter is not None)
+    attributes = getattr(obj, "__dict__", None)
+    if isinstance(attributes, Mapping):
+        named = [(str(name), value) for name, value in attributes.items()]
+        yield from sorted(named, key=lambda item: item[0])
+    if isinstance(obj, types.FunctionType):
+        return
+    for cls in type(obj).__mro__:
+        if cls.__module__ == "builtins" or _library(cls):
+            continue
+        for name, value in list(vars(cls).items()):
+            if isinstance(value, types.MemberDescriptorType):  # a slot, its name mangled or not
+                with contextlib.suppress(AttributeError):
+                    yield name, value.__get__(obj, cls)
+            elif not (name.startswith("__") and name.endswith("__")) or name == "__call__":
+                yield name, value
+
+
+def held_foreign_functions(roots: Mapping[str, object]) -> dict[str, ForeignFunction]:
+    """Every :class:`ForeignFunction` the *roots* hold, at any depth, by where it is.
+
+    A path is the root's name, then the attributes, keys, positions and closure
+    variables that lead to the function, dotted; the empty root name adds
+    nothing. Each object is looked into once, by its least private and then
+    shortest path, so a cycle ends the walk and a cache filled during a run
+    does not rename what a public attribute already leads to.
+
+    **Seen**: attributes and ``__slots__``, lists, tuples, sets, deques, object
+    arrays and mappings, closures, default arguments, :func:`functools.partial`,
+    bound methods, wrappers with ``__wrapped__``, class attributes, and the
+    methods of a class defined where the function was. **Not seen**, because
+    nothing the piece holds leads there: a function reached through a module
+    global, built inside a method at each call, behind a weak reference, in a
+    generator, or inside a compiled object; and a routine called without a
+    :class:`ForeignFunction` round it. The table is ``lowering.md`` §8.1's.
+    """
+    from .parameter import BufferSet, ParameterSet
+
+    closed = (*_ATOMS, np.generic, np.dtype, ParameterSet, BufferSet)
+    order = itertools.count()
+    queue: list[tuple[int, int, int, str, Any]] = [
+        (0, 0, next(order), name, root) for name, root in roots.items()
+    ]
+    seen: dict[int, Any] = {}  # the object too, so that no id is reused during the walk
+    found: dict[str, list[ForeignFunction]] = {}
+    while queue:
+        private, depth, _, path, obj = heapq.heappop(queue)
+        if isinstance(obj, ForeignFunction):
+            if all(obj is not other for other in found.setdefault(path, [])):
+                found[path].append(obj)
+            continue
+        if isinstance(obj, closed) or id(obj) in seen:
+            continue
+        seen[id(obj)] = obj
+        if (
+            not isinstance(obj, np.ndarray)
+            and _library(type(obj))
+            and hasattr(type(obj), "__array__")
+        ):
+            continue
+        for name, value in _held(obj):
+            if isinstance(value, closed):
+                continue
+            hidden = private + name.startswith("_")
+            where = f"{path}.{name}" if path else name
+            heapq.heappush(queue, (hidden, depth + 1, next(order), where, value))
+    named: dict[str, ForeignFunction] = {}
+    for path, functions in sorted(found.items()):
+        if len(functions) == 1:
+            named[path] = functions[0]
+            continue
+        functions.sort(key=lambda function: json.dumps(function.describe(), sort_keys=True))
+        named.update({f"{path}#{n}": function for n, function in enumerate(functions, 1)})
+    return named
+
+
+def foreign_callables(owner: object) -> dict[str, dict[str, Any]]:
+    """Every :class:`ForeignFunction` *owner* holds, described, by where it is.
+
+    :func:`held_foreign_functions` of one object. What
+    :func:`~ampere.results.provenance.model_fingerprint` folds into a model's
+    identity, so a native model with a foreign piece inside it is identified by
+    that piece without its author writing a ``describe()``. A direct attribute is
+    named by itself and an item of a container by ``attribute.key``, as before the
+    walk went deeper (W8.20).
+    """
+    return {
+        path: function.describe() for path, function in held_foreign_functions({"": owner}).items()
+    }
+
+
+def underivable_functions(roots: Mapping[str, object]) -> dict[str, ForeignFunction]:
+    """The foreign functions under *roots* that no gradient passes through, by where they are.
+
+    One is enough to make the piece that holds it non-differentiable
+    (``lowering.md`` §8.1). Left out: a function with a derivative on its own
+    backend, one declared ``fixed_arguments=True``, and the one a
+    :class:`~ampere.core.ForeignModel` calls when no free parameter of that model
+    reaches it, which the model works out for itself.
+    """
+    settled = {
+        id(function)
+        for root in roots.values()
+        for function in getattr(root, "_foreign_held_fixed", tuple)()
+    }
+    return {
+        path: function
+        for path, function in held_foreign_functions(roots).items()
+        if not (function.DIFFERENTIABLE or function.fixed_arguments or id(function) in settled)
+    }

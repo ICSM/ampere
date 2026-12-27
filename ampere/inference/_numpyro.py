@@ -58,6 +58,7 @@ from .engine import (
     _JITTER_SPREAD,
     DEFAULT_CACHE_SIZE,
     Engine,
+    _non_differentiable_parts,
     _refuse_foreign_parts,
     default_live_points,
 )
@@ -199,8 +200,8 @@ class NumpyroEngine(Engine):
         if self.OFFERS_GRADIENTS and not problem.differentiable:
             raise EngineError(
                 f"{self.NAME}'s {self.method!r} method needs a differentiable problem, and this "
-                f"one declares differentiable=False — problem.capabilities says which pieces "
-                f"were consulted. method='sa' uses no gradient."
+                f"one declares differentiable=False. The piece(s) declaring it here: "
+                f"{_non_differentiable_parts(problem)}. method='sa' uses no gradient."
             )
         #: The library, imported now so a missing extra is reported when the
         #: engine is asked for rather than when it is run.
