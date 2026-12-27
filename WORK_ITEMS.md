@@ -5601,6 +5601,46 @@ changelog and the decision-log table are touched by most of them, so expect
 small conflicts there and keep both sides. Which of them `1.0.0b3` waits for
 is W8.15's **Depends**: Peter's to say.
 
+### W8.35 — The duplicate row of a `padwithflags` export [S; Sonnet] (drafted 2026-12-27 from Peter's ruling C of 2026-12-27 on PR #98)
+CASA's `exportuvfits(padwithflags=True)` writes a row for every baseline
+at every integration, the missing ones flagged, and the CASA check of
+`read_uvtable` (PR #98; its report's ruling C) found a duplicated row in
+such an export that the reader passes through. The item establishes what
+CASA writes and why, and makes the reader either drop the duplicate or
+refuse it with a message that names the fix. **Depends:** W8.12 (PR #98).
+**Accept:** a file in that layout (synthetic, always on) and CASA's own
+export (the optional suite) read to the same samples as the unpadded
+export of the same data; no change to any other file's result.
+
+### W8.36 — Fits to real interferometric data read from disk [M; Opus] (drafted 2026-12-27 from Peter's ruling of 2026-12-27 on PR #98)
+W8.12's reader is checked row for row against CASA, and against `tclean`
+on one ALMA dataset, but no sampler has yet fitted a file it read. This
+item does: a fit, on each backend the modality supports, to real
+visibilities read by `read_uvtable` and to real VLTI data read by
+`read_oifits`, each compared with an independent published or
+CASA-derived result. **Peter's order of facilities (2026-12-27):** ALMA
+through CASA and VLTI optical interferometry first (the two ampere must
+support very easily; VLTI is not CASA's), then the SMA, NOEMA and the
+PdBI, each slightly lower in that order. The mixed channel directions on
+telescopes other than ALMA (ruling D: "not optimal but acceptable") are
+reconsidered here, with those telescopes' data. **Questions the record
+does not settle:** which public datasets, and whether their licences let a
+reduced file sit in `tests/data` or the test must fetch it. **Depends:**
+W8.12 (PR #98). **Accept:** the item proposes the datasets and the
+comparison to Peter before fitting; then each fit's posterior agrees with
+the reference within its stated uncertainty, and every reader fault found
+on the way is fixed or filed.
+
+**Ruled by Peter on PR #98's five questions (2026-12-27).** **A** (the
+sign): match CASA; its output is read natively, with a keyword such as
+`convention="casa"` to tell it from other tools' where the file does not
+say. **B** (weights divided by the channel count): documenting it is
+sufficient. **C** (the `padwithflags` duplicate): a follow-up, W8.35.
+**D** (mixed channel directions off ALMA): not optimal but acceptable,
+reconsidered with other telescopes' data (W8.36). **E**: commit the small
+CASA-written fixture. An adversarial review follows the changes, before
+the merge; the fits to real data are W8.36, not a condition of it.
+
 **Ruled by Peter on the follow-ups' open questions (2026-12-26)**; each
 overrides the matching "question the record does not settle" above.
 **W8.23:** `harmonic` is acceptable as an optional extra, so the item stays
@@ -5932,4 +5972,8 @@ reasoning is the horizon memo's §11 and the user-journeys memo's §5–§6.
 | W8.17 | merged 2026-12-27 at `be4fec4` (PR #100). `predictive_check` and `plot_predictive_check` in observation space; `excess` stays a number without a verdict. Follow-up: W8.25 |
 | W8.6 | merged 2026-12-27 at `498a7aa` (PR #101). `ampere.results.compare`: the evidence table, `bridge_evidence`, `savage_dickey`; `harmonic_evidence` refuses. One hand-resolved merge in `overview.rst`'s engine table (`d933129`). Follow-ups: W8.23, W8.24, W8.27 |
 | W8.20–W8.34 | **drafted and ruled**, merged as text 2026-12-27 at `fc4313c` (PR #102); none started. `1.0.0b3` waits for W8.20, W8.26, W8.27, W8.30 (less its held part) and W8.31 |
-| W8.12 | **open, PR #98** — not merged until a file written by CASA's `exportuvfits` has been read and checked (Peter, 2026-12-25); the CASA check was dispatched 2026-12-26 |
+| W8.12 | **open, PR #98** — the CASA check is done (twelve fixes, 2026-12-27) and Peter ruled its five questions the same day (above); the `convention=` keyword and the fixture are in work, an adversarial review follows, then the merge on Peter's word |
+| SBI leftovers | merged 2026-12-27 at `df9ee9d` (PR #105). The visibilities coverage row is the median of five fits at 1000 simulations; the narrowed arms assert spread, not a p-value; `sbi.rst`'s `c2st_ranks` passage corrected |
+| CI docs-only skip | merged 2026-12-27 at `a1b9130` (PR #104). A push to master that touches only prose or the site skips the heavy suites; pushes to master no longer cancel one another |
+| CI option 1 | **open, PR #106** (2026-12-27): the sbi `backends` cell runs its own rows, torch's is two cells. A trial; one new check name, `new-namespace suites (torch, backends-nuts)`, for Peter to add to branch protection if it is kept |
+| W8.35, W8.36 | **drafted 2026-12-27** from the rulings on PR #98; neither started |
