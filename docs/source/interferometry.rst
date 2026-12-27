@@ -665,6 +665,9 @@ The prediction side is the same as above:
   unpolarised source. In a file read in CASA's convention a cross-hand (``XY``,
   ``RL``) has its own complex flux conjugated too. Several sources or frequency setups in one file are
   refused.
+* **Damaged files.** A truncated or corrupt gzip, ``.npz`` or FITS file, and one with
+  no samples, is refused by name. A UVFITS cut off exactly between two of its tables
+  cannot be told from one that never had the rest.
 * **Memory.** The whole file is read into memory as float64: about nine times
   the file's size for a UVFITS (203 MB at the peak for a 22 MB file).
 

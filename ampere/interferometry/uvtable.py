@@ -27,10 +27,12 @@ applying to the real and imaginary parts independently.
 from __future__ import annotations
 
 import gzip
+import io
 import os
 import re
 import warnings
 import zipfile
+import zlib
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -39,6 +41,7 @@ from typing import Any, NamedTuple
 import astropy.units as u
 import numpy as np
 from astropy.io import fits
+from astropy.utils.exceptions import AstropyUserWarning
 
 from ampere.core import VisibilitySet
 
@@ -287,9 +290,9 @@ def read_uvtable(
         When *path* does not exist.
     UVTableError
         When the file does not say (and no argument supplies) the units or the
-        wavelength, lacks a column or axis the data need, is ambiguous without a
-        keyword, or is not a form this reader takes; or when *convention* is
-        unknown or contradicts *conjugate*.
+        wavelength, lacks a column or axis the data need, holds no samples, is
+        damaged or cut short, is ambiguous without a keyword, or is not a form this
+        reader takes; or when *convention* is unknown or contradicts *conjugate*.
     """
     _check_sign_arguments(convention, conjugate)
     source = Path(os.fspath(path))
@@ -306,8 +309,7 @@ def read_uvtable(
     with source.open("rb") as handle:
         head = handle.read(9)
     if head[:2] == b"\x1f\x8b":
-        with gzip.open(source, "rb") as handle:
-            head = handle.read(9)
+        head = _gunzip(source)[:9]
     if head.startswith(b"SIMPLE  ="):
         refused = {"uv_unit": uv_unit, "wavelength": wavelength, "columns": columns}
         given = [name for name, value in refused.items() if value is not None]
@@ -339,6 +341,17 @@ def read_uvtable(
     if sign.source == "unstated":
         _warn_sign(source, uvfits=False)
     return container
+
+
+def _gunzip(file: Path) -> bytes:
+    """The whole decompressed content, which checks the file's length and checksum."""
+    try:
+        return gzip.decompress(file.read_bytes())
+    except (EOFError, OSError, zlib.error) as exc:
+        raise UVTableError(
+            f"read_uvtable: {file.name} is a damaged or incomplete gzip file ({exc}). Copy or "
+            f"compress it again."
+        ) from exc
 
 
 class _Sign(NamedTuple):
@@ -456,14 +469,22 @@ def _gives_uncertainty(name: str) -> bool:
 def _read_npz(file: Path) -> _Table:
     table = _Table()
     try:
-        with np.load(file, allow_pickle=False) as archive:
+        loaded = np.load(file, allow_pickle=False)
+        if not isinstance(loaded, np.lib.npyio.NpzFile):
+            raise UVTableError(
+                f"read_uvtable: {file.name} holds one bare array (.npy), not an .npz archive. Save "
+                f"u, v, V and weights together with numpy.savez."
+            )
+        with loaded as archive:
             present = list(archive.files)
             arrays = {
                 name: np.asarray(archive[name])
                 for name in present
                 if name in _NPZ_KEYS or _gives_uncertainty(name)
             }
-    except (ValueError, OSError, zipfile.BadZipFile) as exc:
+    except UVTableError:
+        raise
+    except (ValueError, OSError, EOFError, zlib.error, zipfile.BadZipFile) as exc:
         raise UVTableError(f"read_uvtable: {file.name} is not a readable .npz ({exc}).") from exc
 
     def pick(*names: str) -> np.ndarray | None:
@@ -498,6 +519,8 @@ def _read_npz(file: Path) -> _Table:
             f"{sorted(present)}). The form is u, v, V (or Re and Im) and weights."
         )
     n = np.atleast_1d(wanted["u"]).size
+    if n == 0:
+        raise UVTableError(f"read_uvtable: {file.name} holds no data rows (its u is empty).")
     for name, value in wanted.items():
         assert value is not None
         column = np.asarray(value, dtype=np.float64)
@@ -709,11 +732,11 @@ def _header_quantity(file: Path, kind: str, bracketed: str | None, rest: str) ->
 
 def _read_text(file: Path, columns: Sequence[str] | None) -> _Table:
     raw = file.read_bytes()
+    if raw[:2] == b"\x1f\x8b":
+        raw = _gunzip(file)
     try:
-        if raw[:2] == b"\x1f\x8b":
-            raw = gzip.decompress(raw)
         text = raw.decode("utf-8-sig")
-    except (UnicodeDecodeError, OSError) as exc:
+    except UnicodeDecodeError as exc:
         raise UVTableError(
             f"read_uvtable: {file.name} is not text, .npz or UVFITS. ({exc})"
         ) from exc
@@ -1099,10 +1122,43 @@ def _fq_hertz(file: Path, rows: Any, name: str) -> np.ndarray:
     return np.asarray(rows[name], dtype=np.float64).reshape(-1) * scale
 
 
+def _open_uvfits(file: Path) -> fits.HDUList:
+    """*file* with every table loaded, or a refusal when it is damaged or cut short.
+
+    Astropy only warns of a file that ends inside a table, and reads what is left.
+    """
+    with file.open("rb") as handle:
+        zipped = handle.read(2) == b"\x1f\x8b"
+    content = _gunzip(file) if zipped else None
+    length = file.stat().st_size if content is None else len(content)
+    hdus: fits.HDUList | None = None
+    damage = (OSError, EOFError, ValueError, TypeError, LookupError, fits.VerifyError)
+    try:
+        with warnings.catch_warnings():
+            # Raised when what follows a table is not a header: astropy would drop the rest.
+            warnings.filterwarnings("error", "Error validating header", AstropyUserWarning)
+            hdus = fits.open(file if content is None else io.BytesIO(content), memmap=False)
+            # Reading the headers in turn finds the end of the last one; padding may be missing.
+            end = max(hdu.fileinfo()["datLoc"] + hdu.size for hdu in list(hdus))
+            if end > length:
+                raise OSError(f"it is {length} bytes long and its headers describe {end}")
+            for hdu in hdus:
+                _ = hdu.data
+    except (*damage, AstropyUserWarning) as exc:
+        # Only astropy runs above, so these are all its ways of failing on a bad file.
+        if hdus is not None:
+            hdus.close()
+        raise UVTableError(
+            f"read_uvtable: {file.name} is a damaged or incomplete FITS file "
+            f"({' '.join(str(exc).split())}). Copy or export it again."
+        ) from exc
+    return hdus
+
+
 def _read_uvfits(
     file: Path, *, stokes: str | None, convention: str | None, conjugate: bool | None
 ) -> VisibilitySet:
-    with fits.open(file, memmap=False) as hdus:
+    with _open_uvfits(file) as hdus:
         primary = hdus[0]
         if not isinstance(primary, fits.GroupsHDU) or primary.header.get("GCOUNT", 0) < 1:
             raise UVTableError(

@@ -739,6 +739,34 @@ class TestRefusals:
         with pytest.raises(UVTableError, match="no data rows"):
             read_uvtable(tmp_path / "empty.txt")
 
+    def test_damaged_tables(self, tmp_path: Path) -> None:
+        t = columns()
+        kwargs: dict[str, Any] = {"uv_unit": "lambda", "wavelength": WAVE * u.m}
+        zipped = write_text(tmp_path / "uv.txt.gz", t).read_bytes()
+        corrupt = zipped[:20] + b"\xff" * 30 + zipped[50:]
+        for content in (zipped[:15], zipped[:-12], corrupt):
+            (tmp_path / "bad.gz").write_bytes(content)
+            with pytest.raises(UVTableError, match=r"bad\.gz is a damaged or incomplete gzip"):
+                read_uvtable(tmp_path / "bad.gz", **kwargs)
+        whole = tmp_path / "uv.npz"
+        np.savez_compressed(
+            whole, u=t["u"], v=t["v"], V=t["re"] + 1j * t["im"], weights=t["weight"]
+        )
+        archive = whole.read_bytes()
+        corrupt = archive[:60] + b"\xff" * 60 + archive[120:]
+        for content in (b"", archive[:300], corrupt):
+            (tmp_path / "bad.npz").write_bytes(content)
+            with pytest.raises(UVTableError, match=r"bad\.npz is not a readable \.npz"):
+                read_uvtable(tmp_path / "bad.npz", **kwargs)
+        np.save(tmp_path / "one.npy", t["u"])
+        (tmp_path / "one.npy").rename(tmp_path / "one.npz")
+        with pytest.raises(UVTableError, match=r"one\.npz holds one bare array"):
+            read_uvtable(tmp_path / "one.npz", **kwargs)
+        none = np.zeros(0)
+        np.savez(tmp_path / "none.npz", u=none, v=none, V=none + 0j, weights=none)
+        with pytest.raises(UVTableError, match=r"none\.npz holds no data rows"):
+            read_uvtable(tmp_path / "none.npz", **kwargs)
+
     def test_a_measurement_set_and_a_missing_path(self, tmp_path: Path) -> None:
         (tmp_path / "source.ms").mkdir()  # a measurement set is a directory
         with pytest.raises(UVTableError, match="exportuvfits"):

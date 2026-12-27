@@ -13,6 +13,7 @@ set's own columns beside it (``tests/data/README.md``).
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import warnings
 from pathlib import Path
@@ -377,6 +378,36 @@ class TestVendoredFile:
         np.testing.assert_allclose(data.visibility, model(data, PRODUCTS[code]), atol=1e-4)
         mirrored = np.conj(data.visibility) - model(data, PRODUCTS[code])
         assert np.abs(mirrored).max() > 1.0
+
+
+class TestDamage:
+    """A file cut short is refused by name, wherever it was cut."""
+
+    @pytest.mark.filterwarnings("ignore:.*(may have been truncated|validating header)")
+    @pytest.mark.parametrize("length", [2880, 7000, 8640, 10080, 14400, 18720, 23040, 31680])
+    def test_a_truncated_uvfits(self, tmp_path: Path, length: int) -> None:
+        path = tmp_path / "cut.uvfits"
+        path.write_bytes(VENDORED.read_bytes()[:length])
+        with pytest.raises(UVTableError, match=r"cut\.uvfits is a damaged or incomplete FITS"):
+            read_uvtable(path, stokes="XX")
+
+    @pytest.mark.parametrize("length", [11, 1000, 3000, -4])
+    def test_a_truncated_gzip(self, tmp_path: Path, length: int) -> None:
+        path = tmp_path / "cut.uvfits.gz"
+        content = gzip.compress(VENDORED.read_bytes())
+        path.write_bytes(content)
+        whole = read_uvtable(path, stokes="XX")
+        same(whole, read_uvtable(VENDORED, stokes="XX"))
+        path.write_bytes(content[:length])
+        with pytest.raises(UVTableError, match=r"cut\.uvfits\.gz is a damaged or incomplete gzip"):
+            read_uvtable(path, stokes="XX")
+
+    def test_padding_at_the_end_is_not_damage(self, tmp_path: Path) -> None:
+        path = tmp_path / "padded.uvfits"
+        path.write_bytes(VENDORED.read_bytes() + bytes(2880))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            same(read_uvtable(path, stokes="XX"), read_uvtable(VENDORED, stokes="XX"))
 
 
 class TestWindows:
