@@ -27,6 +27,7 @@ import os
 import re
 import warnings
 import zipfile
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -1151,15 +1152,20 @@ def _antenna_numbers(codes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _baseline_labels(hdus: fits.HDUList, first: np.ndarray, second: np.ndarray) -> np.ndarray:
-    """``"A-B"`` per group from the antenna numbers and the ``AIPS AN`` names."""
-    names: dict[int, str] = {}
-    antennas = [h for h in hdus[1:] if h.name == "AIPS AN"]
-    if len(antennas) == 1:
-        rows = antennas[0].data
-        names = {
-            int(number): str(name).strip()
-            for number, name in zip(rows["NOSTA"], rows["ANNAME"], strict=True)
-        }
+    """``"A-B"`` per group from the antenna numbers and the ``AIPS AN`` names.
+
+    CASA writes one table per row of a measurement set's ``OBSERVATION``, all
+    alike. An antenna whose name is blank, shared with another, or not the same in
+    every table keeps its number.
+    """
+    named: dict[int, set[str]] = {}
+    for table in (h for h in hdus[1:] if h.name == "AIPS AN"):
+        for number, name in zip(table.data["NOSTA"], table.data["ANNAME"], strict=True):
+            # A NUL ends a FITS string; older CASA versions leave rubbish after it.
+            named.setdefault(int(number), set()).add(str(name).partition("\0")[0].strip())
+    single = {number: next(iter(found)) for number, found in named.items() if len(found) == 1}
+    uses = Counter(single.values())
+    names = {number: name for number, name in single.items() if name and uses[name] == 1}
     return np.array(
         [
             f"{names.get(a, a)}-{names.get(b, b)}"

@@ -289,3 +289,15 @@ class TestAntennas:
         assert list(labels) == ["T000-T000", "T000-T001", "T002-T259", "T257-T259"]
         assert data.meta["n_autocorrelation"] == 5 * 4
         np.testing.assert_array_equal(data.mask[:16], [True] * 4 + [False] * 12)
+
+    def test_a_table_per_observation(self, tmp_path: Path) -> None:
+        path, *_ = write_casa(tmp_path / "v.uvfits", observations=2)
+        data = read_uvtable(path, stokes="I", conjugate=True)
+        assert data.extra_coords["baseline"][0] == "A001-A002"
+
+    def test_names_that_do_not_name_one_antenna(self, tmp_path: Path) -> None:
+        names = (b"W09\0!", b"", b"E02", b"E02")
+        path, *_ = write_casa(tmp_path / "v.uvfits", names=names)
+        data = read_uvtable(path, stokes="I", conjugate=True)
+        labels = data.extra_coords["baseline"][: 6 * 4 : 4]
+        assert list(labels) == ["W09-2", "W09-3", "W09-4", "2-3", "2-4", "3-4"]
