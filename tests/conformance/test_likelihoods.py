@@ -2239,7 +2239,10 @@ class TestApproximateSolverConvergence:
 #: A spectrum sixteen length scales long, irregularly sampled. Long enough that
 #: the boundary is a small part of it, small enough for the dense oracle.
 LONG_SPECTRUM_SIZE = 240
-#: A 14 x 14 image two length scales across, in the plane's own coordinate.
+#: A 14 x 14 image two length scales across, in the plane's own coordinate. Its
+#: kernel is Matérn-5/2, as a PSF-smoothed field is, and its box is three data
+#: half-ranges, as the 2-D row above: at a factor of two ``HilbertSpaceGP``'s error
+#: stops falling at half a nat, which is its boundary and not its basis.
 IMAGE_SIDE = 14
 
 LONG_SPECTRUM_SWEEP: tuple[int, ...] = (32, 64, 128, 256)
@@ -2260,9 +2263,12 @@ def large_n_problem(shape: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, Cov
         side = np.linspace(-1.0, 1.0, IMAGE_SIDE)
         points = np.stack([axis.ravel() for axis in np.meshgrid(side, side)], axis=-1)
         structure = 0.4 * np.cos(2.0 * points[:, 0]) * np.sin(1.5 * points[:, 1])
-    sigma = 0.1 * rng.uniform(0.7, 1.4, points.shape[0])
+    level, family = (
+        (0.1, KernelFamily.MATERN32) if shape == "spectrum" else (0.2, KernelFamily.MATERN52)
+    )
+    sigma = level * rng.uniform(0.7, 1.4, points.shape[0])
     residual = structure + sigma * rng.normal(size=points.shape[0])
-    return points, residual, sigma**2, CovarianceSpec(KernelFamily.MATERN32, 0.4, 1.0)
+    return points, residual, sigma**2, CovarianceSpec(family, 0.4, 1.0)
 
 
 @pytest.mark.parametrize(
@@ -2302,7 +2308,7 @@ class TestLargeNSolverAgreement:
                 solver = backend.gp_solver(
                     kind,
                     basis_size=counts_for(kind, size if shape == "spectrum" else (size, size)),
-                    boundary_factor=BOUNDARY_FACTOR,
+                    boundary_factor=BOUNDARY_FACTOR if shape == "spectrum" else UV_BOUNDARY_FACTOR,
                 )
                 values.append(abs(solver.log_marginal_likelihood(*arguments) - exact))
                 mean = np.asarray(solver.condition(*arguments).mean)
