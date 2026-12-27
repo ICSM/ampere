@@ -230,7 +230,7 @@ def fitted_model(itf: Any, compiled: Any) -> Any:
 
 
 def two_dataset_problem(
-    backend: Any, itf: Any, *, gp: bool = False, seed: int = SEED
+    backend: Any, itf: Any, *, gp: bool = False, seed: int = SEED, seed_offset: int = 0
 ) -> FittingProblem:
     """Visibilities and closure phases from one sky, on one backend.
 
@@ -256,6 +256,9 @@ def two_dataset_problem(
         the latent arm); this fixture's arms stay the W4.4 ones.
     seed
         The noise realisation.
+    seed_offset
+        Moves the *problem's* seed from :data:`SEED`, and with it an engine's
+        simulations, initialisation and draws. The data stay as they are.
     """
     compiled, observed_visibility, observed_phase = synthetic(itf, seed=seed)
     vis_instrument = chain(itf, observed_visibility, "vis")
@@ -287,7 +290,7 @@ def two_dataset_problem(
             ),
         }
     )
-    return FittingProblem(fitted_model(itf, compiled), datasets, seed=SEED)
+    return FittingProblem(fitted_model(itf, compiled), datasets, seed=SEED + seed_offset)
 
 
 def reference_point(*, gp: bool = False) -> dict[str, float]:
