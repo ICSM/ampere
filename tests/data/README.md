@@ -75,6 +75,24 @@ The file asks that CASSIS be cited (Lebouteiller et al. 2011, *ApJS* 196, 8;
 print the checksum above; the test checks it too, on the vendored copy and on a
 downloaded one.
 
+## `casa_simulated.uvfits` and `casa_simulated.npz`
+
+| | |
+|---|---|
+| What | A UVFITS that CASA's `exportuvfits` wrote from a **simulated** measurement set, and the truth beside it: the measurement set's own columns (`UVW`, `DATA`, `WEIGHT`, `FLAG`, times, antennas, channel frequencies), read back with CASA's table tool. No telescope data are in either. Four antennas at two times (12 rows), two spectral windows of two channels (one rising in frequency, one falling), products XX and YY, noiseless. |
+| Size | 34 560 bytes and 6 978 bytes |
+| SHA-256 | `7dec35cdd55417232b711b8fa8cbad914540596ef1682f714ab3d1392aa18df8` (`.uvfits`), `55ce69a5c0dc2d8f65dc10c4a8eff19a0751692a0555bbdb732d22f48a1fd276` (`.npz`) |
+| Written by | CASA 6.7.6-14 (`casatools` and `casatasks` 6.7.6.14 from PyPI, Python 3.12) on 2026-12-27, with `tests/interferometry/casa/generate.py OUTPUT_DIR fixture`; that script's docstring says how to set CASA up |
+| Known truth | A point source 1.3 arcsec east and 0.5 arcsec south of the phase centre, of Stokes I, Q, U, V = 1, 0.2, 0.1, 0.05 Jy (XX 1.2 Jy, YY 0.8 Jy), in CASA's phase convention, `exp(+2 pi i (u x + v y))`. The file states `BUNIT = 'UNCALIB'` and `ORIGIN = 'casacore'`, as CASA's exports do. |
+| Read by | `tests/interferometry/test_uvtable_casa_layout.py` (W8.12) |
+
+**Redistribution basis.** Both files are this project's own output, from its own
+script and a made-up source. Committing one small simulated CASA export was
+ruled by Peter Scicluna on 2026-12-27.
+
+**Verifying.** `sha256sum tests/data/casa_simulated.*` must print the checksums
+above; the test checks them too.
+
 ## `filters.csv`
 
 | | |

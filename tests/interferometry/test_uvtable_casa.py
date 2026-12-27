@@ -264,6 +264,7 @@ ROUND_TRIPS = [
     *[(n, ("I",)) for n in ("single_source", "antenna_names", "scans", "auto", "executions")],
     *[(n, ("I",)) for n in ("fields_first", "fields_second", "vla_names", "unitless")],
     *[(n, (None, "XX")) for n in ("many60", "many255", "many260")],
+    ("casa_simulated", ("I", "XX", "YY")),
 ]
 
 

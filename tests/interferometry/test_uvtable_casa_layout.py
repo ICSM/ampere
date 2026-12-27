@@ -6,10 +6,14 @@ files where they are available): the reference channel in the middle of the band
 two ``DATE`` parameters, ``BUNIT = 'UNCALIB'``, ``OBJECT = 'MULTI'``, one ``AIPS AN``
 table per observation and an ``AIPS FQ`` table whose ``SIDEBAND`` and ``CH WIDTH``
 depend on the telescope. The sky has CASA's sign, ``exp(+2 pi i (u x + v y))``.
+
+`TestVendoredFile` reads a file that CASA itself wrote, with the measurement
+set's own columns beside it (``tests/data/README.md``).
 """
 
 from __future__ import annotations
 
+import hashlib
 import warnings
 from pathlib import Path
 from typing import Any
@@ -303,6 +307,76 @@ class TestConvention:
         assert data.meta["conjugate_stated"] is True
         assert data.meta["convention"] == keywords.get("convention")
         assert data.meta["convention_source"] == next(iter(keywords))
+
+
+VENDORED = Path(__file__).parents[1] / "data" / "casa_simulated.uvfits"
+SHA256 = {
+    ".uvfits": "7dec35cdd55417232b711b8fa8cbad914540596ef1682f714ab3d1392aa18df8",
+    ".npz": "55ce69a5c0dc2d8f65dc10c4a8eff19a0751692a0555bbdb732d22f48a1fd276",
+}
+
+
+@pytest.mark.skipif(not VENDORED.is_file(), reason=f"{VENDORED.name} is not vendored")
+class TestVendoredFile:
+    """A file CASA 6.7.6 wrote from a simulated measurement set, and that set's columns."""
+
+    @staticmethod
+    def read(stokes: str) -> VisibilitySet:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            data = read_uvtable(VENDORED, stokes=stokes)
+        assert messages(caught) == []
+        assert data.meta["convention"] == "casa"
+        assert data.meta["convention_source"] == "header"
+        return data
+
+    @pytest.mark.parametrize("suffix", [".uvfits", ".npz"])
+    def test_the_checksums(self, suffix: str) -> None:
+        content = VENDORED.with_suffix(suffix).read_bytes()
+        assert hashlib.sha256(content).hexdigest() == SHA256[suffix]
+
+    @pytest.mark.parametrize("stokes", ["XX", "YY", "I"])
+    def test_it_holds_the_measurement_sets_columns(self, stokes: str) -> None:
+        data = self.read(stokes)
+        truth = np.load(VENDORED.with_suffix(".npz"))
+        rows, windows, channels = truth["time0"].size, 2, 2
+        shape = (rows, windows, channels)
+        assert data.n_samples == rows * windows * channels
+        assert not data.mask.any()
+        for w in range(windows):
+            # Its rows are in the file's order.
+            for key in ("time", "a1", "a2"):
+                np.testing.assert_array_equal(truth[f"{key}{w}"], truth[f"{key}0"])
+            frequency = truth[f"freq{w}"]
+            got = C / data.spectral_axis.values.reshape(shape)[:, w] * 1e6
+            np.testing.assert_allclose(got, np.tile(frequency, (rows, 1)), rtol=1e-12)
+            for i, values in enumerate((data.u.values, data.v.values)):
+                want = truth[f"uvw{w}"][:, i, None] * frequency / C
+                longest = np.abs(truth[f"uvw{w}"]).max() * frequency.max() / C
+                np.testing.assert_allclose(values.reshape(shape)[:, w], want, atol=2e-7 * longest)
+            # (row, channel, hand); CASA spreads WEIGHT over the channels of the window.
+            vis, weight = truth[f"data{w}"], truth[f"weight{w}"][:, None, :] / channels
+            if stokes == "I":
+                total = weight.sum(axis=-1)
+                want = (vis * weight).sum(axis=-1) / total
+            else:
+                hand = ["XX", "YY"].index(stokes)
+                want, total = vis[..., hand], weight[..., hand]
+            np.testing.assert_allclose(
+                data.visibility.reshape(shape)[:, w], np.conj(want), atol=1e-6
+            )
+            sigma = np.broadcast_to(total**-0.5, (rows, channels))
+            np.testing.assert_allclose(data.uncertainty.reshape(shape)[:, w], sigma, rtol=3e-7)
+        first, second = truth["a10"] + 1, truth["a20"] + 1
+        labels = [f"A{a:03d}-A{b:03d}" for a, b in zip(first, second, strict=True)]
+        assert data.extra_coords["baseline"][::4].tolist() == labels
+
+    @pytest.mark.parametrize(("stokes", "code"), [("XX", -5), ("YY", -6)])
+    def test_the_source_is_where_it_was_simulated(self, stokes: str, code: int) -> None:
+        data = self.read(stokes)
+        np.testing.assert_allclose(data.visibility, model(data, PRODUCTS[code]), atol=1e-4)
+        mirrored = np.conj(data.visibility) - model(data, PRODUCTS[code])
+        assert np.abs(mirrored).max() > 1.0
 
 
 class TestWindows:

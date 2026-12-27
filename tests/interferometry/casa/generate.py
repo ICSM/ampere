@@ -9,7 +9,8 @@ and needs nothing else of the repository. Each case simulates a small
 measurement set, exports it with ``exportuvfits``, and stores the truth beside it
 as ``.npz``: the main table's own columns read back with the table tool, and the
 sky that was simulated. ``manifest.json`` lists the exports, including those CASA
-refused. Nothing it writes belongs in git.
+refused. Nothing it writes belongs in git, with one exception: the case ``fixture`` is
+the pair of files vendored as ``tests/data/casa_simulated.*``.
 
 ``--real NAME=PATH`` exports an existing measurement set the same way.
 
@@ -531,12 +532,29 @@ def layout(export: Exporter, work: Path) -> None:
     export("unitless", ms, source=BOTH)
 
 
+def fixture(export: Exporter, work: Path) -> None:
+    """The small file vendored in ``tests/data``: a rising and a falling window, 12 rows."""
+    windows = [
+        {"freq": 230.0, "width": 0.5, "nchan": 2},
+        {"freq": 244.0, "width": -0.5, "nchan": 2},
+    ]
+    ms = simulate(
+        work / "casa_simulated.ms",
+        POLARISED,
+        windows=windows,
+        antennas=ANTENNAS[:4],
+        scans=[(-600.0, 600.0)],
+    )
+    export("casa_simulated", ms, source=POLARISED)
+
+
 CASES = {
     "sky": sky,
     "windows": windows,
     "polarisation": polarisation,
     "weights": weights,
     "layout": layout,
+    "fixture": fixture,
 }
 
 
