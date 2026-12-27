@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 import astropy.units as astropy_units
@@ -557,6 +557,10 @@ class BackendCapabilities:
     #: for the same reason ``astrometry`` and ``image`` are: one modality's slice
     #: must not be a change to every other track's fixture.
     line_fluxes: bool = False
+    # W8.0 -- appended, not interleaved.
+    #: Whether :meth:`ConformanceBackend.foreign` can return this backend's
+    #: foreign model. ``False`` by default, for the same reason as above.
+    foreign: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -681,6 +685,25 @@ class LineFluxPieces:
     """
 
     line_integration: type
+
+
+@dataclasses.dataclass(frozen=True)
+class ForeignPieces:
+    """The host-callable classes one backend supplies (*W8.0*).
+
+    ``foreign_model``
+        ``ForeignModel(fn, output=..., parameters=..., jacobian=...)``.
+    ``black_body``
+        The backend's shipped ``BlackBody``, the native model a foreign numpy
+        one must agree with.
+    ``gradient``
+        ``(fn, point) -> numpy``: the backend's own reverse-mode gradient of a
+        scalar function, or ``None`` where it has no autodiff.
+    """
+
+    foreign_model: type
+    black_body: type
+    gradient: Callable[[Any, Any], np.ndarray] | None = None
 
 
 @runtime_checkable
@@ -859,6 +882,12 @@ class ConformanceBackend(Protocol):
         then skips with a reason naming what is owed. The kind it speaks in,
         :class:`~ampere.core.LineFluxes`, is ``ampere.core``'s own — D1's
         placement once more.
+        """
+
+    def foreign(self) -> ForeignPieces:
+        """This backend's foreign model, and the native one it is held to (*W8.0*).
+
+        Only called when :attr:`BackendCapabilities.foreign` is declared.
         """
 
 

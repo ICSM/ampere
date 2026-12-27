@@ -110,6 +110,7 @@ from .gp import (
     WarpedKernel,
 )
 from .astrometry import EpochSample, ReflexOrbit
+from .foreign import ForeignFunction
 from .image import PSFConvolution
 from .instrument import (
     CalibrationScale,
@@ -136,6 +137,7 @@ from .models import (
     COORDINATE_UNIT,
     FLUX_UNIT,
     BlackBody,
+    ForeignModel,
     ModifiedBlackBody,
     PortableModel,
     PowerLaw,
@@ -178,6 +180,8 @@ __all__ = [
     "ClosurePhase",
     "DenseGP",
     "EpochSample",
+    "ForeignFunction",
+    "ForeignModel",
     "FourierSample",
     "FractionalModelGPNoise",
     "FractionalModelNoise",

@@ -92,6 +92,7 @@ from typing import Any
 import numpy as np
 
 from ampere.core.dataset import LIKELIHOOD_COMPONENT, FittingProblem
+from ampere.core.foreign import ForeignDerivativeError
 from ampere.results import Optimum, StartSummary, hash_of, provenance_attrs
 
 from .engine import draw_prior_positions, unconstrained_jacobian_correction
@@ -845,9 +846,17 @@ def _map_route(problem: FittingProblem, positions: np.ndarray, options: dict[str
     # The negated objective's Hessian: -(H[log_prob_unconstrained] - H[J]),
     # the first by the backend's autodiff, the second by finite differences
     # of the numpy-path term (module docstring: the term is cheap and smooth).
+    try:
+        density_curvature = hessian(realised, mode)
+    except ForeignDerivativeError:
+        # A foreign function's declared Jacobian is itself a host call, so the
+        # density has a gradient and no autodiff Hessian (W8.0): the scipy
+        # route's finite differences, on the same density.
+        density_curvature = finite_difference_hessian(
+            lambda u: float(problem.log_prob_unconstrained(u)), mode
+        )
     curvature = -(
-        hessian(realised, mode)
-        - finite_difference_hessian(lambda u: jacobian_term(problem, u), mode)
+        density_curvature - finite_difference_hessian(lambda u: jacobian_term(problem, u), mode)
     )
     covariance, refusal = covariance_from_hessian(curvature)
     return build_optimum(
