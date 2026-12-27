@@ -2562,6 +2562,8 @@ class FittingProblem:
             if capabilities is None
             else capabilities
         )
+        #: Whether ``capabilities=`` was passed, and so overrules what the pieces hold.
+        self.capabilities_given = capabilities is not None
         #: The objects already reported as unreadable by the walk (W8.20): once each.
         self._unreadable: set[str] = set()
         if capabilities is None and self.capabilities.differentiable and self.underivable_functions:

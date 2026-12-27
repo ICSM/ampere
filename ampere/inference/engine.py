@@ -1168,6 +1168,18 @@ def _refuse_foreign_parts(engine: str, problem: FittingProblem) -> None:
     )
 
 
+def _has_gradient(problem: FittingProblem) -> bool:
+    """Whether a gradient reaches every part of *problem*, as it stands now (W8.20).
+
+    ``problem.differentiable`` is settled at composition. A piece may build its
+    routine at the first evaluation, or be given one later, so the walk is made
+    again here, unless ``capabilities=`` was passed and overrules it.
+    """
+    return problem.differentiable and (
+        problem.capabilities_given or not problem.underivable_functions
+    )
+
+
 def _non_differentiable_parts(problem: FittingProblem) -> str:
     """What takes the gradient away, for a refusal to name (W8.0).
 

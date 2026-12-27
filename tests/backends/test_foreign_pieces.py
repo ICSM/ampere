@@ -464,6 +464,42 @@ def test_a_registry_or_a_project_does_not_spread_the_flag(native: Native) -> Non
     assert problem(native, other).differentiable is False
 
 
+class TestARoutineBuiltLater:
+    @staticmethod
+    def memoised(native: Native, **kwargs: Any) -> Any:
+        class Memo(native.module.CalibrationScale):
+            routine: Any = None
+
+            def _made(self) -> None:
+                if self.routine is None:
+                    self.routine = native.module.ForeignFunction(level, ["value"], **kwargs)
+
+            def apply(self, samples: Any, values: Any) -> Any:
+                self._made()
+                return super().apply(samples, values)
+
+        return Memo(FREE, label="gain")
+
+    def test_the_engines_ask_again(self, native: Native) -> None:
+        target = problem(native, self.memoised(native))
+        assert target.differentiable is True, "the walk at composition came before the evaluation"
+        for engine in (NUTSEngine, VIEngine):
+            with pytest.raises(EngineError, match=r"default\.instrument\.gain\.routine"):
+                engine(target)
+        with pytest.raises(EngineError, match=r"gain\.routine"):
+            optimise(target, method="map")
+        assert optimise(target, starts=1).route == "scipy"
+
+    def test_and_accept_one_with_a_derivative(self, native: Native) -> None:
+        NUTSEngine(problem(native, self.memoised(native, **SLOPE)))
+
+    def test_capabilities_given_by_hand_still_overrule_it(self, native: Native) -> None:
+        built = problem(native)
+        likelihood = Likelihood(GaussianFamily(), native.module.IndependentNoise())
+        data = Dataset(observed(), Instrument([self.memoised(native)]), likelihood=likelihood)
+        NUTSEngine(FittingProblem(line(native), [data], seed=1, capabilities=built.capabilities))
+
+
 def test_the_caller_s_own_precision_sets_the_tolerance(native: Native) -> None:
     """Both backends cast to float64 on the way in, which hides where a value came from."""
     grid = native.asarray(GRID.copy())

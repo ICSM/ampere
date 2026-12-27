@@ -58,6 +58,7 @@ from .engine import (
     _JITTER_SPREAD,
     DEFAULT_CACHE_SIZE,
     Engine,
+    _has_gradient,
     _non_differentiable_parts,
     _refuse_foreign_parts,
     default_live_points,
@@ -197,7 +198,7 @@ class NumpyroEngine(Engine):
                 f"ampere.backends.jax and build the problem from its pieces, or use a "
                 f"gradient-free engine (emcee, dynesty, zeus), which run every backend."
             )
-        if self.OFFERS_GRADIENTS and not problem.differentiable:
+        if self.OFFERS_GRADIENTS and not _has_gradient(problem):
             raise EngineError(
                 f"{self.NAME}'s {self.method!r} method needs a differentiable problem, and this "
                 f"one declares differentiable=False. The piece(s) declaring it here: "
