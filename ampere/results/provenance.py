@@ -602,7 +602,7 @@ def dataset_fingerprint(dataset: Dataset) -> dict[str, Any]:
         "likelihood": describe_likelihood(dataset.likelihood),
         "latent_size": None if dataset.latent is None else int(dataset.latent.size),
     }
-    if foreign := held_foreign_functions(foreign_holders(dataset)):
+    if foreign := held_foreign_functions(foreign_holders(dataset), unreadable={}):
         fingerprint["foreign"] = {path: held.describe() for path, held in foreign.items()}
     return fingerprint
 

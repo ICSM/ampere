@@ -335,3 +335,36 @@ class TestFixedArguments:
         assert problem(native, model=model).differentiable is True
         model.promote_buffer("value", prior=st.uniform(0, 5))
         assert problem(native, model=model).differentiable is False
+
+
+# -- what the flag does not count, and what it asks again ---------------------------------------
+
+
+def holder(native: Native, **members: Any) -> Any:
+    kind = type("Holder", (native.module.CalibrationScale,), members)
+    return kind(FREE, label="gain")
+
+
+def test_a_default_that_was_replaced_does_not_refuse_the_problem(native: Native) -> None:
+    bare = native.module.ForeignFunction(level, ["value"])
+    sloped = native.module.ForeignFunction(level, ["value"], **SLOPE)
+    base = type(holder(native, routine=bare))
+    assert problem(native, base(FREE, label="gain")).differentiable is False
+    for replacement in (sloped, None):
+        assert problem(
+            native, type("Child", (base,), {"routine": replacement})(FREE)
+        ).differentiable
+        own = base(FREE, label="gain")
+        own.routine = replacement
+        assert problem(native, own).differentiable is True
+
+
+def test_a_registry_or_a_project_does_not_spread_the_flag(native: Native) -> None:
+    clean = holder(native, made=[])
+    other = type(clean)(FREE, label="gain")
+    clean.project = type("Project", (), {"__init__": lambda self: None})()
+    clean.project.steps = [clean, other]
+    type(clean).made.extend([clean, other])
+    other.routine = native.module.ForeignFunction(level, ["value"])
+    assert problem(native, clean).differentiable is True
+    assert problem(native, other).differentiable is False
