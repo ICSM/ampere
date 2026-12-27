@@ -3,8 +3,8 @@
 Reproduces the ``plot_residuals(add_residuals(r, p))`` call on the
 ``independent/optimiser`` fit of ``docs/design/walkthroughs/persona_b2.py``, at
 the docs budget (``_irs.DOC_WALKERS`` x ``_irs.DOC_STEPS``). Full-budget
-numbers: the user-journeys memo, Appendix B.2 (index 1.111 +- 0.003, whiteness
-Q = 1490, p = 0.005).
+numbers: ``_gross_converged.py`` (index 1.111 +- 0.003, whiteness Q = 1490,
+p = 0.005).
 """
 
 # ruff: noqa: E402
