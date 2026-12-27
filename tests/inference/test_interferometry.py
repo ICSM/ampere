@@ -754,9 +754,11 @@ class TestSBIOnVisibilitiesAndClosurePhases:
         diagnostic and the marginal rank histograms cannot stand in for it: a
         posterior correct in each margin and wrong in their correlation passes
         SBC and fails TARP. Read as effect sizes over the median of five fits:
-        a single fit misses the limits at about one seed in eight, mostly by a
+        a single fit misses the limits at about one seed in ten, mostly by a
         failed training, and rounding alone (another CPU, another thread
-        count) draws again from that distribution.
+        count) draws again from that distribution. The median missed at none
+        of 20 fresh seeds; from their hundred fits it would at about one in
+        two hundred.
         """
         for calibration in calibrations:
             assert calibration.sizes["simulation"] == CALIBRATION_COUNT
