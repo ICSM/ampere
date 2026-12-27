@@ -174,13 +174,19 @@ def read_uvtable(
     weight``. A comment line that starts with ``u`` and ``v`` must be understood
     in full, names and units, or the file is refused. A ``sigma`` column (the
     uncertainty of each part) may replace the weights; amplitude and phase are
-    not read. *columns* overrides the names and may use ``"skip"``. ``Re``, ``Im``
-    are in jansky unless the column line gives another flux unit.
+    not read. A ``w`` is the weights when it follows ``Re`` and ``Im`` and no other column
+    gives the uncertainties; beside a weight or sigma column it is the third
+    baseline coordinate and is skipped; anywhere else, as in ``u v w Re Im``, the
+    file is refused. *columns* overrides the names and may use ``"skip"``. ``Re``,
+    ``Im`` are in jansky unless the column line gives another flux unit.
 
     **``.npz``** archives hold ``u``, ``v``, either a complex ``V`` or ``Re`` and ``Im``
-    (jansky), and ``weights`` (or ``weight``, ``w``). Other keys are not loaded
-    and nothing is unpickled: ``frank``'s ``units`` dict is therefore not read, and
-    its archives need *uv_unit*.
+    (jansky), and one of ``weights`` (``weight``, ``wgt``, ``wt``) or ``sigma``
+    (``uncertainty``), in any case; an archive with more than one of these is refused. A
+    ``w`` beside one of them is the third baseline coordinate and is not used; on
+    its own it is read as the weights with a warning, and refused if any of it is
+    negative. Other keys are not loaded and nothing is unpickled: ``frank``'s
+    ``units`` dict is therefore not read, and its archives need *uv_unit*.
 
     **Before trusting a new file**, check the units of ``u`` and ``v``, the sign,
     the weights against the scatter of the data (CASA's are inverse variances
@@ -405,9 +411,10 @@ class _Table:
 
 
 #: The keys of an ``.npz`` archive that are read; the others are never loaded, so
-#: ``frank``'s pickled ``units`` dict is left alone.
+#: ``frank``'s pickled ``units`` dict is left alone. The weights and sigmas are read
+#: under any spelling ``_COLUMN_NAMES`` knows (:func:`_gives_uncertainty`).
 _NPZ_KEYS = frozenset(
-    {"u", "v", "V", "vis", "Re", "re", "Im", "im", "weights", "weight", "w"}
+    {"u", "v", "V", "vis", "Re", "re", "Im", "im", "w"}
     | {"wavelength", "wle", "frequency", "freq", "freqs"}
 )
 
@@ -421,12 +428,21 @@ _NPZ_BOUNDS = {
 }
 
 
+def _gives_uncertainty(name: str) -> bool:
+    """Whether an array of this name is the weights or the sigmas (``w`` may be neither)."""
+    return _COLUMN_NAMES.get(name.lower()) in ("weight", "sigma")
+
+
 def _read_npz(file: Path) -> _Table:
     table = _Table()
     try:
         with np.load(file, allow_pickle=False) as archive:
             present = list(archive.files)
-            arrays = {name: np.asarray(archive[name]) for name in present if name in _NPZ_KEYS}
+            arrays = {
+                name: np.asarray(archive[name])
+                for name in present
+                if name in _NPZ_KEYS or _gives_uncertainty(name)
+            }
     except (ValueError, OSError, zipfile.BadZipFile) as exc:
         raise UVTableError(f"read_uvtable: {file.name} is not a readable .npz ({exc}).") from exc
 
@@ -436,7 +452,15 @@ def _read_npz(file: Path) -> _Table:
                 return arrays[name]
         return None
 
-    wanted = {"u": pick("u"), "v": pick("v"), "weight": pick("weights", "weight", "w")}
+    # As in a text table, ``w`` is the weight only when nothing else gives the uncertainties.
+    stated = [name for name in arrays if _gives_uncertainty(name)]
+    if len(stated) > 1:
+        raise UVTableError(
+            f"read_uvtable: {file.name} gives the uncertainties more than once "
+            f"({', '.join(stated)}). Save it with one of them."
+        )
+    uncertainty = _COLUMN_NAMES[stated[0].lower()] if stated else "weight"
+    wanted = {"u": pick("u"), "v": pick("v"), uncertainty: pick(*stated) if stated else pick("w")}
     vis = pick("V", "vis")
     if vis is not None:
         if not np.iscomplexobj(vis):
@@ -462,6 +486,8 @@ def _read_npz(file: Path) -> _Table:
                 f"read_uvtable: {file.name}'s {name} has shape {column.shape}, not ({n},)."
             )
         table.columns[name] = column
+    if not stated:
+        _check_lone_w(file, table.columns["weight"], present)
     given = {
         name: pick(*keys)
         for name, keys in (
@@ -491,6 +517,23 @@ def _read_npz(file: Path) -> _Table:
             )
         table.columns[name] = np.broadcast_to(column.reshape(-1), (n,)).copy()
     return table
+
+
+def _check_lone_w(file: Path, w: np.ndarray, present: Sequence[str]) -> None:
+    """Refuse a ``w`` that may be a coordinate; warn that any other is taken as the weights."""
+    if (w < 0).any():
+        raise UVTableError(
+            f"read_uvtable: {file.name}'s only candidate for the weights is w, which has negative "
+            f"values: it may be the third baseline coordinate. Save the weights as 'weights', or "
+            f"the uncertainties as 'sigma'."
+        )
+    warnings.warn(
+        f"ampere.interferometry.read_uvtable: {file.name} has no weights or sigma array, and its "
+        f"w is read as the weights (it has {sorted(present)}). If w is the third baseline "
+        f"coordinate, every uncertainty is wrong: save the weights as 'weights'.",
+        UserWarning,
+        stacklevel=4,
+    )
 
 
 _HEADER_SPECTRAL = re.compile(
@@ -547,10 +590,25 @@ def _column_line(line: str) -> _ColumnLine | None:
 def _resolve_w(
     entries: list[tuple[str | None, str | None]],
 ) -> list[tuple[str | None, str | None]]:
-    """``w`` is the weight, unless another column already gives the uncertainties."""
-    given = any(name in ("weight", "sigma") for name, _ in entries)
-    meaning = "skip" if given else "weight"
-    return [(meaning if name == "w" else name, unit) for name, unit in entries]
+    """What each ``w`` is: the weight, or the third baseline coordinate.
+
+    It is the coordinate, and skipped, when another column gives the uncertainties.
+    Otherwise it is the weight if it follows ``Re`` and ``Im``, as in the tables
+    ``galario`` documents. Anywhere else (``u v w Re Im``) it stays ``w``, undecided.
+    """
+    names = [name for name, _ in entries]
+    given = "weight" in names or "sigma" in names
+    after = max(names.index("re"), names.index("im")) if {"re", "im"} <= set(names) else len(names)
+
+    def meaning(position: int) -> str:
+        if given:
+            return "skip"
+        return "weight" if position > after else "w"
+
+    return [
+        (meaning(position) if name == "w" else name, unit)
+        for position, (name, unit) in enumerate(entries)
+    ]
 
 
 def _header_units(
@@ -559,7 +617,8 @@ def _header_units(
     """The unit the column line states for each column, by canonical name.
 
     With *columns* given, the unit of a name the line spells in a way this reader
-    does not understand belongs to the column in the same position.
+    does not understand, or of an undecided ``w``, belongs to the column in the same
+    position.
     """
     if line.unknown and columns is None:
         raise UVTableError(
@@ -569,7 +628,7 @@ def _header_units(
         )
     units = {name: unit for name, unit in line.entries if name is not None}
     for position, (name, unit) in enumerate(line.entries):
-        if name is None and unit:
+        if name in (None, "w") and unit:
             if len(line.entries) != len(names):
                 raise UVTableError(
                     f"read_uvtable: {file.name}'s column line states the unit {unit!r} for a "
@@ -678,6 +737,13 @@ def _read_text(file: Path, columns: Sequence[str] | None) -> _Table:
             f"or head the file with a line such as '# u[m] v[m] Re Im weight freq[Hz]'."
         )
 
+    if "w" in names:
+        raise UVTableError(
+            f"read_uvtable: {file.name} has a column w that does not follow Re and Im, where it "
+            f"is usually the third baseline coordinate, and no other column gives the "
+            f"uncertainties. If w is the weights, call it 'weight' in columns=; if it is the "
+            f"coordinate, add a weight or sigma column."
+        )
     real = [name for name in names if name != "skip"]
     repeated = sorted({name for name in real if real.count(name) > 1})
     missing = [name for name in ("u", "v", "re", "im") if name not in real]

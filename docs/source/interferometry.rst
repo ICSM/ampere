@@ -614,6 +614,11 @@ The prediction side is the same as above:
   continuum table is one channel, a UVFITS file one per IF and channel.
   Frequencies are taken as written: no correction of the velocity frame is
   applied.
+* **A column or array called** ``w`` may be the weights or the third baseline
+  coordinate. Beside a ``weight`` or ``sigma`` it is the coordinate and is not used.
+  With neither, it is the weights in a text table that has it after ``Re`` and
+  ``Im``, and the file is refused when it stands elsewhere (``u v w Re Im``); in a ``.npz``
+  it is read as the weights with a warning, or refused if any value is negative.
 * **Weights** are inverse variances of each of the real and imaginary parts,
   so the sigma is ``1 / sqrt(weight)``. Zero and negative weights are masked and
   counted in ``meta``, as are autocorrelations in a UVFITS

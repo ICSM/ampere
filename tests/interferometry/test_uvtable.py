@@ -261,6 +261,63 @@ class TestNpz:
         check(read_uvtable(path, uv_unit=u.m))
 
 
+class TestThirdCoordinate:
+    """``w`` is the weights in one file and the third baseline coordinate in another."""
+
+    W = np.linspace(-50.0, 60.0, N)
+
+    @pytest.mark.parametrize("key", ["weights", "Weights", "weight", "wgt", "wt", "sigma", "Sigma"])
+    def test_npz_w_beside_the_uncertainties_is_not_used(self, tmp_path: Path, key: str) -> None:
+        t = columns()
+        values = t["weight"] if key.lower() != "sigma" else 1.0 / np.sqrt(t["weight"])
+        path = tmp_path / "uv.npz"
+        np.savez(path, u=t["u"], v=t["v"], w=self.W, V=t["re"] + 1j * t["im"], **{key: values})
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            check(read_uvtable(path, uv_unit="lambda", wavelength=WAVE * u.m, conjugate=False))
+
+    def test_npz_with_only_w(self, tmp_path: Path) -> None:
+        t = columns()
+        arrays = {"u": t["u"], "v": t["v"], "V": t["re"] + 1j * t["im"]}
+        path = tmp_path / "uv.npz"
+        np.savez(path, **arrays, w=t["weight"])
+        with pytest.warns(UserWarning, match="^ampere.*w is read as the weights"):
+            check(read_uvtable(path, uv_unit="lambda", wavelength=WAVE * u.m))
+        np.savez(path, **arrays, w=self.W)
+        with pytest.raises(UVTableError, match=r"third baseline coordinate.*'weights'"):
+            read_uvtable(path, uv_unit="lambda", wavelength=WAVE * u.m)
+
+    def test_npz_with_two_statements_of_the_uncertainties(self, tmp_path: Path) -> None:
+        t = columns()
+        path = tmp_path / "uv.npz"
+        vis = t["re"] + 1j * t["im"]
+        np.savez(path, u=t["u"], v=t["v"], V=vis, weights=t["weight"], sigma=t["weight"])
+        with pytest.raises(UVTableError, match="more than once"):
+            read_uvtable(path, uv_unit="lambda", wavelength=WAVE * u.m)
+
+    def test_text(self, tmp_path: Path) -> None:
+        t = columns(metres=True)
+        five = {"u": t["u"], "v": t["v"], "w": self.W, "re": t["re"], "im": t["im"]}
+        kwargs: dict[str, Any] = {"wavelength": WAVE * u.m}
+        path = write_text(tmp_path / "five.txt", five, "# u[m] v[m] w Re Im\n")
+        with pytest.raises(UVTableError, match="third baseline coordinate"):
+            read_uvtable(path, **kwargs)
+        with pytest.raises(UVTableError, match="third baseline coordinate"):
+            read_uvtable(path, columns=["u", "v", "w", "re", "im"], **kwargs)
+        header = "# u[m] v[m] w[m] Re Im weight\n"
+        path = write_text(tmp_path / "six.txt", {**five, "weight": t["weight"]}, header)
+        check(read_uvtable(path, **kwargs))
+
+    def test_columns_can_say_that_it_is_the_weight(self, tmp_path: Path) -> None:
+        t = columns(metres=True)
+        moved = {"u": t["u"], "v": t["v"], "w": t["weight"] / 1e6}
+        moved.update(re=t["re"] * 1e3, im=t["im"] * 1e3)
+        header = "# u[m] v[m] w[mJy^-2] Re[mJy] Im[mJy]\n"
+        path = write_text(tmp_path / "uv.txt", moved, header)
+        names = ["u", "v", "weight", "re", "im"]
+        check(read_uvtable(path, wavelength=WAVE * u.m, columns=names))
+
+
 def write_uvfits(
     path: Path,
     *,
