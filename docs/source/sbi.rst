@@ -387,9 +387,10 @@ so compare it with an exact posterior's value at the same count, never with a
 fixed threshold.) A hundred SBC samples — the
 floor ``sbi``'s own ``check_sbc``/``run_tarp`` warn below, and what a smoke
 row can afford — simply lack the power to see it:
-``tests/inference/test_sbi.py``'s fast-path fixture pins the mechanics and
-an honest-against-narrowed contrast at that power, and says so in its own
-docstring rather than being read as a clean bill of health. Set a real
+``tests/inference/test_sbi.py``'s fast-path fixture pins the mechanics at
+that power, and at 1000 simulations that the miscalibration stays mild and that
+a deliberately narrowed posterior is told apart from it; its docstring says so
+rather than being read as a clean bill of health. Set a real
 calibration budget from ``tests/results/test_calibration.py``'s exact
 linear-Gaussian null (``TestAgainstAnExactPosterior``) instead, which is
 where calibration *correctness* — as opposed to the fast path's plumbing —

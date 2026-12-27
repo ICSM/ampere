@@ -1709,10 +1709,10 @@ class _Narrowed:
 CALIBRATION_COUNT = 100
 CALIBRATION_DRAWS = 100
 
-#: The count for a row that asserts a posterior **is** calibrated. At a hundred
-#: simulations the area-to-curve of an *exact* posterior scatters by 0.02, so a
-#: limit tight enough to mean anything fails correct code; at a thousand it
-#: scatters by 0.005.
+#: The count for a row that asserts a posterior **is** calibrated, or is not.
+#: At a hundred simulations the area-to-curve of an *exact* posterior scatters
+#: by 0.02, so a limit tight enough to mean anything fails correct code; at a
+#: thousand it scatters by 0.005.
 CALIBRATED_COUNT = 1000
 
 
@@ -1777,9 +1777,9 @@ def calibration_engine() -> Any:
     lack the power to see it. (That investigation also read ``c2st_ranks``
     rising from 0.575 at count 100 to 0.875 at 500 as evidence of the same.
     It is not: the statistic rises with the count for an *exact* posterior
-    too, to 0.94 at 1000.) The rows below pin the fast path's mechanics, the
-    honest-against-narrowed contrast at a hundred simulations, and at a
-    thousand that the miscalibration stays mild; calibration
+    too, to 0.94 at 1000.) The rows below pin the fast path's mechanics at
+    a hundred simulations, and at a thousand that the miscalibration stays mild
+    and that a narrowed posterior is told apart from it; calibration
     correctness itself is carried by ``tests/results/test_calibration.py``'s
     exact linear-Gaussian null (``TestAgainstAnExactPosterior``).
     """
@@ -1840,17 +1840,16 @@ class TestTheCalibrationFastPath:
 
         A power-limited smoke row (see ``calibration_engine``): the pins below
         are set from the fixture's measured scatter, not from what a
-        calibrated posterior would give, and are tight only relative to the
-        narrowed arm a few rows down.
+        calibrated posterior would give.
 
         W5.26 (7): the threshold was ``> 0.05`` until a GitHub-hosted runner
         (CI run 35684651060, reproduced byte-for-byte on 35688582595 at
         0.01983926) failed it on a genuinely calibrated posterior — a p-value
         threshold set at 0.05 fails 5 % of calibrated fits *by construction*,
         so any new machine's floats re-roll that die. ``> 0.001`` keeps two
-        orders of magnitude clear of that false-positive rate while staying
-        far below the miscalibrated arm's own ``< 0.01`` a few lines down, so
-        the two arms remain separated by an order of magnitude either way.
+        orders of magnitude clear of that false-positive rate. What tells a
+        miscalibrated posterior apart is the narrowed arm below, at a thousand
+        simulations.
         """
         assert float(np.min(calibration["ks_pvalue"].values)) > 0.001
 
@@ -1864,24 +1863,32 @@ class TestTheCalibrationFastPath:
         _assert_calibrated(powered_calibration)
 
     def test_a_temperature_scaled_posterior_fails_the_same_check(
-        self, calibration_engine: Any, calibration: Any
+        self, calibration_engine: Any, powered_calibration: Any
     ) -> None:
-        """The arm that proves the check can fail — same engine, same batch size."""
+        """The arm that proves the check can fail — same engine, same batch size.
+
+        At a thousand simulations, because at a hundred the area-to-curve's own
+        scatter took it past the limit at one seed in 24. The rank spread
+        replaces a KS p-value, which at this count is below 0.01 for about half
+        of the honest networks too.
+        """
         narrowed = calibration_engine.calibrate(
-            count=CALIBRATION_COUNT,
+            count=CALIBRATED_COUNT,
             posterior_draws=CALIBRATION_DRAWS,
             posterior=_Narrowed(calibration_engine.posterior),
         )
-        assert float(np.min(narrowed["ks_pvalue"].values)) < 0.01
+        assert np.all(_calibration_statistics(narrowed).spread > 1.2)
         # Under-dispersion is a *negative* area-to-curve in TARP's convention,
-        # and the honest posterior's is not.
+        # and the honest posterior's is nearer zero.
         atc = float(narrowed.attrs["ampere_calibration_tarp_atc"])
         assert atc < -0.02
-        assert atc < float(calibration.attrs["ampere_calibration_tarp_atc"])
+        assert atc < float(powered_calibration.attrs["ampere_calibration_tarp_atc"])
         # And the coverage curve says it in the units a reader quotes.
         levels = np.asarray(narrowed.coords["level"].values, dtype=float)
         squeezed = float(np.interp(0.68, levels, np.asarray(narrowed["coverage"].values)[:, 0]))
-        honest = float(np.interp(0.68, levels, np.asarray(calibration["coverage"].values)[:, 0]))
+        honest = float(
+            np.interp(0.68, levels, np.asarray(powered_calibration["coverage"].values)[:, 0])
+        )
         assert squeezed < 0.45 < honest
 
     def test_it_attaches_to_a_run_and_survives_netcdf(
