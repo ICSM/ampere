@@ -125,12 +125,12 @@ import numpy as np
 
 from ampere.core.dataset import Evaluation, FittingProblem, part_name
 from ampere.core.exceptions import LoweringError
-from ampere.core.simulate import Executor
 from ampere.core.realisation import (
     log_likelihood_terms_of,
     realise,
     registered_realisations,
 )
+from ampere.core.simulate import Executor
 from ampere.results import Optimum, emit
 from ampere.results.exceptions import ResultsError
 from ampere.results.optimum import aligned
@@ -1181,9 +1181,10 @@ def _non_differentiable_parts(problem: FittingProblem) -> str:
     routines = [f"{path} = {held!r}" for path, held in problem.underivable_functions.items()]
     if routines:
         named.append(
-            f"the host callable(s) no gradient passes through: {'; '.join(routines)} — pass "
-            f"jacobian= to this backend's ForeignFunction, or fixed_arguments=True where every "
-            f"argument is held fixed"
+            f"the host callable(s) no gradient passes through: {'; '.join(routines)} — wrap each "
+            f"with this backend's ForeignFunction or ForeignModel and pass jacobian=, or, where "
+            f"every argument is held fixed, say so: fixed_arguments=True on a ForeignFunction, "
+            f"fixed=True on every Parameter of a ForeignModel"
         )
     return ", ".join(named) or "none by their own flags; capabilities= was passed explicitly"
 

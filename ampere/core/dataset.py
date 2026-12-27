@@ -143,6 +143,7 @@ from .exceptions import (
 from .foreign import (
     ForeignFunction,
     held_foreign_functions,
+    hold_nested_arguments,
     model_foreign_functions,
     underivable_functions,
     warn_unreadable,
@@ -2571,6 +2572,10 @@ class FittingProblem:
                 f"capabilities must be a Capabilities record, got "
                 f"{type(self.capabilities).__name__}."
             )
+        if self.capabilities.backend != "reference":
+            taken_on_trust = capabilities is None and self.capabilities.differentiable
+            for roots in self._foreign_holders().values():
+                hold_nested_arguments(roots, taken_on_trust)
 
         self.reference_values: dict[str, Value] = (
             self._prior_median()

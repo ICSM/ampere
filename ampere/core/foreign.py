@@ -57,6 +57,7 @@ __all__ = [
     "callable_identity",
     "foreign_callables",
     "held_foreign_functions",
+    "hold_nested_arguments",
     "model_foreign_functions",
     "underivable_functions",
     "warn_unreadable",
@@ -324,6 +325,8 @@ class ForeignFunction:
         #: The arguments already warned about in :meth:`_unresponsive`: once each.
         self._flat: set[str] = set()
         self.fixed_arguments = bool(fixed_arguments)
+        #: Set by :meth:`hold_arguments`: the same check, on a ``ForeignModel``'s word.
+        self._held_fixed = False
         #: Each argument as :meth:`_check_fixed` first saw it, and its dtype's precision.
         self._first: dict[str, tuple[np.ndarray, float]] = {}
         #: A digest of each grid seen, until there are too many: see :meth:`_check_grid`.
@@ -427,12 +430,23 @@ class ForeignFunction:
 
         *given* is :meth:`precisions` of the values as the caller passed them.
         """
-        if self.fixed_arguments:
+        if self.fixed_arguments or self._held_fixed:
             self._check_fixed(ndims, values, given)
             self._check_grid(ndims, grid)
         lead, grids, shared, stacks = self._unstack(ndims, grid, values)
         result = self._rows(grids, shared, stacks)
         return result.reshape(lead + result.shape[1:])
+
+    def hold_arguments(self, held: bool) -> None:
+        """Start, or stop, holding every call to the first one's arguments, as declared ones are.
+
+        For a function whose arguments are fixed by the declarations of the
+        ``ForeignModel`` it belongs to, where another piece makes the calls
+        (:func:`hold_nested_arguments`). It is no part of :meth:`describe`.
+        """
+        self._held_fixed = held
+        if held:
+            self._first.clear()
 
     @staticmethod
     def precisions(values: Sequence[Any]) -> tuple[float, ...]:
@@ -770,6 +784,15 @@ class ForeignFunction:
     def argument_moved(self, name: str, first: np.ndarray, rows: np.ndarray) -> str:
         """Why a call that breaks ``fixed_arguments=True`` is refused."""
         seen = np.unique(rows, axis=0)[:3].tolist()
+        if not self.fixed_arguments:
+            return (
+                f"ampere: {self!r} belongs to a ForeignModel whose parameters are all held fixed, "
+                f"inside another piece, and it was called with another {name!r}: it was "
+                f"{first.tolist()!r} at the first call and is now among {seen!r}. The problem was "
+                f"taken as differentiable because those parameters are fixed, and this routine's "
+                f"derivative would be missing from the fit. If {name!r} varies, give that "
+                f"ForeignModel a jacobian=, or a prior on the parameter and a gradient-free engine."
+            )
         return (
             f"ampere: {self!r} was declared fixed_arguments=True, and its argument {name!r} "
             f"changed: it was {first.tolist()!r} at the first call and is now among {seen!r}. The "
@@ -803,7 +826,7 @@ class ForeignFunction:
             f"{self!r} has no derivative: it is a host callable and no Jacobian was declared. "
             f"Pass jacobian= (a callable, or {FINITE_DIFFERENCE!r} with an explicit step=), or "
             f"use a gradient-free engine. If every argument is held fixed, declare "
-            f"fixed_arguments=True."
+            f"fixed_arguments=True, or, on a ForeignModel, every parameter fixed=True."
         )
 
     def no_second_derivative(self) -> str:
@@ -1364,11 +1387,11 @@ def foreign_callables(owner: object) -> dict[str, dict[str, Any]]:
     return {path: function.describe() for path, function in found.items()}
 
 
-def _settled(models: Sequence[tuple[Any, bool]]) -> list[ForeignFunction]:
-    """The functions of those *models* at the root whose own parameters are all held fixed."""
+def _settled(models: Sequence[tuple[Any, bool]], *, nested: bool = False) -> list[ForeignFunction]:
+    """The functions of those *models* whose own parameters are all held fixed."""
     settled: list[ForeignFunction] = []
     for model, root in models:
-        if root:
+        if not (nested and root):
             with contextlib.suppress(Exception):  # an overridden property: not known to be fixed
                 settled.extend(model._foreign_held_fixed())
     return settled
@@ -1383,7 +1406,8 @@ def underivable_functions(
     (``lowering.md`` §8.1). Left out: a function with a derivative on its own
     backend, one declared ``fixed_arguments=True``, and the one a
     :class:`~ampere.core.ForeignModel` calls when no free parameter of that model
-    reaches it, which the model works out for itself.
+    reaches it, which the model works out for itself, whether it is the problem's
+    model or a part of another piece.
     """
     found = _walk(roots)
     if unreadable is None:
@@ -1396,3 +1420,19 @@ def underivable_functions(
         for path, function in _named(found).items()
         if not (function.DIFFERENTIABLE or function.fixed_arguments or id(function) in settled)
     }
+
+
+def hold_nested_arguments(roots: Mapping[str, object], trusted: bool) -> None:
+    """Check from now on the calls of each all-fixed :class:`~ampere.core.ForeignModel` inside.
+
+    The parameters of a model that is part of another piece are not the problem's:
+    that piece decides what it is called with. So where a problem was taken as
+    differentiable on the word of those parameters (*trusted*), its function is held
+    to the first call's arguments, as ``fixed_arguments=True`` holds one (W8.20).
+    Any other is let go again, since a model may be in one problem after another.
+    """
+    models = _walk(roots).models
+    fixed = {id(function) for function in _settled(models, nested=True)}
+    for model, root in models:
+        if not root:
+            model.foreign.hold_arguments(trusted and id(model.foreign) in fixed)
