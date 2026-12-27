@@ -48,7 +48,7 @@ import numpy as np
 import pytest
 import scipy.linalg
 
-from ampere.core import GaussianFamily, Likelihood
+from ampere.core import EquispacedFourierGP, GaussianFamily, HilbertSpaceGP, Likelihood
 from ampere.core.efgp import (
     fourier_grid,
     solve_iterative,
@@ -190,12 +190,12 @@ def test_resolution_crossover(benchmark: Any, per_axis: int, family: str) -> Non
     where it falls near ``m = 576``, and reported in ``likelihoods.md`` §7.
     """
     if family == "hsgp":
-        solver = bakeoff.HilbertSpaceGP(
+        solver = HilbertSpaceGP(
             basis_size=(per_axis, per_axis), boundary_factor=bakeoff.BOUNDARY_FACTOR
         )
         label = f"HSGP m={per_axis**2}"
     else:
-        solver = bakeoff.EquispacedFourierGP(
+        solver = EquispacedFourierGP(
             basis_size=(per_axis + 1, per_axis + 1), boundary_factor=bakeoff.BOUNDARY_FACTOR
         )
         label = f"EFGP m={(per_axis + 1) ** 2}"
