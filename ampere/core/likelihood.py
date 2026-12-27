@@ -2970,12 +2970,13 @@ class JointGaussianProcessNoise(NoiseModel):
         two exact routes describe one covariance.
     ``"reduced_rank"``
         Unequal per-channel variances with a feature solver bound —
-        :class:`HilbertSpaceGP` or ``EquispacedFourierGP``. With ``K_x ≈ Φ̃ Φ̃ᵀ``, ``B ⊗ K_x ≈ (I_T ⊗ Φ̃)(B ⊗ I_m)(I_T ⊗
-        Φ̃)ᵀ`` is a ``Tm``-feature model against a noise that is *diagonal in
-        the original basis*, so Woodbury is exact in the approximation at
-        ``O(TN·(Tm)²)`` and the whitened block is ``Tm`` long. The solver's
-        ``jitter`` is added to every channel's noise diagonal, exactly as the
-        solver adds it on one dataset. ``B ⊗ K_x`` is never formed.
+        :class:`HilbertSpaceGP` or ``EquispacedFourierGP``. With
+        ``K_x ≈ Φ̃ Φ̃ᵀ``, ``B ⊗ K_x ≈ (I_T ⊗ Φ̃)(B ⊗ I_m)(I_T ⊗ Φ̃)ᵀ`` is a
+        ``Tm``-feature model against a noise that is *diagonal in the original
+        basis*, so Woodbury is exact in the approximation at ``O(TN·(Tm)²)``
+        and the whitened block is ``Tm`` long. The solver's ``jitter`` is added
+        to every channel's noise diagonal, exactly as the solver adds it on one
+        dataset. ``B ⊗ K_x`` is never formed.
 
     Unequal variances with any other solver — :class:`QuasisepGP` above all,
     which has no Kronecker-free ``O(N)`` form once the diagonal couples the
@@ -3472,7 +3473,8 @@ class JointGaussianProcessNoise(NoiseModel):
         lifts that. The rotation leaves ``I ⊗ diag(sigma²)`` diagonal only
         when every channel carries the same vector, so equal channels keep the
         rotated ``T·O(N)`` path and unequal ones go dense (``DenseGP``) or
-        reduced-rank (``HilbertSpaceGP`` or ``EquispacedFourierGP``) — chosen by the bound solver, never by an argument.
+        reduced-rank (``HilbertSpaceGP`` or ``EquispacedFourierGP``) — chosen
+        by the bound solver, never by an argument.
         What is still refused is the combination with no route at all: unequal
         channels under any other solver, ``QuasisepGP`` above all. A group
         whose channels disagree about carrying uncertainties at all is refused

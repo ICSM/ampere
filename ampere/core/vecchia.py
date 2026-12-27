@@ -3,9 +3,10 @@ r"""The Vecchia approximation: the sparse, non-rank-limited candidate (**W5.6**)
 The other half of W5.6's bake-off (:mod:`ampere.core.efgp` is the first), and
 the one ``DEVELOPMENT_PLAN.md`` §5 describes as "the one that handles rough
 processes without a rank limit". Unlike its sibling, which W8.7 shipped on three
-backends, this is a **reference-only measurement prototype**: numpy and scipy, no torch or jax twin, and distinct
-from the declared :class:`~ampere.core.VecchiaGP` strategy slot, which stays
-closed until the bake-off's decision-log row is acted on.
+backends, this is a **reference-only measurement prototype**: numpy and scipy,
+no torch or jax twin, and distinct from the declared
+:class:`~ampere.core.VecchiaGP` strategy slot, which stays closed
+until the bake-off's decision-log row is acted on.
 
 The method
 ----------
