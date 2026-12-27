@@ -101,8 +101,18 @@ The central 95 % interval covers the truth on all four qualified parameters::
 
 (the truth is +1 for every row: slope and intercept 1.0, both calibration
 factors 1.0.) The run's own convergence check fails at this budget (R-hat
-about 2.6 on every variable), so read the intervals as a smoke test of the
-composition rather than as a result.
+2.5 to 2.7), so read the intervals as a smoke test of the composition rather
+than as a result. In particular they are too narrow: the walkers start in a
+tight ball at the optimiser's mode and have not spread after 150 steps. A longer
+run (100 walkers, 2000 steps, 1000 burn-in; R-hat 1.13 to 1.16, so still a
+little above 1.1) gives slope 1.0064 +/- 0.0121 and intercept 0.88 +/- 0.131
+(95 % [0.629, 1.141]), so the intercept's interval above is about half that
+width and the slope's about three quarters. The calibration factors' widths
+agree.
+
+The figures differ from those quoted before W8.26 mainly because the default
+start changed in 1.0.0b2, from prior draws to the optimiser's mode, and not
+because of the grid, whose own effect is below sampling noise.
 """
 
 from __future__ import annotations

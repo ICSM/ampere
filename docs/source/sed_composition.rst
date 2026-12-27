@@ -245,10 +245,9 @@ overhead, so ``python -m examples.sed_composition`` restricts every BLAS
 thread pool to one thread before numpy is imported (see
 ``examples/sed_composition/__main__.py``'s docstring) — measured, that
 roughly halves the per-evaluation time. With that restriction, 16 walkers x
-450 steps (180 discarded as burn-in — 7 200 evaluations) finished in one to
-under two minutes on the reference backend (65-100 s across a few runs on a
-machine shared with other work — see the branch report for one specific
-run's numbers), and recovered all four parameters inside their central 95 %
+450 steps (180 discarded as burn-in — 7 200 evaluations) finished in about a
+minute on the reference backend (53 s on 2026-12-27, the whole command, on a
+machine shared with other work), and recovered all four parameters inside their central 95 %
 interval:
 
 .. code-block:: text
@@ -261,7 +260,13 @@ interval:
         model.temperature                             +179.0 +- 0.5   95%[+178.0, +180.1]  (truth +180)  ok
 
 (Figures are rounded here, from a run of 2026-12-27; every random draw is
-seeded, so re-running the script reproduces them.) ``model.temperature``,
+seeded, so re-running the script reproduces them. They are much narrower than
+those this page quoted before, mainly because the walkers now start at the
+optimiser's mode, the default since 1.0.0b2, rather than from prior draws, from
+which five of the sixteen had stuck; the longer tabulation's own effect is below
+sampling noise.) The temperature is a borderline pass: its 95 % interval only
+just contains the truth, and a converged NUTS run on the jax backend gives
+[177.95, 179.94], which just misses 180 K. ``model.temperature``,
 ``model.beta`` and ``model.scale`` are the classic modified-blackbody
 degeneracy, correlated with each other, which is why this page reads the
 interval and not the point estimate. At this budget the run's own convergence
