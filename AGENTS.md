@@ -44,10 +44,10 @@ Merged by 2026-12-27: the foreign function (W8.0), numpyro's other
 kernels, the emulator memo, `ampere.photometry` and the filter library,
 model comparison (`ampere.results.compare`), the CASSIS reader,
 `FixedCovarianceNoise`, the predictive check in observation space, the
-logarithmic bounds check and `add_predictions`. Still to come: the
+logarithmic bounds check, `add_predictions` and the uv-table reader
+(`read_uvtable`, CASA's exports read natively). Still to come: the
 emulator itself, radial profiles
-(`docs/design/modalities/radial_profiles.md` is the design), the uv-table
-reader (PR #98), EFGP on torch and jax, the model zoo, the debris-disc
+(`docs/design/modalities/radial_profiles.md` is the design), EFGP on torch and jax, the model zoo, the debris-disc
 flagship, the follow-ups, `1.0.0b3`. The
 horizon beyond it is `docs/design/horizon_beyond_phase7.md` §9 (Phases
 9–10) re-ranked by `docs/design/user_journeys_memo.md` §6.
