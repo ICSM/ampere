@@ -457,7 +457,7 @@ gross effect, not a fine one), not these exact figures. The whole run — three
 arms, twelve simulations each — takes about two and a half minutes on the
 reference backend.
 
-10. Reading an OIFITS file: the front door
+10. Reading a data file: the front door
 ---------------------------------------------
 
 Everything above builds its containers from arrays. Real interferometric data
@@ -562,6 +562,176 @@ with ``VISAMPERR`` as its circular sigma — OIFITS reports amplitude and phase
 errors separately, and that is the symmetric approximation; fit amplitudes
 with :class:`~ampere.backends.reference.Amplitude` and
 :class:`~ampere.core.RiceFamily` where it matters.
+
+**Radio and millimetre data: uv tables and UVFITS.**
+:func:`~ampere.interferometry.read_uvtable` reads the other two forms
+visibilities arrive in into one complex :class:`~ampere.core.VisibilitySet`
+in jansky: the uv table that ``frank`` and ``galario`` consume (a ``.npz`` of
+``u``, ``v``, ``V`` and ``weights``, or a text table of ``u v Re Im weight``,
+optionally gzipped), and UVFITS:
+
+.. code-block:: python
+
+    from ampere.interferometry import read_uvtable
+
+    frank = read_uvtable(
+        "disc.npz", uv_unit="lambda", wavelength=1.3 * u.mm, convention="casa"
+    )
+    # header: u[m] v[m] ... and wavelength[m] = 0.00089
+    galario = read_uvtable("uvtable.txt", convention="casa")
+    # written by CASA: its header says so, and no convention is needed
+    casa = read_uvtable("source.uvfits", stokes="I")
+
+A CASA measurement set is not read; CASA's ``exportuvfits`` writes the UVFITS,
+and these are the two steps that matter there:
+
+.. code-block:: python
+
+    # in CASA: a weight for every channel, without which the weights come out too small
+    initweights(vis="source.ms", wtmode="weight", dowtsp=True)
+    exportuvfits(
+        vis="source.ms",
+        fitsfile="source.uvfits",
+        datacolumn="data",  # or "corrected": whichever holds the calibrated data
+        field="0",  # one source per file
+        padwithflags=True,  # for windows observed together that lack a few rows
+    )
+
+The prediction side is the same as above:
+``FourierSample.from_observed(data, field_of_view=...)``, scored with a
+:class:`~ampere.core.ComplexGaussianFamily`.
+
+* **Units of (u, v)** are never guessed, because metres and wavelengths differ
+  by about a thousand at millimetre wavelengths: the header
+  (``u[m]``, ``u[klambda]``) or ``uv_unit=`` says, or the file is refused. A
+  header line that starts with ``u`` and ``v`` must be understood in full, or
+  the file is refused and ``columns=`` names the columns. The container holds
+  wavelengths; UVFITS stores seconds, multiplied by each channel's frequency.
+  ``frank``'s ``.npz`` keeps its units in a pickled dict, which is not loaded,
+  so those archives need ``uv_unit="lambda"``.
+* **The spectral axis** comes from a header line (``# wavelength[m] = ...`` or
+  ``# frequency = 230 GHz``), from ``wavelength=``, or from a per-row column; a
+  continuum table is one channel, a UVFITS file one per IF and channel.
+  A header line must give one number and its unit: a list, a range or ``230,538`` is
+  refused, unless ``wavelength=`` is given to replace it. A qualified name (``rest
+  frequency``, ``reference frequency``, ``max frequency``) is passed over, because it
+  is not the observing one; ``observing``, ``mean`` and ``central`` are accepted.
+  State the unit of a text column in the line that names the columns
+  (``# u[m] v[m] Re Im weight freq[GHz]``), which works beside ``columns=`` too. A
+  column without one is read in hertz or metres, and the file is refused when a
+  frequency is outside 3 MHz to 3000 THz or a wavelength outside 100 nm to 0.1 m
+  (``.npz`` arrays, which cannot state a unit, are refused beyond 100 m).
+  A UVFITS frequency is in hertz unless its ``CUNIT`` card says kHz, MHz, GHz or
+  THz, and is refused outside 3 MHz to 3000 THz.
+  Frequencies are taken as written: no correction of the velocity frame is
+  applied.
+* **A column or array called** ``w`` may be the weights or the third baseline
+  coordinate. Beside a ``weight`` or ``sigma`` it is the coordinate and is not used.
+  With neither, it is the weights in a text table that has it after ``Re`` and
+  ``Im``, and the file is refused when it stands elsewhere (``u v w Re Im``); in a ``.npz``
+  it is read as the weights with a warning, or refused if any value is negative.
+* **Weights** are inverse variances of each of the real and imaginary parts,
+  so the sigma is ``1 / sqrt(weight)``. Zero and negative weights are masked and
+  counted in ``meta`` (with ``stokes="I"``, a sample neither of whose hands can be used is
+  ``n_nonfinite`` rather than ``n_flagged`` if one was lost to a NaN), as are autocorrelations in a UVFITS
+  (``n_autocorrelation``). A wrong factor in them biases every posterior width,
+  and a CASA file has two ways of being wrong. First, a measurement set with no
+  ``WEIGHT_SPECTRUM`` column is exported with its ``WEIGHT`` **divided by the number
+  of channels in the window**, so every uncertainty is ``sqrt(n_channels)`` too
+  large; the file does not say so, and ``initweights(..., wtmode="weight",
+  dowtsp=True)`` before the export avoids it. Second, the weights are inverse
+  variances only up to a factor unless ``statwt`` or an equivalent was run. On
+  ``datacolumn="data"``, ``statwt`` changes ``SIGMA`` and not the ``WEIGHT`` that is
+  exported: follow it with ``initweights(..., wtmode="sigma", dowtsp=True)``; on
+  ``datacolumn="corrected"`` follow it with ``wtmode="weight"``. Then compare the
+  scatter of visibilities at similar ``(u, v)`` with the reported uncertainties,
+  or fit a noise scale.
+* **Flux unit.** CASA writes ``BUNIT = 'UNCALIB'`` for any column that states no
+  unit, which is nearly every measurement set, calibrated or not. Such a file is
+  read as jansky with a warning; from any other program ``UNCALIB`` is refused,
+  unless ``convention="casa"`` says that the file is CASA's.
+* **Spectral windows** become IFs in the order of the measurement set, each with
+  its own frequencies. CASA itself refuses windows with different channel counts
+  or widths: export those one per file (``spw="2"``). A file written with
+  ``combinespw=False`` and more than one window is refused here, and so is one whose
+  IFs all have the same frequency, because CASA writes that for the IRAM PdBI when it
+  has lost the real ones: export those one per file as well. Windows observed
+  at different times should also go one per file: ``padwithflags=True`` combines
+  them, but where one tuning takes over from another CASA can write the first row
+  of the new one twice, the second time at the ``(u, v)`` of the row before. For telescopes
+  other than ALMA, CASA gives every IF the channel direction of the first, so do
+  not combine windows that run in opposite directions.
+* **Polarisation.** A UVFITS with several products is refused until ``stokes=``
+  says which; ``"I"`` averages the parallel hands by weight, which assumes an
+  unpolarised source. In a file read in CASA's convention a cross-hand (``XY``,
+  ``RL``) has its own complex flux conjugated too. Several sources or frequency setups in one file are
+  refused.
+* **Damaged files.** A truncated or corrupt gzip, ``.npz`` or FITS file, and one with
+  no samples, is refused by name. A UVFITS cut off exactly between two of its tables
+  cannot be told from one that never had the rest.
+* **Memory.** The whole file is read into memory as float64: about nine times
+  the file's size for a UVFITS (203 MB at the peak for a 22 MB file).
+
+**Sign.** The container, and §7's forward model, use ``V = integral of I
+exp(-2 pi i (u x + v y))`` with ``x`` east and ``y`` north. CASA's visibilities
+follow the opposite sign, ``exp(+2 pi i (u x + v y))`` with the ``(u, v)`` it stores,
+and ``exportuvfits`` changes neither, so they must be conjugated on reading: read
+as they stand, an off-centre source is fitted at its mirror position through the
+phase centre. **A UVFITS file that CASA wrote is read natively**: its ``ORIGIN``
+card names CASA, and the reader conjugates it with no keyword. This was checked
+with CASA 6.4.4 and 6.7.6 on simulated sources at known offsets and on ALMA data
+against CASA's own image (``tests/interferometry/test_uvtable_casa.py``).
+
+No other file says which sign it has, so say it with ``convention=``, in any format:
+
+* ``convention="casa"``: ``exp(+2 pi i (u x + v y))``. This is also the sign that
+  ``frank`` and ``galario`` use (``frank``'s ``io.py`` and ``geometry.py``,
+  ``galario``'s ``galario.cpp``), so it is the one for tables made for them. On a
+  UVFITS whose header does not name CASA it does all that the header would,
+  the flux unit above included.
+* ``convention="ampere"``: ``exp(-2 pi i (u x + v y))``, taken as it stands.
+
+With neither a keyword nor CASA's header the values are read as they stand, with a
+warning. ``conjugate=True`` or ``False`` is the switch underneath, for a file that
+neither name describes; a pair that contradicts itself, such as
+``convention="casa", conjugate=False``, is refused. A keyword always wins over the
+header, and warns when it contradicts CASA's. ``data.meta`` records ``conjugated``,
+``convention`` and, in ``convention_source``, what settled it (``"header"``,
+``"convention"``, ``"conjugate"`` or ``"unstated"``).
+
+To check a file from elsewhere, make the dirty image of a source whose offset from
+the phase centre you know (or compare with the image CASA makes of the same data)
+and see where the peak falls:
+
+.. code-block:: python
+
+    import numpy as np
+    from ampere.interferometry import read_uvtable
+
+    data = read_uvtable("source.uvfits", stokes="I")
+    mas = np.pi / (180 * 3600 * 1000)
+    offsets = np.arange(-500, 501, 10)  # mas; choose the step to suit the beam
+    good = np.flatnonzero(~data.mask)[:: max(1, data.n_samples // 2000)]
+    u_, v_ = data.u.values[good], data.v.values[good]
+    weighted = data.visibility[good] / data.uncertainty[good] ** 2
+    image = np.array(
+        [
+            (np.exp(2j * np.pi * mas * (np.outer(offsets, u_) + y * v_)) @ weighted).real
+            for y in offsets
+        ]
+    )
+    north, east = np.unravel_index(image.argmax(), image.shape)
+    print(f"brightest at {offsets[east]} mas east, {offsets[north]} mas north")
+
+If the source comes out at minus its offset, the other convention is the right one.
+
+**Before trusting a new file**, check:
+
+1. the units of ``u`` and ``v`` (the longest baseline should match the array's);
+2. the sign, as above;
+3. the weights, against the scatter of the data (a reduced chi-square near one
+   over the number of channels is the missing ``WEIGHT_SPECTRUM`` above);
+4. the counts of masked samples in ``data.meta``.
 
 The next modalities follow the same shape when their first readers land: an
 ``ampere.astrometry`` or ``ampere.image`` package that re-exports its kinds
