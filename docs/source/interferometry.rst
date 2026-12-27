@@ -612,6 +612,11 @@ The prediction side is the same as above:
 * **The spectral axis** comes from a header line (``# wavelength[m] = ...`` or
   ``# frequency = 230 GHz``), from ``wavelength=``, or from a per-row column; a
   continuum table is one channel, a UVFITS file one per IF and channel.
+  State the unit of a text column in the line that names the columns
+  (``# u[m] v[m] Re Im weight freq[GHz]``), which works beside ``columns=`` too. A
+  column without one is read in hertz or metres, and the file is refused when a
+  frequency is outside 3 MHz to 3000 THz or a wavelength outside 100 nm to 0.1 m
+  (``.npz`` arrays, which cannot state a unit, are refused beyond 100 m).
   Frequencies are taken as written: no correction of the velocity frame is
   applied.
 * **A column or array called** ``w`` may be the weights or the third baseline

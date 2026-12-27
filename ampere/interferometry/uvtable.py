@@ -166,6 +166,10 @@ def read_uvtable(
     cannot be parsed, is refused unless *wavelength* is given, when it is ignored
     with a warning. A continuum table is therefore one channel;
     a per-row column or a UVFITS file with several channels or IFs gives several.
+    A text column takes its unit from the column line (``freq[GHz]``,
+    ``wavelength[mm]``), whether or not *columns* names the columns. Without one it is
+    read in hertz or metres, and refused when a frequency is outside 3 MHz to 3000
+    THz or a wavelength outside 100 nm to 0.1 m.
 
     **Text tables.** Lines starting with ``#`` or ``!`` are comments; values are
     separated by spaces, tabs or commas. A comment line naming every column,
@@ -427,6 +431,13 @@ _NPZ_BOUNDS = {
     "frequency": (3e6, 3e15, "hertz"),
 }
 
+#: The same for a text column that states no unit. A text header can state one, so the
+#: wavelength stops at 0.1 m, which also catches 1.3 meaning millimetres.
+_TEXT_BOUNDS = {
+    "wavelength": (1e-7, 0.1, "metres"),
+    "frequency": _NPZ_BOUNDS["frequency"],
+}
+
 
 def _gives_uncertainty(name: str) -> bool:
     """Whether an array of this name is the weights or the sigmas (``w`` may be neither)."""
@@ -507,16 +518,22 @@ def _read_npz(file: Path) -> _Table:
                 f"read_uvtable: {file.name}'s {name} has shape {column.shape}; give one value "
                 f"or one per row ({n})."
             )
-        low, high, stated_unit = _NPZ_BOUNDS[name]
-        usable = column[np.isfinite(column) & (column > 0)]
-        if ((usable < low) | (usable > high)).any():
-            raise UVTableError(
-                f"read_uvtable: {file.name}'s {name} array holds values from {usable.min():g} to "
-                f"{usable.max():g}; it is read in {stated_unit}, so it must lie between {low:g} "
-                f"and {high:g}."
-            )
+        _check_plausible(f"{file.name}'s {name} array", column, _NPZ_BOUNDS[name])
         table.columns[name] = np.broadcast_to(column.reshape(-1), (n,)).copy()
     return table
+
+
+def _check_plausible(
+    what: str, values: np.ndarray, bounds: tuple[float, float, str], advice: str = ""
+) -> None:
+    """Refuse wavelengths or frequencies that cannot be in the unit they are read in."""
+    low, high, unit = bounds
+    usable = values[np.isfinite(values) & (values > 0)]
+    if ((usable < low) | (usable > high)).any():
+        raise UVTableError(
+            f"read_uvtable: {what} holds values from {usable.min():g} to {usable.max():g}; it is "
+            f"read in {unit}, so it must lie between {low:g} and {high:g}.{advice}"
+        )
 
 
 def _check_lone_w(file: Path, w: np.ndarray, present: Sequence[str]) -> None:
@@ -755,8 +772,19 @@ def _read_text(file: Path, columns: Sequence[str] | None) -> _Table:
             f"one of weight or sigma, and at most one of wavelength or frequency."
         )
     table.columns = {name: values[:, i] for i, name in enumerate(names) if name != "skip"}
+    units = {} if named is None else _header_units(file, named, columns, names)
     if named is not None:
-        _column_units(file, table, _header_units(file, named, columns, names))
+        _column_units(file, table, units)
+    for name, bounds in _TEXT_BOUNDS.items():
+        if name in table.columns and not units.get(name):
+            example = "freq[GHz]" if name == "frequency" else "wavelength[mm]"
+            _check_plausible(
+                f"{file.name}'s {name} column, which states no unit,",
+                table.columns[name],
+                bounds,
+                f" State the unit in a comment line that names every column, such as "
+                f"'# u[m] v[m] Re Im weight {example}'; columns= may be given beside it.",
+            )
     return table
 
 

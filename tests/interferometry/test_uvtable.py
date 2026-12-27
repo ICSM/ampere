@@ -148,6 +148,35 @@ class TestText:
         )
         check(got)
 
+    @pytest.mark.parametrize(
+        ("name", "value", "match"),
+        [
+            ("freq", 230.0, r"read in hertz.*freq\[GHz\]"),
+            ("freq", 230.0e3, "read in hertz"),
+            ("wavelength", 1.3, r"read in metres.*wavelength\[mm\]"),
+            ("wavelength", 1300.0, "read in metres"),
+        ],
+    )
+    @pytest.mark.parametrize("by_argument", [False, True])
+    def test_an_implausible_spectral_column_without_a_unit_is_refused(
+        self, tmp_path: Path, name: str, value: float, match: str, by_argument: bool
+    ) -> None:
+        table = columns()
+        table[name] = np.full(N, value)
+        header = "" if by_argument else f"# u v Re Im weight {name}\n"
+        names = ["u", "v", "re", "im", "weight", name] if by_argument else None
+        path = write_text(tmp_path / "uv.txt", table, header)
+        with pytest.raises(UVTableError, match=match):
+            read_uvtable(path, uv_unit="lambda", columns=names)
+
+    def test_a_header_gives_the_unit_beside_columns(self, tmp_path: Path) -> None:
+        table = columns()
+        table["freq"] = np.full(N, C / WAVE / 1e9)
+        path = write_text(tmp_path / "uv.txt", table, "# u v Re Im weight freq[GHz]\n")
+        names = ["u", "v", "re", "im", "weight", "freq"]
+        check(read_uvtable(path, uv_unit="lambda", columns=names))
+        check(read_uvtable(path, uv_unit="lambda"))
+
     def test_several_channels(self, tmp_path: Path) -> None:
         um, vm = baselines_m()
         waves = np.where(np.arange(N) % 2 == 0, WAVE, 2 * WAVE)
