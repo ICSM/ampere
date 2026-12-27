@@ -243,7 +243,7 @@ rules go with it. A masked sample contributes nothing whatever its limit
 kind, so masking beats censoring. And a limit under a correlated-noise model
 is refused when the problem is composed, not approximated, so declare limits
 on an independent-noise dataset: which is why the twin puts its Gaussian
-process on the RVS spectrum and not on the photometry. The recorded value of
+processes on the spectra and not on the photometry. The recorded value of
 a limit is whatever the catalogue holds; here that is a flux below three
 times its error, flagged by the catalogue, and a reader who wants a stated
 :math:`3\sigma` limit declares that number as the recorded value instead.
