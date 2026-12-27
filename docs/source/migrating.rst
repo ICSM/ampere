@@ -756,15 +756,20 @@ emits two channels, ``"sed"`` and ``"rvs"``, so the Gaia-RVS spectrum is
 modelled on its own grid. The photometry is read with
 :func:`~ampere.photometry.read_photometry`, and the Spitzer IRS spectrum the
 legacy script reads with :func:`~ampere.spectroscopy.read_cassis`
-(:ref:`photometry-spectra-cassis`). The IRS arm is not a like-for-like
-translation. The legacy gives each of its two IRS chunks a scale with a
-``norm(0, 0.01)`` prior in log10 (about 2.3 per cent) and a correlated-noise
-(RBF) component with a ``halfnorm(0.2)`` weight and a ``halfnorm(0.1)`` micron
-length scale; the twin gives each a ``lognorm(0.10)`` scale, 4.3 times wider,
-and independent noise, although the quoted errors are far larger than the
-scatter and so not independent from sample to sample. A free scale per module
-can also absorb part of a smooth additive excess, so the dust temperature
-rests on the photometry. The default real-data fit with the IRS arm has not
+(:ref:`photometry-spectra-cassis`). Each of the two IRS chunks has legacy's three
+nuisance parameters: a scale with legacy's default prior (``norm(0, 0.01)`` on
+its base-10 logarithm, about 2.3 per cent, written as a ``lognorm``), and a
+squared-exponential GP whose length scale has legacy's ``halfnorm(0.1)`` micron
+prior. One thing still differs. Legacy weights the correlated component by each
+sample's quoted error, with a ``halfnorm(0.2)`` weight; the twin's has one
+amplitude in Jy per chunk, with a half-normal prior set to the same mean variance
+at the chunk's median error. Over the two priors it widens the error on a chunk's
+level by a median factor of 1.11 for both chunks, against legacy's 1.21
+(Short-Low) and 1.11 (Long-Low). The quoted errors are already far larger than the
+scatter, and a GP on top can only widen them, in the twin as in legacy. A free
+scale per module can also absorb part of a smooth additive excess, so the dust
+temperature rests on the photometry. The model runs on torch and jax too, so NUTS
+can fit it. The default real-data fit with the IRS arm has not
 been validated (see the module's docstring). Two bands with no measured curve
 (ALMA band 6 and ATCA 9 mm) are top-hats that every
 :class:`~ampere.photometry.FilterLibrary` holds, with ``detector="energy"``.

@@ -149,6 +149,14 @@ scripts is recorded here and left. The known ones:
   apply to the biased value. The v2 twins (``examples/phoenix_star``,
   ``examples/star_disc``) use ``3.34e4``.
 
+* ``examples/star_disc.py`` **applies the luminosity twice to its synthetic
+  Gaia-RVS spectrum.** The bolometric scale already contains it
+  (``10 ** theta[0]``, with ``theta[0] = np.log10(1.216)``), and the spectrum is
+  then resampled from ``1.216 * fl``. The synthetic spectrum is therefore 1.216
+  times brighter than the star it is meant to be, an offset of 0.085 in log10
+  against that spectrum's calibration prior of width 0.10. The twin applies it
+  once.
+
 v2's own deprecations are a separate rule
 -------------------------------------------
 

@@ -13,10 +13,17 @@ Unreleased
   wrong) and a spectral shape that keeps its temperature dependence between
   log g nodes: a behaviour change for anyone comparing numbers from these
   examples.
-* **The legacy page records two known defects:** the kernel truncation of
-  ``ampere.data.Spectrum`` and the flux constant of ``QuickSEDModel`` (which
+* **The star-disc example fits its Spitzer spectra as legacy does, and on torch
+  and jax.** Each IRS half of ``examples/star_disc`` has legacy's calibration
+  prior (about 2.3 per cent, where it was 4.3 times wider) and a Gaussian process
+  of its own, and ``--engine nuts`` samples it. The recorded fits of this example
+  and of ``examples/phoenix_star`` were run again with the present emulator and
+  data; the scripts that made them (``recorded_runs.py``) come with the examples.
+* **The legacy page records three known defects:** the kernel truncation of
+  ``ampere.data.Spectrum``, the flux constant of ``QuickSEDModel`` (which
   also revises the factor between legacy and twin luminosities to
-  :math:`4\pi/10`); see :doc:`legacy`.
+  :math:`4\pi/10`) and a luminosity applied twice in ``examples/star_disc.py``;
+  see :doc:`legacy`.
 * **Your own routine in a native problem.** ``ForeignModel`` and
   ``ForeignFunction``, on torch and jax, put a numpy, C or Fortran routine
   inside a model that NUTS and VI can fit, given a ``jacobian=``: your own, or
