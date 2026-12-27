@@ -347,9 +347,13 @@ class LoweringFallbackWarning(UserWarning):
 
     Warned **once per lowering** rather than once per call: the decision is
     made once, when the problem is lowered, before any sampling.
-    ``FittingProblem(strict=True)`` turns it into a :class:`LoweringError`
+    ``FittingProblem(strict=True)`` turns that one into a :class:`LoweringError`
     instead — one flag with one meaning, the run-level "I would rather fail
     than have anything smoothed over".
+
+    ``simulate_many`` warns with it too, once per call, when a ``student_t``
+    :class:`~ampere.core.FixedCovarianceNoise` sends a torch or jax problem's
+    observation draws to the numpy path (**W8.16**).
 
     A warning rather than an exception because it is not an error: this is a
     :class:`UserWarning` subclass and not an :class:`AmpereError`, and the two

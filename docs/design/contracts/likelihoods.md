@@ -86,6 +86,7 @@ W2.4/W2.5 through `ampere.core.lowering`'s registry.)*
 | `NoiseModel` | What the noise is. `Parameterised`, so its knobs are ordinary parameters |
 | `IndependentNoise` | Uncorrelated per-sample uncertainties, optionally scaled and floored |
 | `GaussianProcessNoise` | The flexible likelihood: a GP over the residuals |
+| `FixedCovarianceNoise` | A given covariance over the observed samples, known or estimated; no parameters (*Added W8.16*, §5) |
 | `Kernel`, `KernelSpec` | A covariance function, declared neutrally: family name plus `Parameter` hyperparameters |
 | `Matern32` | The canonical flexible-likelihood kernel (plan §2) |
 | `GPSolver` | How the GP algebra is done. A strategy: `DenseGP`, `QuasisepGP`, … |
@@ -640,6 +641,126 @@ The boundary holds in both directions: the noise model sees the prediction,
 but never the model's *parameters* beyond those the likelihood declares
 (§15.10). A noise term that depends on a physical parameter is tied to a
 likelihood parameter or expressed as a transformation.
+
+### A given covariance: `FixedCovarianceNoise` (*Added W8.16*)
+
+Some data arrive with their covariance: an azimuthally averaged profile whose
+bins share a beam, a catalogue solution, a spectrum resampled onto a new grid.
+`FixedCovarianceNoise(matrix)` is that covariance `Σ_P` over the **observed
+container's rows, in its order**: one matrix, or a sequence of square blocks
+along the diagonal. It has no parameters, is a buffer (so provenance
+fingerprints it), and is factorised once. The container's own uncertainties,
+when it has any, are independent errors *beside* the matrix:
+
+```
+S = Σ_P + K(θ) + diag(σ²)
+```
+
+`K(θ)` is there when a GP is added. The sum of W5.8 is an algebra of *kernels*,
+functions of a separation, and a table of numbers is not one; so the component
+is added to the noise model instead, `fixed + GaussianProcessNoise(kernel)` in
+either order, and the result is that GP noise model carrying `Σ_P` on its
+solver. Everything a GP does (`conditional`, which treats `Σ_P` as noise and
+not as part of the process, the leave-one-out terms, the draws) follows.
+
+```pycon
+>>> from ampere.core import FixedCovarianceNoise
+>>> table = 0.0004 * np.exp(-np.abs(np.subtract.outer(np.arange(5.0), np.arange(5.0))))
+>>> known = Likelihood(GaussianFamily(), FixedCovarianceNoise(table))
+>>> known.marginalisation, known.parameters.free_names
+(<Marginalisation.ANALYTIC: 'analytic'>, ())
+>>> both = FixedCovarianceNoise(table) + GaussianProcessNoise(Matern32(0.3, 2.0))
+>>> type(both).__name__, both.fixed_covariance.n_samples
+('GaussianProcessNoise', 5)
+
+```
+
+**An estimated covariance is not a known one.** Where `Σ_P` is the unbiased
+sample covariance of `N` realisations, the Gaussian is over-confident.
+`family="student_t", n_realisations=N` replaces it with the likelihood
+marginalised over the true covariance (Sellentin and Heavens 2016). For a block
+of `p` retained samples and `ν = N − p`:
+
+```
+p(r) = Γ(N/2) / ( [π(N−1)]^{p/2} Γ(ν/2) ) · |Σ_P|^{−1/2} · [1 + rᵀ Σ_P⁻¹ r / (N−1)]^{−N/2}
+```
+
+a multivariate t with `ν` degrees of freedom and scale `T = Σ_P (N−1)/ν`.
+Independent errors `G = diag(σ²)` beside it have no closed form; they enter by
+the moment matching of Heavens, Whiteway and Sellentin (2026,
+arXiv:2604.19463, eqs. 11 to 14), which keeps the sum's covariance and its
+multivariate kurtosis and needs `ν > 4`:
+
+```
+V  = G + ν/(ν−2) T,        M = V⁻¹ T
+κ  = 2ν² / ((ν−2)² (ν−4)) · [ (tr M)² + 2 tr M² ]
+ν* = 4 + 2p(p+2)/κ,        T* = (ν*−2)/ν* · V
+```
+
+It is the exact form at `G = 0` and a normal as `G` dominates. In between it is
+good where the data are and not in the tail: for three samples, 24
+realisations and comparable errors it was measured within about 0.06 of the
+exact log-density to a Mahalanobis distance of 3 in every direction (0.03 in
+most), and up to about 2 either way at 6. Draws are made from the exact sum, not
+from the matched t.
+
+*The matched form's level is not its shape.* At small `ν` the level is off: for
+`p = 3`, `N = 8` (`ν = 5`) and `σ = 0.1` it gives a log-density of 0.017 where
+the exact convolution gives 0.203, an error of about 0.2 nats, and up to about
+0.35 of either sign was measured within a distance of 3. Its 68 and 95 per
+cent regions nevertheless hold 0.66 to 0.69 and 0.95 to 0.96 of the exact sum's
+draws for `ν` from 5 to 50. Parameter inference is therefore safe; the level of
+the log-likelihood should not be used for an evidence or a model comparison at
+small `ν`.
+
+*Blocks are separate estimates*, each with its own `ν_b = N − p_b`. One dense
+matrix that happens to be block-diagonal is a different likelihood under
+`student_t`, with the single `ν = N − Σ_b p_b`: it says the correlations between
+the blocks were estimated and came out zero. Where the blocks are uncorrelated,
+the list of blocks is the right declaration even when the same `N` realisations
+estimated all of them, because the diagonal blocks of a Wishart matrix with a
+block-diagonal scale are independent. (For a Gaussian the two are one
+likelihood.)
+
+**Units.** A matrix of plain numbers is in the container's unit squared *as the
+container stands when it is scored*, and no check is possible. Converting the
+container afterwards with `.to_unit`, which `check_alignment` itself recommends
+for a unit mismatch, leaves such a matrix wrong by the factor squared (a
+log-probability of −2.9e6 instead of −0.370 for Jy to mJy, in one three-sample
+case). A `Quantity` matrix is checked, and refused. Give the matrix as a
+`Quantity`: plain numbers on a container that has a unit (other than a
+dimensionless one) raise a `UserWarning`, once per noise model for each unit it meets.
+
+**Row order.** `from_unsorted` sorts a container's samples and cannot sort the
+matrix. It records the permutation in `meta["sort_order"]` when it moved anything
+(`results_schema.md` §5), and a container carrying one is refused until the matrix
+has had the same permutation applied and says so:
+`FixedCovarianceNoise(matrix[np.ix_(order, order)], order=order)`. `order` is
+compared with the container's record and never applied; one that differs from it,
+or that the container has no record of, is refused.
+
+**Refused by name**: a matrix that is not square, finite, real, symmetric or
+positive semi-definite, or whose size is not the container's; one in the wrong
+unit; a **masked sample the matrix still names** (excising its row and column
+would be the marginal, and correct, but a covariance table made with a sample
+the fit does not use is more often a mistake than not, so the reader zeroes
+that row and column to say it is meant); a singular matrix with nothing added
+to it; a container that sorted its samples, unless `order=` matches; a container
+reordered to the model's labels (a matrix has no names to
+follow); an estimated covariance with `N ≤ p`; an estimated covariance **with a
+GP** (below); a GP solver other than `DenseGP`; `IndependentNoise` as an
+addend, whose `σ` is already in the sum; two fixed covariances, which are one.
+Uncertainties equal to the matrix's own diagonal are scored, with a warning
+that the variance is counted twice.
+
+**Why `student_t` plus a GP is refused.** The density exists: a t is a normal
+whose scale is divided by a Gamma variable `τ`, so the sum's density is
+`∫ Gamma(τ; ν/2, ν/2) N(r; 0, K(θ) + G + T/τ) dτ`. It has no closed form. The
+moment-matched stand-in was derived for a *fixed* Gaussian part; with `K(θ)` in
+it, `ν*` and the error of the approximation both move with the
+hyperparameters, which biases the very parameters being fitted by an amount
+nobody has measured. Integrating over `τ` numerically would be exact, at one
+factorisation per node.
 
 ## 6. Kernels: declared neutrally, hyperparameters are ordinary parameters
 
@@ -2738,6 +2859,13 @@ Each is a decision, not an oversight. Each has an extension point.
    The `"joint"` pointwise decomposition is refused off the rotated path (its
    rotated outputs are not independent there); a per-`(sample, channel)`
    decomposition of the dense and reduced-rank densities is recorded with them.
+12. **A given covariance is a table, and dense** (*Added W8.16*). A covariance
+   the instrument supplies had no expression before `FixedCovarianceNoise`
+   (§5): a GP's kernel is a function of coordinates, and `σ` is a diagonal.
+   What remains: beside a GP it needs `DenseGP`, since an arbitrary matrix has
+   no quasiseparable or reduced-rank form; the Student-t for an estimated
+   matrix is refused with a GP and on complex data; it does not enter a
+   `JointGaussianProcessNoise`; and it follows row order, not names.
 
 ## 16. What this contract hands to the specs downstream
 

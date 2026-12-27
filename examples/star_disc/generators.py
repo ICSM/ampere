@@ -10,38 +10,39 @@
   twin's filter names.
 * :func:`rvs_grid` is the legacy RVS window (``star_disc.py`` lines 110-116):
   0.847 micron multiplied by ``1 + 1/11000`` until past 0.871.
-* :func:`read_irs` reads a CASSIS ``SPITZER-YAAAR`` file the user has fetched
-  (``--irs PATH``): the wavelength split is
-  :func:`examples.linear_sed.generators.irs_wavelength_grids`'s, imported, and
-  the repeated samples are dropped as
-  :func:`~examples.linear_sed.generators.deduplicated_grids` drops them.
+* :func:`read_irs` reads the Short-Low and Long-Low halves of
+  :data:`IRS_FILE`, the CASSIS spectrum the legacy script reads (or another
+  file of the same kind), with :func:`~ampere.spectroscopy.read_cassis`.
 * :func:`observe` pushes a model through the instruments at a truth and draws
   noise; :func:`observed_data` assembles the observation for either mode.
 """
 
 from __future__ import annotations
 
+import functools
 from pathlib import Path
 from typing import Any
 
 import astropy.units as u
 import numpy as np
-from astropy.io import fits
-from astropy.io.votable import parse_single_table
 from astropy.table import Table
 
 from ampere.core import Instrument, Model, PhotometricPoints, Spectrum, negotiate
-from examples.linear_sed.generators import irs_wavelength_grids
+from ampere.photometry import FilterLibrary, read_photometry
+from ampere.spectroscopy import read_cassis
 
 __all__ = [
     "CSV",
     "DATA_DIR",
+    "IRS_FILE",
+    "LIBRARY_FILTERS",
     "LIMIT_NAMES",
     "MARSHALL",
     "RVS_FRACTIONAL_NOISE",
     "SEED",
     "SYNTHETIC_TRUTH",
     "VOTABLE",
+    "filter_library",
     "observe",
     "read_irs",
     "read_limits",
@@ -55,15 +56,45 @@ SEED = 20260930
 DATA_DIR = Path(__file__).resolve().parent
 VOTABLE = DATA_DIR / "HD105_SED.vot"
 CSV = DATA_DIR / "HD105_SED.csv"
+#: The Spitzer IRS spectrum (AOR 5295616), the file the legacy script reads.
+IRS_FILE = DATA_DIR / "cassis_yaaar_spcfw_5295616t.fits"
 
 #: The CSV's filter codes (the legacy's short names) for its two flagged rows,
-#: by the twin's names: SPIRE 500 micron is the library's ``HERSCHEL_SPIRE_PLW``
-#: (the votable names PSW and PMW the same way); LABOCA is not in the library
-#: and is a top-hat (:data:`.star_disc.TOPHATS`).
+#: by the twin's names: SPIRE 500 micron is the bundled ``HERSCHEL_SPIRE_PLW``
+#: (the votable names PSW and PMW the same way); LABOCA is one of
+#: :class:`~ampere.photometry.FilterLibrary`'s built-in top-hats
+#: (:data:`.star_disc.TOPHATS`).
 LIMIT_NAMES: dict[str, str] = {
     "HRSL_SPRE": "HERSCHEL_SPIRE_PLW",
     "APEX_LBCA": "APEX/LABOCA.870",
 }
+
+#: The filters with measured curves, imported from ampere's bundled pyphot
+#: library: the votable's twenty-one and the CSV's SPIRE 500 micron.
+LIBRARY_FILTERS: tuple[str, ...] = (
+    "STROMGREN_B",
+    "STROMGREN_U",
+    "STROMGREN_V",
+    "STROMGREN_Y",
+    "GROUND_JOHNSON_B",
+    "GROUND_JOHNSON_V",
+    "GROUND_COUSINS_I",
+    "2MASS_J",
+    "2MASS_H",
+    "2MASS_Ks",
+    "WISE_RSR_W1",
+    "WISE_RSR_W2",
+    "WISE_RSR_W3",
+    "WISE_RSR_W4",
+    "SPITZER_MIPS_24",
+    "HERSCHEL_PACS_BLUE",
+    "SPITZER_MIPS_70",
+    "HERSCHEL_PACS_GREEN",
+    "HERSCHEL_PACS_RED",
+    "HERSCHEL_SPIRE_PSW",
+    "HERSCHEL_SPIRE_PMW",
+    "HERSCHEL_SPIRE_PLW",
+)
 
 #: Marshall et al. (2018)'s HD 105 (``star_disc.py`` lines 96-101), by the
 #: twin's names: the synthetic RVS spectrum is drawn here in both modes.
@@ -90,13 +121,21 @@ def rvs_grid() -> np.ndarray:
     return np.array(waves)
 
 
+@functools.cache
+def filter_library() -> FilterLibrary:
+    """The twin's filters in one library: measured curves and the built-in top-hats.
+
+    :data:`LIBRARY_FILTERS` from ampere's bundled pyphot library, beside the
+    ALMA band 6, ATCA 9 mm and LABOCA top-hats every library holds.
+    """
+    return FilterLibrary.from_pyphot(names=LIBRARY_FILTERS)
+
+
 def read_votable(path: Path | str = VOTABLE) -> tuple[list[str], np.ndarray, np.ndarray]:
     """``(filter names, flux Jy, uncertainty Jy)`` from the votable, in file order."""
-    table = parse_single_table(str(path)).to_table()
-    names = [str(name).strip() for name in table["sed_filter"]]
-    flux = np.asarray(table["sed_flux"].to(u.Jy).value, dtype=float)
-    error = np.asarray(table["sed_eflux"].to(u.Jy).value, dtype=float)
-    return names, flux, error
+    points, _ = read_photometry(path, library=filter_library())
+    names = [str(name) for name in points.filters]
+    return names, np.asarray(points.values), np.asarray(points.uncertainty)
 
 
 def read_limits(path: Path | str = CSV) -> tuple[list[str], np.ndarray, np.ndarray, np.ndarray]:
@@ -118,31 +157,14 @@ def read_limits(path: Path | str = CSV) -> tuple[list[str], np.ndarray, np.ndarr
     )
 
 
-def read_irs(path: Path | str) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """SL and LL of a CASSIS file as ``(wavelength, flux, uncertainty)``, deduplicated.
+def read_irs(path: Path | str = IRS_FILE) -> list[Spectrum]:
+    """The Short-Low and Long-Low spectra of a CASSIS file, in that order.
 
-    The wavelength split and order are
-    :func:`examples.linear_sed.generators.irs_wavelength_grids`'s (asserted);
-    at a repeated wavelength the first sample is kept.
+    Read with :func:`~ampere.spectroscopy.read_cassis`, which keeps one sample
+    where two orders share a wavelength, with its default mask flags (``flag1``
+    does not mask).
     """
-    with fits.open(path) as hdul:
-        header = hdul[0].header
-        names = [header[f"COL{index:02d}DEF"] for index in range(1, 16)] + ["DUMMY"]
-        table = Table(hdul[0].data, names=names)
-    finite = np.logical_and.reduce([np.isfinite(column) for column in table.columns.values()])
-    table = table[finite]
-    table.sort(keys="wavelength")
-    chunks = []
-    grids = irs_wavelength_grids(path)
-    for modules, grid in zip(((0.0, 1.0), (2.0, 3.0)), grids, strict=True):
-        rows = table[np.isin(table["module"], modules)]
-        wavelength = np.asarray(rows["wavelength"], dtype=float)
-        assert np.array_equal(wavelength, grid)
-        unique, first = np.unique(wavelength, return_index=True)
-        flux = np.asarray(rows["flux"], dtype=float)[first]
-        error = np.asarray(rows["error (RMS+SYS)"], dtype=float)[first]
-        chunks.append((unique, flux, error))
-    return chunks
+    return [read_cassis(path, module=name) for name in ("SL", "LL")]
 
 
 def observe(
@@ -163,8 +185,13 @@ def observe(
     }
 
 
-def with_values(container: Any, values: np.ndarray, sigma: np.ndarray) -> Any:
-    """A copy of an observed-shape *container* carrying *values* +- *sigma*, Jy."""
+def with_values(
+    container: Any, values: np.ndarray, sigma: np.ndarray, *, mask: np.ndarray | None = None
+) -> Any:
+    """A copy of an observed-shape *container* carrying *values* +- *sigma*, Jy.
+
+    *mask* (``True`` excluded) is for a spectrum.
+    """
     if isinstance(container, PhotometricPoints):
         return PhotometricPoints(
             container.filters,
@@ -172,4 +199,9 @@ def with_values(container: Any, values: np.ndarray, sigma: np.ndarray) -> Any:
             values * u.Jy,
             uncertainty=sigma * u.Jy,
         )
-    return Spectrum(container.spectral_axis.values * u.um, values * u.Jy, uncertainty=sigma * u.Jy)
+    return Spectrum(
+        container.spectral_axis.values * u.um,
+        values * u.Jy,
+        uncertainty=sigma * u.Jy,
+        mask=mask,
+    )

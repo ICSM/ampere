@@ -283,8 +283,9 @@ Realisation, and the engines
 ----------------------------
 
 :mod:`ampere.inference` is written once against the fitting-problem surface
-and **imports no backend**, in any module, at any depth. Nine engines ship
-(six through Phase 3, three more behind extras since W5.14):
+and **imports no backend**, in any module, at any depth. Ten engines ship
+(six through Phase 3, three more behind extras since W5.14, and
+:class:`~ampere.inference.NumpyroEngine` since W8.1):
 
 .. list-table::
    :header-rows: 1
@@ -300,7 +301,10 @@ and **imports no backend**, in any module, at any depth. Nine engines ship
    * - :class:`~ampere.inference.DynestyEngine`
      - base install
      - Nested sampling. Multimodal posteriors, and the only one of the six
-       that yields a marginal likelihood — so model comparison.
+       that estimates the marginal likelihood as it samples (:doc:`compare`
+       gets one from the others' draws). Outside this table,
+       ``NautilusEngine``, ``UltranestEngine`` and
+       ``NumpyroEngine(method="nested")`` yield one too.
    * - :class:`~ampere.inference.ZeusEngine`
      - ``zeus`` extra
      - Ensemble slice sampling.
@@ -329,6 +333,10 @@ and **imports no backend**, in any module, at any depth. Nine engines ship
        ``ampere_evidence_method = "nested_sampling"`` triple as
        ``DynestyEngine`` — so comparing archived runs never needs knowing
        which of the three produced them.
+   * - :class:`~ampere.inference.NumpyroEngine`
+     - ``jax`` (plus jaxns for ``nested``)
+     - numpyro's SA (gradient-free), Barker and nested-sampling kernels,
+       chosen by ``method=``. ``nested`` yields a marginal likelihood.
    * - :class:`~ampere.inference.BlackjaxEngine`
      - ``jax``
      - MCLMC or Pathfinder (**W5.14**), jax-only by nature. Pathfinder is

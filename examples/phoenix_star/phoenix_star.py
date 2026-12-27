@@ -41,11 +41,13 @@ legacy ``specwaves``. See :mod:`.emulator` for the arithmetic.
 What changed in the translation
 -------------------------------
 * **The inverse-square law.** The twin computes ``F_nu = shape x f_bol(1
-  L_sun, 1 pc) x L / d**2 x 3.34e5 lambda_A**2``. The legacy divides by ``4 pi
+  L_sun, 1 pc) x L / d**2 x 3.34e4 lambda_A**2``. The legacy divides by ``4 pi
   d**2`` *again* after that (line 53), although ``f_bol(1 L_sun, 1 pc)``
-  already carries the ``4 pi``, so its fluxes are ``4 pi`` too faint. The twin
-  does not reproduce that. A luminosity fitted with the legacy script is
-  therefore ``4 pi`` times the twin's for the same photometry.
+  already carries the ``4 pi``, and it uses ``3.34e5``, ten times the
+  conversion constant. Together its fluxes are ``10 / (4 pi)``, about 0.80, of
+  the correct ones. The twin reproduces neither. A luminosity fitted with the
+  legacy script is therefore ``4 pi / 10``, about 1.26, times the twin's for
+  the same photometry.
 * **Vacuum wavelengths.** PHOENIX HiRes is tabulated in vacuum. The legacy's
   Starfish grid converted to air and the twin does not. The synthetic data
   come from the same emulator, so this is self-consistent.
@@ -58,8 +60,8 @@ What changed in the translation
   st.lognorm(0.0025, scale=1.0))``. ``scaleLengthPrior=0.01`` becomes the
   ``Matern32`` length-scale prior ``st.halfnorm(scale=0.01)`` micron, as in
   :mod:`examples.linear_sed`. The amplitude has no legacy number and gets a
-  weakly informative ``st.halfnorm(scale=1e-3)`` Jy, a few per cent of the
-  RVS continuum. ``--no-gp`` uses ``IndependentNoise`` instead.
+  weakly informative ``st.halfnorm(scale=1e-3)`` Jy, about 0.1 per cent of
+  the RVS continuum (1.3 Jy at the truth). ``--no-gp`` uses ``IndependentNoise`` instead.
 
 Engines
 -------
@@ -76,6 +78,13 @@ and refuses ``reference`` by name. ``emcee`` runs on any backend.
 
 Coverage runs (Accept criterion)
 --------------------------------
+**Both runs below are recorded with the previous emulator and the previous
+flux constant** (before 2026-12-24, when the emulator was retrained with
+length-scale floors and ``FNU_FACTOR`` corrected from 3.34e5 to 3.34e4) and
+have not been re-run: the synthetic fluxes are now ten times fainter and the
+spectral shape between log g nodes differs, so none of the numbers can be
+expected to reproduce.
+
 Both runs are on the synthetic observation at ``generators.SEED`` (20260930),
 with the GP noise on the RVS spectrum, from the committed emulator. Truths are
 ``theta_true`` (``log_luminosity = log10(4.68)``). "ok" is the central 95 %

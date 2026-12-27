@@ -2,11 +2,12 @@
 
 One import for everything a fit to spectra and photometry needs on the
 reference (numpy) path: the two container kinds, the likelihood families they
-are scored with, the reference backend's instrument steps, and the reader that
-fills a ``Spectrum`` from a JWST pipeline product::
+are scored with, the reference backend's instrument steps, and the readers that
+fill a ``Spectrum`` from a JWST pipeline product or a CASSIS *Spitzer*/IRS
+file::
 
     from ampere.spectroscopy import (
-        read_jwst, Spectrum, LSFConvolution, Resample, GaussianFamily,
+        read_cassis, read_jwst, Spectrum, LSFConvolution, Resample, GaussianFamily,
     )
 
 **What this package is.** The front-door pattern of ``ampere.interferometry``
@@ -16,7 +17,8 @@ placement that the contracts fix, not a place code moves to. The kinds and the
 families stay in :mod:`ampere.core`, where every backend reads them; the steps
 stay in each backend, under the backend rule (one name per backend, a native
 problem composed entirely from one backend's pieces). What is defined here and
-nowhere else is the reader, :func:`read_jwst` (:mod:`ampere.spectroscopy.jwst`).
+nowhere else are the readers, :func:`read_jwst` (:mod:`ampere.spectroscopy.jwst`)
+and :func:`read_cassis` (:mod:`ampere.spectroscopy.cassis`).
 
 **What is re-exported, and what is not.** The kinds :class:`~ampere.core.Spectrum`,
 :class:`~ampere.core.PhotometricPoints` and :class:`~ampere.core.LineFluxes`
@@ -29,8 +31,8 @@ complex, Rice and von Mises families are interferometric and live behind
 :class:`~ampere.backends.reference.LSFConvolution`,
 :class:`~ampere.backends.reference.CalibrationScale`,
 :class:`~ampere.backends.reference.SyntheticPhotometry`,
-:class:`~ampere.backends.reference.LineIntegration`); and the reader with
-its error. A fit to a table of line fluxes rather than a spectrum is the
+:class:`~ampere.backends.reference.LineIntegration`); and the readers with
+their errors. A fit to a table of line fluxes rather than a spectrum is the
 :doc:`line_fluxes` tutorial. The noise models (``IndependentNoise``,
 ``GaussianProcessNoise``) and the kernels are not, following the
 interferometry door's line: they belong to every observable alike, and a fit
@@ -65,9 +67,11 @@ from ampere.core import (
     StudentTFamily,
 )
 
+from .cassis import CASSISError, read_cassis
 from .jwst import JWSTError, read_jwst
 
 __all__ = [
+    "CASSISError",
     "CalibrationScale",
     "CauchyFamily",
     "GaussianFamily",
@@ -81,5 +85,6 @@ __all__ = [
     "Spectrum",
     "StudentTFamily",
     "SyntheticPhotometry",
+    "read_cassis",
     "read_jwst",
 ]

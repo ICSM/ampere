@@ -139,7 +139,7 @@ observed containers with different coordinates and different units.
 | `canonical_json`, `hash_of`, `hash_container`, `problem_fingerprint` | The hashing recipe (§9) |
 | `describe_likelihood` | Family + noise + solver + kernel + censoring, which no other spec serialises (§12, Q8) |
 | `container_to_dict` / `model_result_to_dict` and their inverses | `results_schema.md` §17.6's unclaimed serialisation (§11) |
-| `add_posterior_predictive`, `add_residuals`, `gp_localisation`, `add_pointwise_log_likelihood` | Groups computed on demand, never stored by default (§7; the last of the four is §6's, added W2.8) |
+| `add_posterior_predictive`, `add_residuals`, `gp_localisation`, `add_pointwise_log_likelihood`, `add_predictions` | Groups computed on demand, never stored by default (§7; the fourth is §6's, added W2.8; `add_predictions` added W8.19) |
 | `write_training_set` / `append_training_set` / `read_training_set` | §11 layer 2's on-disk training set (added W2.8) |
 | `plot_*` | The plotting surface (§8) |
 | `ResultsError` | This contract's error; a `ContractError`, hence a `ValueError` |
@@ -199,7 +199,7 @@ result, got float. ...
 | `log_likelihood` | one variable per **dataset label** — the per-dataset decomposition (§5) | `(chain, draw)` |
 | `observed_data` | one variable per dataset: the observed values | the dataset's own coordinate axis |
 | `constant_data` | per dataset: uncertainties, mask, extra coordinates, and any axes that are not dimensions | as above |
-| `calibration` | *(added W3.6)* `diagnostics.md` §11's family D, when a run has been calibrated: `ranks`, `coverage`, `ks_pvalue`, and the route's own extras | `(simulation, parameter)`, `(level, parameter)`, `(parameter,)` |
+| `calibration` | *(added W3.6)* `diagnostics.md` §11's family D, when a run has been calibrated: `ranks`, `coverage`, `ks_pvalue`, and the route's own extras; *(added W8.17)* after a predictive check, the `predictive_*` variables (§7), which may also be the group's only contents | `(simulation, parameter)`, `(level, parameter)`, `(parameter,)`, `(predictive_draw, predictive_dataset)` |
 | `marginals` | *(added W3.4)* a truncated-marginal SBI run's per-marginal ratio estimators, evaluated on a grid over the final truncation box: `grid`, `grid_constrained`, `log_ratio`, `log_density`, and at `marginals=2` the pairs' `pair_grid_row`/`pair_grid_column`/`pair_log_ratio`/`pair_log_density` | `(marginal_parameter, marginal_node)`; `(marginal_pair, marginal_row, marginal_column)` |
 
 None of the groups above is the root attributes themselves — those are §9's,
@@ -648,6 +648,31 @@ map. The randomness comes from the named sub-stream `"calibration"`, distinct
 from `"simulate"` and `"posterior_predictive"` for `lowering.md` §9.2's reason:
 adding a calibration check must not change what an SBI budget simulated.)*
 
+*(**Added W8.17**: the `calibration` group also holds the posterior predictive
+check in observation space, `ampere.results.predictive_check(run, problem)`,
+and no root attribute or new group. For each of up to 500 posterior draws it
+compares `D = -2 log L` of the observation (from the stored `log_likelihood`
+group, or `FittingProblem.evaluate_many` for an unscored run) with `D` of a
+replicate drawn by `simulate_many` and scored from that simulation's own
+prediction. Entries are the problem's contribution labels plus `total`.
+Variables: `predictive_d_obs` and `predictive_d_rep` over
+`(predictive_draw, predictive_dataset)`; `predictive_p_value`
+(`P(D_rep >= D_obs)`), `predictive_median_difference`, `predictive_excess` and
+`predictive_verdict` (`ok`, or `overdispersed` below 0.01; `inapplicable` with
+fewer than 100 usable draws) over `predictive_dataset`;
+`predictive_chain_index` and `predictive_draw_index` naming the draws used.
+Attributes: `ampere_predictive_draws`, `_failures`, `_free_parameters`,
+`_threshold` and `_d_obs_source`. The variable list was already open, so
+`ampere_calibration_schema_version` stays 1. `attach_calibration` carries an
+existing predictive check over when it replaces the group, and never takes one
+from the dataset it is given: a run's check is its own. The randomness is the
+sub-stream `"predictive_check"`. The p-value is conservative, as posterior
+predictive p-values are in general. The verdict does not certify the width: a
+posterior far too wide in one parameter usually passes (`diagnostics.md` §11).
+`predictive_excess`, `mean(D_obs) - min(D_obs)` over the draws, is reported for
+that case without a verdict, to be compared with
+`ampere_predictive_free_parameters`.)*
+
 *(**Added W3.4**, 2026-09-09: a fifth reserved group, `marginals`, and it is
 the one that does **not** follow the rule above — a TMNRE run stores it by
 default. The reason is that the three groups here, and `calibration`, are
@@ -672,6 +697,76 @@ mean for every other engine. The truncation history rides in the attrs
 (`ampere_sbi_truncation`), not in a group: it is one small record per round,
 which is provenance's shape and not an array's.)*
 
+*(**Added W8.19**, 2026-12-24)* **What did the model predict, without the
+data?** In the reserved group `predictions`, on demand, computed by
+`add_predictions`, on the same terms as the two groups above: not stored by
+default, the same problem-hash check, the same `thin` rule and `draw`
+coordinate, and a NaN row for a draw the forward model cannot complete.
+
+- One variable per dataset, named as `residuals` names its own, holding
+  `predicted_d(θ_k)` — the quantity `add_residuals` forms and discards — at the
+  observed coordinates and in the data's own units (the variable's `units`
+  attribute). **Samples masked only on the observed side are carried with their
+  predicted value, not NaN**: that mask says nobody measured them, not that the
+  model has nothing there. A sample masked in the predicted container's own mask
+  (by the model or an instrument step) is stored as NaN, as is a channel sample
+  masked in the channel's own mask. For real-valued data, and for `component="real"` or `"imag"`,
+  `observed − predictions` is the unstandardised residual wherever the latter is
+  defined; for `"abs"` and `"phase"` the residual is that view of the complex
+  difference, which the views of the observation and of the prediction do not
+  reproduce. `component=` applies as for the other three, stored as
+  `<label>_<component>` (`phase` in radians).
+- With `channels=True`, one variable per model channel, `<model>.<channel>`
+  (§11's naming), on the model's own grid and before any instrument step, with
+  its coordinates beside it under the dimension names §11's training sets use.
+  `component=` does not apply to these: a complex channel is stored as both
+  `<model>.<channel>_real` and `<model>.<channel>_imag` (§4's split). A
+  channel is stored in the first successful draw's unit, converting later draws
+  where they can be and refusing where they cannot. A
+  channel whose grid moves between draws is refused, and so is a request for
+  channels when no draw could be evaluated.
+
+ArviZ uses the group name `predictions` for out-of-sample predictions; an
+ampere file's group is what is described here. No schema bump: a new group
+that no run stores by default, and no root attribute (as for `calibration`
+and `marginals`).
+
+*(**Added W8.6**)* **Comparing runs.** `ampere.results.compare` reads several
+runs at once, and stores nothing in any of them unless `attach_evidence` is
+called. The rules a reader can rely on:
+
+- `evidence_table(runs)` accepts any run carrying §9's evidence triple, and
+  compares runs only if their `ampere_data_hash` agree; a disagreement is
+  refused naming the runs and the datasets.
+- A run whose likelihood was evaluated with an approximate GP solver has the
+  approximation's evidence, and the table says so: an asterisk on the method in
+  the printed table, one line below it naming the solvers, and
+  `EvidenceTable.notes` by model name. It is read from `ampere_likelihoods` (§9),
+  where each dataset's `solver` entry records the class's own declaration,
+  `exact`, beside its name and settings; `ampere_solver_config` holds the settings
+  alone. A `ResultsWarning` accompanies the mark unless every model used the same
+  approximate solver with the same settings on the same datasets. Any evidence
+  traceable to such a run is marked: the engine's, one written by
+  `attach_evidence`, and an `Evidence` from `bridge_evidence` or
+  `SavageDickey.evidence` (`Evidence.approximate_solvers` carries it), and those
+  two functions warn when they compute on such a run; an `Evidence` constructed
+  by hand is not. The solver of a
+  `JointGaussianProcessNoise` is in no attribute of a run, so it is not marked
+  either.
+- `bridge_evidence(run, problem)` needs `posterior`, `sample_stats.log_prior` and
+  `sample_stats.log_likelihood`, the problem (by `ampere_problem_hash`) and
+  `ampere_approximation == "none"`. `savage_dickey(run, problem, narrow)` needs
+  `posterior`, the same two conditions, and a narrower problem over the same data
+  whose likelihood and prior match the wider one's at the fixed values.
+- `average_predictives(table, runs)` returns a tree of its own, not a run: one
+  chain of `posterior_predictive` or `predictions` in that group's usual layout,
+  with a `model` coordinate along `draw` naming each draw's model, beside
+  `observed_data` and `constant_data`. It has no `posterior`, and its attributes
+  are `ampere_data_hash`, `ampere_dataset_labels` and `ampere_model_average` (the
+  model probabilities, as canonical JSON).
+
+No schema bump: no group or attribute of an emitted run changes.
+
 ## 8. The plotting surface
 
 Six functions, each taking the emitted run and nothing else. *(Amended W3.6: eight — `diagnostics.md` §11's family D landed with two more, and they take either the emitted run or the `calibration` group on its own, since a study computed and not yet attached is still a thing worth drawing.)*
@@ -680,12 +775,13 @@ Six functions, each taking the emitted run and nothing else. *(Amended W3.6: eig
 |---|---|---|
 | `plot_corner` | — | selects by merged parameter name; an array-valued block is one variable, and a corner plot of a 10⁵-element latent block must be paged, with a warning *(Amended W3.10; was "refused loudly rather than attempted")* |
 | `plot_trace` | — | reads `sample_stats` too, so a prior-rejected draw shows as a gap (NaN), not as zero; pages above its own cap exactly as `plot_corner` does *(Amended W3.10)* |
-| `plot_posterior_predictive` | B | consumes `posterior_predictive`; its precondition is `add_posterior_predictive`, and its refusal must say so rather than reporting a missing group; `coordinate=`/`component=` *(Amended W5.3)* |
+| `plot_posterior_predictive` | B | consumes `posterior_predictive`; its precondition is `add_posterior_predictive`, and its refusal must say so rather than reporting a missing group; `coordinate=`/`component=` *(Amended W5.3)*; where the run also carries `predictions`, the model's noise-free band is drawn beside the replicates' *(Amended W8.19)* |
 | `plot_residuals` | B | consumes `residuals`; warns when the run's likelihood provenance says a GP was fitted, because `diagnostics.md` §3.1 scopes family B to standard-likelihood fits; `coordinate=`/`component=` *(Amended W5.3)* |
 | `plot_gp_localisation` | C | carries the degeneracy caveat by construction; `coordinate=`/`component=` *(Amended W5.3)* |
 | `plot_anomaly_score` | A and C | one renderer, both provenances |
 | `plot_sbc_ranks` | D | *(added W3.6)* consumes the `calibration` group, or a run carrying it |
 | `plot_coverage` | D | *(added W3.6)* the same group read as a coverage curve, with TARP's joint curve beside it where there is one |
+| `plot_predictive_check` | D | *(added W8.17)* `D_obs` against `D_rep` from the group's `predictive_*` variables, one panel per entry |
 
 Three of these are contract rather than style.
 
@@ -980,6 +1076,24 @@ ruled by Peter 2026-09-10 on the inference-extensions memo §5, §7.1–7.2)*.
   (`ampere_dynesty_logz`/`_logzerr`), unrenamed, for a reader who already
   knows to look for it.
 
+  *(Amended W8.6.)* The vocabulary of `ampere_evidence_method` is closed and
+  defined once, in `ampere.results.compare`: `EVIDENCE_METHODS` holds
+  `"nested_sampling"`, `"bridge"`, `"savage_dickey"` and `"harmonic"` (the last
+  reserved for the learnt harmonic mean, not implemented), and
+  `PLANNED_EVIDENCE_METHODS` the words named for later producers,
+  `"importance_sampling"` and `"enfr"`. A new producer adds its word there; the
+  nested engines import theirs from it. The triple need no longer come from the
+  engine: `attach_evidence(run, evidence)` writes an estimate made afterwards from
+  the stored draws, refusing one for another problem or with a method outside the
+  vocabulary, and refusing to replace an existing one unless told to. It then
+  writes `ampere_evidence_source` too, naming itself (absent, the triple is the
+  engine's own), and keeps the evidence it replaced in
+  `ampere_evidence_previous_log_evidence`,
+  `ampere_evidence_previous_log_evidence_err` and
+  `ampere_evidence_previous_method`, the last one replaced only. A reader takes
+  the three attributes together or not at all, and `evidence_table` warns about a
+  method it does not know in an archived run rather than refusing it.
+
 None of the four is an input to `problem_fingerprint` — each describes how a
 run was produced, not what problem it was over — but the schema constant is,
 so `ampere_problem_hash` moved again at this bump as at every previous one.
@@ -1024,6 +1138,17 @@ archive, the optimum's own record (`Optimum.provenance`) holding the rest.
 Neither is an input to `problem_fingerprint` — they describe how the run
 began, not what problem it was over — but the schema constant is, so
 `ampere_problem_hash` moves at this bump as at every previous one.
+
+**One conditional attribute, and the constant does not move** *(Added W8.0,
+2026-12-24; decision-log row "A host callable on the native path")*.
+**`ampere_foreign_callables`** is written only when a model holds a
+`ForeignFunction` (`lowering.md` §8.1): canonical JSON, per model label and
+attribute, of the callable's qualified name, source hash and `version=`, its
+declared arguments, shape and dtype, and where its derivative comes from. The
+same record joins that model's fingerprint, so an edited routine moves
+`ampere_model_hash` and `ampere_problem_hash`. No run an earlier ampere could
+make carries one, so nothing that exists changes, as with
+`ampere_foreign_parts`.
 
 **The start's kind, and the constant is now 11** *(Amended W7.12,
 2026-10-07; decision-log row "The ensembles' default start")*. Since W7.12
