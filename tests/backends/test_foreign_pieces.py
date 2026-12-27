@@ -385,3 +385,28 @@ def test_the_caller_s_own_precision_sets_the_tolerance(native: Native) -> None:
     call(grid, {"value": single})
     with pytest.raises(TransformationError, match="'value' changed"):
         call(grid, {"value": float(np.float32(0.1))})
+
+
+def test_a_moving_grid_that_was_cut_from_the_graph_warns(native: Native) -> None:
+    """The one gradient that ``fixed_arguments=True`` can lose without an error."""
+
+    class Shift(native.module.CalibrationScale):
+        def __init__(self) -> None:
+            super().__init__(FREE, label="gain")
+            self.routine = native.module.ForeignFunction(
+                lambda grid, value: value * grid, ["value"], version="1", fixed_arguments=True
+            )
+
+        def apply_flux(self, flux: Any, grid: Any, values: Any) -> Any:
+            moved = native.cut(grid * self.context(values)["scale"])
+            return flux * self.routine(moved, {"value": 1.0}), grid
+
+        def apply(self, samples: Any, values: Any) -> Any:
+            moved = native.asarray(samples.spectral_axis.values * self.context(values)["scale"])
+            factor = np.asarray(self.routine(moved, {"value": 1.0}))
+            return samples.with_values(np.asarray(samples.values) * factor)
+
+    engine = NUTSEngine(problem(native, Shift()))
+    with pytest.warns(UserWarning, match="more than 64 different grids") as caught:
+        engine.run(draws=20, warmup=20, chains=1)
+    assert len([w for w in caught if "different grids" in str(w.message)]) == 1

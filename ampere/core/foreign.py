@@ -71,6 +71,10 @@ FINITE_DIFFERENCE = "finite-difference"
 _FIXED_ULPS = 64
 #: What the same arithmetic may leave where the other call has an exact zero (1 - 0.9 - 0.1).
 _FIXED_ZERO = 1e-15
+#: How many grids a function with fixed arguments may be called on before it says so. A grid
+#: for each channel and each prediction is a handful; one that follows a parameter is a new
+#: one at every evaluation.
+_FIXED_GRIDS = 64
 _PRECISION = {"float16": 2.0**-10, "bfloat16": 2.0**-7, "float32": 2.0**-23}
 
 
@@ -241,8 +245,15 @@ class ForeignFunction:
         gradient asked of it raises :class:`ForeignDerivativeError`), so a fit at
         another fixed value needs a function of its own. Values that differ only by
         rounding are the same, in the coarser of the two calls' dtypes, and so
-        are an exact zero and anything below 1e-15. The grid is
-        not compared: it may differ between channels.
+        are an exact zero and anything below 1e-15.
+
+        **The grid is not covered.** It may differ between channels. If it follows
+        a fitted parameter, a gradient with respect to it raises; but if your code
+        cuts it from the graph first (``detach``, ``stop_gradient``, a numpy
+        copy), that gradient is missing and nothing raises. A function called on more
+        than 64 different grids warns, once. Pass such a parameter as an argument,
+        with a *jacobian*, instead.
+
         A :class:`~ampere.core.ForeignModel` works this out from its parameters
         and does not take it.
 
@@ -315,6 +326,8 @@ class ForeignFunction:
         self.fixed_arguments = bool(fixed_arguments)
         #: Each argument as :meth:`_check_fixed` first saw it, and its dtype's precision.
         self._first: dict[str, tuple[np.ndarray, float]] = {}
+        #: A digest of each grid seen, until there are too many: see :meth:`_check_grid`.
+        self._grids: set[bytes] | None = set()
         self._identity = callable_identity(fn, version=version)
         self._jacobian_identity: Any = (
             callable_identity(jacobian, version=version) if callable(jacobian) else jacobian
@@ -416,6 +429,7 @@ class ForeignFunction:
         """
         if self.fixed_arguments:
             self._check_fixed(ndims, values, given)
+            self._check_grid(ndims, grid)
         lead, grids, shared, stacks = self._unstack(ndims, grid, values)
         result = self._rows(grids, shared, stacks)
         return result.reshape(lead + result.shape[1:])
@@ -454,6 +468,18 @@ class ForeignFunction:
                 same = bool(np.all(equal | (finite & (near | zero))))
             if not same:
                 raise TransformationError(self.argument_moved(name, first, rows))
+
+    def _check_grid(self, ndims: Sequence[int], grid: Any) -> None:
+        """Warn, once, where the grid keeps changing: nothing else would show it."""
+        if self._grids is None:
+            return
+        points = np.asarray(grid, dtype=np.float64)
+        for row in points.reshape((-1, *points.shape[points.ndim - int(ndims[0]) :])):
+            self._grids.add(hashlib.blake2b(row.tobytes(), digest_size=16).digest())
+            if len(self._grids) > _FIXED_GRIDS:
+                self._grids = None
+                warnings.warn(self.grid_moving(), UserWarning, stacklevel=2)
+                return
 
     def host_jacobian(
         self, ndims: Sequence[int], active: Sequence[bool], output: Any, grid: Any, *values: Any
@@ -751,6 +777,18 @@ class ForeignFunction:
             f"which would be missing from the fit. If {name!r} varies, drop fixed_arguments and "
             f"pass jacobian=, or use a gradient-free engine; if this is another fit at another "
             f"fixed value, build a ForeignFunction for it."
+        )
+
+    def grid_moving(self) -> str:
+        """What a grid that is a new one at every call may mean."""
+        return (
+            f"ampere: {self!r} has fixed arguments, and has now been called on more than "
+            f"{_FIXED_GRIDS} different grids. If its grid follows a fitted parameter (a redshift, "
+            f"say) and was cut from the graph (detach, stop_gradient, a numpy copy), that part of "
+            f"the gradient is silently missing, and a gradient-based fit is wrong. Pass the "
+            f"parameter as an argument with a jacobian= and shift the grid inside the callable, or "
+            f"use a gradient-free engine. If the grids are only many channels or predictions, "
+            f"nothing is wrong."
         )
 
     def no_jacobian(self) -> str:

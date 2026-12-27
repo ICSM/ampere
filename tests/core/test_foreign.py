@@ -535,6 +535,24 @@ class TestFixedArguments:
         with pytest.raises(TransformationError, match="'norm' changed"):
             call(GRID, {"norm": 2e-20})
 
+    def test_grids_that_keep_changing_are_warned_about_once(self) -> None:
+        call = ForeignFunction(times, ["norm"], fixed_arguments=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            for n in range(64):
+                for _ in range(2):
+                    call(GRID + n, {"norm": 1.0})
+        with pytest.warns(UserWarning, match="ampere: .*more than 64 different grids") as caught:
+            for n in range(64, 200):
+                call(GRID + n, {"norm": 1.0})
+        assert len(caught) == 1
+        assert "gradient" in str(caught[0].message)
+        plain = ForeignFunction(times, ["norm"])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            for n in range(200):
+                plain(GRID + n, {"norm": 1.0})
+
     def test_an_array_is_compared_element_by_element_and_by_shape(self) -> None:
         call = ForeignFunction(weights, ["coefficients"], fixed_arguments=True)
         call(GRID, {"coefficients": np.array([1e12, 1.0])})
