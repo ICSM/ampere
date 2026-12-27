@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import importlib.util
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -219,3 +221,12 @@ class TestTheMixedStart:
         ]
         assert amplitudes
         assert set(amplitudes) <= set(saturated), (amplitudes, saturated)
+
+
+class TestTheGridsCoverTheFilters:
+    """W8.26: a grid that cuts a filter only warns, so here the warning is an error."""
+
+    def test_no_filter_is_cut_off(self) -> None:
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message=".*covers only.*")
+            build_problem()
