@@ -116,6 +116,15 @@ rather than a network. Both return the same :class:`xarray.Dataset`,
 :func:`~ampere.results.plot_coverage` draw it.
 ``examples/wstat_comparison.py``'s ``--coverage`` study is the worked example.
 
+**W8.17**: :func:`~ampere.results.predictive_check` is the family's check on one
+observation rather than across the prior (:doc:`sbi`), written into the same
+group and drawn by :func:`~ampere.results.plot_predictive_check`.
+
+.. autodata:: ampere.results.predictive.PREDICTIVE_P_THRESHOLD
+.. autodata:: ampere.results.predictive.PREDICTIVE_FAILURE_FRACTION
+.. autodata:: ampere.results.predictive.PREDICTIVE_MIN_DRAWS
+.. autodata:: ampere.results.predictive.PREDICTIVE_STREAM
+.. autodata:: ampere.results.predictive.TOTAL_LABEL
 .. autodata:: ampere.results.calibration.CALIBRATION_STREAM
 .. autodata:: ampere.results.calibration.DEFAULT_LEVELS
 .. autodata:: ampere.results.calibration.SBI_ROUTE
