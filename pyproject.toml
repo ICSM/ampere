@@ -662,6 +662,25 @@ test-fast = { cmd = "pytest -n 4 --dist loadgroup tests/core tests/results tests
 # no network) joins the same three.
 test-group-core = "pytest tests/core tests/results tests/conformance tests/spectroscopy tests/photometry"
 test-group-backends = "pytest tests/conformance tests/backends tests/inference tests/examples"
+# CI speed (2026-12-27): on torch and sbi this group was the workflow's longest
+# job by a factor of two (54-55 min at the median of fourteen master runs,
+# 74-80 at worst; the next longest was 27). Three tasks for CI's cells, each
+# a subset of the task above and each keeping tests/conformance, the registry
+# oracle, in its process:
+#   * test-group-backends-nuts / -rest: torch's cell in two. `-nuts` is the
+#     three NUTS files that dominate it; `-rest` is the group with exactly
+#     those files ignored (tests/core/test_ci_groups.py holds the two lists
+#     to each other, so a file can be in neither only by failing that test).
+#   * test-group-backends-sbi: the `sbi` cell's own rows. The `sbi`
+#     environment is torch's plus the `sbi` extra, so every row that does not
+#     need that extra already ran, identically, in torch's cells; `--sbi-rows`
+#     (tests/conftest.py) keeps tests/conformance and the rows carrying a
+#     `skipif` whose reason names sbi -- the ones torch's cells skip.
+# dev, jax and nested run the undivided task, and `test-all` is unchanged: a
+# local `pixi run -e sbi test-all` still runs every row in that environment.
+test-group-backends-nuts = "pytest tests/conformance tests/inference/test_nuts.py tests/inference/test_population_nuts.py tests/inference/test_joint_noise_nuts.py"
+test-group-backends-rest = "pytest tests/conformance tests/backends tests/inference tests/examples --ignore=tests/inference/test_nuts.py --ignore=tests/inference/test_population_nuts.py --ignore=tests/inference/test_joint_noise_nuts.py"
+test-group-backends-sbi = "pytest --sbi-rows tests/conformance tests/backends tests/inference tests/examples"
 test-group-studies = "pytest tests/conformance tests/m2 tests/interferometry tests/astrometry"
 # W2.5/W2.4 slice 3: the GPU smoke tests. Skipped wherever `jax.devices()`
 # (or torch's CUDA/MPS query) reports no accelerator, which is every ordinary

@@ -185,7 +185,54 @@ def _group_serial_suites_for_xdist(config: pytest.Config, items: list[pytest.Ite
             item.add_marker(pytest.mark.xdist_group(f"serial-{suite}"))
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Register ``--sbi-rows``, the selection CI's ``sbi`` backends cell runs."""
+    parser.addoption(
+        "--sbi-rows",
+        action="store_true",
+        default=False,
+        help=(
+            "run only the rows that need the 'sbi' extra (a skipif whose reason names sbi), "
+            "plus tests/conformance; every other row runs identically in the torch environment"
+        ),
+    )
+
+
+def _needs_sbi(item: pytest.Item) -> bool:
+    """Whether *item* carries a ``skipif`` whose reason names the ``sbi`` extra.
+
+    That is how every suite spells "this row needs ``ampere[sbi]``" (each
+    file's own ``needs_sbi``), and so what tells a row the torch environment
+    skips from one it has already run. ``tests/core/test_ci_groups.py`` refuses
+    the other spelling, ``pytest.importorskip("sbi")``, in the suites this
+    option is used on: nothing here can see a skip decided inside a test.
+    """
+    return any(
+        "sbi" in str(mark.kwargs.get("reason", "")).lower()
+        for mark in item.iter_markers(name="skipif")
+    )
+
+
+def _keep_sbi_rows(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Deselect what the torch environment already runs (``--sbi-rows``)."""
+    if not config.getoption("--sbi-rows", default=False):
+        return
+    here = pathlib.Path(__file__).resolve().parent
+    kept: list[pytest.Item] = []
+    dropped: list[pytest.Item] = []
+    for item in items:
+        try:
+            suite = item.path.resolve().relative_to(here).parts[0]
+        except (ValueError, IndexError):
+            suite = ""
+        (kept if suite == "conformance" or _needs_sbi(item) else dropped).append(item)
+    if dropped:
+        config.hook.pytest_deselected(items=dropped)
+        items[:] = kept
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Skip the ``study`` rows outside ``dev`` (W5.32 (i)); group the serial suites (W6.10)."""
+    _keep_sbi_rows(config, items)
     _skip_study_rows_outside_dev(items)
     _group_serial_suites_for_xdist(config, items)
