@@ -51,6 +51,7 @@ User guide
    kernels
    solvers
    optimisers
+   compare
    astropy
    tutorials
    advanced

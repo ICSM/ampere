@@ -300,8 +300,10 @@ and **imports no backend**, in any module, at any depth. Ten engines ship
      - Affine-invariant ensemble MCMC. The general-purpose default.
    * - :class:`~ampere.inference.DynestyEngine`
      - base install
-     - Nested sampling. Multimodal posteriors, and a marginal likelihood — so
-       model comparison. ``NautilusEngine``, ``UltranestEngine`` and
+     - Nested sampling. Multimodal posteriors, and the only one of the six
+       that estimates the marginal likelihood as it samples (:doc:`compare`
+       gets one from the others' draws). Outside this table,
+       ``NautilusEngine``, ``UltranestEngine`` and
        ``NumpyroEngine(method="nested")`` yield one too.
    * - :class:`~ampere.inference.ZeusEngine`
      - ``zeus`` extra

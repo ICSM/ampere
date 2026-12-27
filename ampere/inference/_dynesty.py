@@ -16,6 +16,7 @@ from typing import Any, ClassVar
 import numpy as np
 
 from ampere.core.dataset import FittingProblem
+from ampere.results.compare import NESTED_SAMPLING
 
 from .engine import DEFAULT_CACHE_SIZE, Engine, default_live_points
 from .exceptions import EngineError
@@ -208,6 +209,6 @@ class DynestyEngine(Engine):
                 # unrenamed, as the engine's own spelling.
                 "log_evidence": float(results.logz[-1]),
                 "log_evidence_err": float(results.logzerr[-1]),
-                "evidence_method": "nested_sampling",
+                "evidence_method": NESTED_SAMPLING,
             },
         )
