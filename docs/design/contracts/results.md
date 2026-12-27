@@ -1138,27 +1138,6 @@ Neither is an input to `problem_fingerprint` — they describe how the run
 began, not what problem it was over — but the schema constant is, so
 `ampere_problem_hash` moves at this bump as at every previous one.
 
-**A second conditional attribute** *(Added W8.27, 2026-12-27; decision-log row
-"A joint noise group in provenance")*. **`ampere_joint_noise`** is written only
-when the collection declares a joint noise group: canonical JSON, by group
-label, of `members` (dataset labels in channel order), `noise` (the class),
-`parameters`, `buffers`, and where the noise model has them `kernel`,
-`coupling` (the class), `solver` (`name`, `class`, `exact` and, for a dataclass
-solver, `config`, as in `ampere_likelihoods`) and `solver_config` (the solver's
-`provenance_config()`). It is beside `ampere_likelihoods` and
-`ampere_solver_config` and not inside them, because a reader may take their keys
-for dataset labels; being conditional, it moves no other run's attributes and
-rides no schema bump.
-
-**It is recorded and not hashed, and that is an open question.** A group's
-kernel family, solver, solver settings and channel order are in no hash today:
-`ampere_problem_hash`, `ampere_model_hash`, `ampere_spec_hash` and the artefact
-key agree between two problems that differ only in them, although they score the
-same θ differently. Only the group's parameters reach the hashes, through the
-merged spec (and, since W8.20, its foreign functions, through
-`joint_foreign`). Until that is ruled on, do not rely on a hash to tell two such
-problems apart.
-
 **One conditional attribute, and the constant does not move** *(Added W8.0,
 2026-12-24; decision-log row "A host callable on the native path")*.
 **`ampere_foreign_callables`** is written only when the problem holds a
@@ -1198,6 +1177,41 @@ The source hash is of whatever Python source the callable has, and that of a bar
 write differently: such a problem has one hash on 3.12 and another on 3.13 and
 3.14, and an artefact cached under the one is not found under the other. This is so
 since W8.0. A Python function round the handle, with a `version=`, does not have it.
+
+**Another conditional attribute, and again no schema bump** *(Added W8.27,
+2026-12-27; decision-log row "A joint noise group in provenance")*.
+**`ampere_joint_noise`** is written only when the collection declares a joint
+noise group: canonical JSON, by group label, of `members` (dataset labels in
+channel order), `noise` (the class), `parameters`, `buffers`, and where the noise
+model has them `kernel`, `coupling` (the class), `solver` (`name`, `class`,
+`exact` and, for a dataclass solver, `config`, as in `ampere_likelihoods`) and
+`solver_config` (the solver's `provenance_config()`). A user's own joint model
+(`JOINT = True`) may keep something else under `kernel` or `solver`: it is
+recorded by class with `"described": false`. A solver setting with no JSON form
+is refused, as on a dataset's solver. It is beside `ampere_likelihoods` and
+`ampere_solver_config` and not inside them, because a reader may take their keys
+for dataset labels; being conditional, it moves no other run's attributes.
+
+**It is recorded and not hashed, and that is an open question.** Inside a group,
+these are in no hash today: the kernel family (a `Sum` against a `Product` of
+the same kernels included), the coupling class, the solver and its settings,
+which datasets the group spans, and their channel order.
+`ampere_problem_hash`, `ampere_model_hash`, `ampere_spec_hash` and the artefact
+key agree between two problems that differ only in these, although they can
+score the same θ differently. Only the group's parameters reach the hashes,
+through the merged spec (and, since W8.20, its foreign functions, through
+`joint_foreign`). Until that is ruled on, do not rely on a hash to tell two such
+problems apart.
+
+**What compares the record instead.** Everything that takes a run and a problem
+(the `add_*` groups, `gp_localisation`, `predictive_check`, `bridge_evidence`,
+`savage_dickey`) refuses a problem whose group differs from the recorded one,
+`solver_config` apart, naming the group and what differs, and
+`append_training_set` does the same for a training set. A run or training set
+written before the record cannot be checked: the append warns, as do
+`evidence_table`, `bridge_evidence` and `savage_dickey` for such a run, whose
+solver they cannot mark. The trained-artefact cache goes by hashes alone and
+compares nothing.
 
 **The start's kind, and the constant is now 11** *(Amended W7.12,
 2026-10-07; decision-log row "The ensembles' default start")*. Since W7.12
