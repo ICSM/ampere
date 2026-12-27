@@ -6,13 +6,9 @@ The table in ``docs/design/lowering.md`` §8.1 is this file's two dictionaries.
 from __future__ import annotations
 
 import collections
-import contextlib
 import ctypes
 import dataclasses
-import dis
 import functools
-import heapq
-import itertools
 import json
 import types
 import weakref
@@ -39,153 +35,11 @@ from ampere.core import (
     RotationCoupling,
     Spectrum,
 )
+from ampere.core.foreign import held_foreign_functions
 from ampere.core.likelihood import DenseGP
+from ampere.results import artefact_key, provenance_attrs
 
 GRID = np.array([1.0, 2.0, 4.0])
-
-
-# -- the walk, tried here before the package has one ------------------------------
-
-#: Libraries whose arrays and classes are never looked into: none of them can hold a routine of
-#: the user's except in an attribute of an instance, which is walked like any other.
-_LIBRARIES = frozenset({"astropy", "jax", "jaxlib", "numpy", "pandas", "scipy", "torch", "xarray"})
-_ATOMS = (str, bytes, bytearray, bool, int, float, complex, type, types.ModuleType, type(None))
-_PLAIN_KEYS = (str, bool, int, float, type(None))
-
-
-def _library(cls: type) -> bool:
-    return cls.__module__.partition(".")[0] in _LIBRARIES
-
-
-def _key(key: Any, position: int) -> str:
-    """A mapping key as a path segment: its text where that is the same in every process."""
-    plain = all(isinstance(k, _PLAIN_KEYS) for k in (key if isinstance(key, tuple) else (key,)))
-    return str(key) if plain else f"[{position}]"
-
-
-def _named_globals(function: types.FunctionType) -> Iterator[tuple[str, ForeignFunction]]:
-    """The module-level foreign functions *function*'s own code names, inner functions included."""
-    codes, names = [function.__code__], function.__globals__
-    while codes:
-        code = codes.pop()
-        codes.extend(const for const in code.co_consts if isinstance(const, types.CodeType))
-        held = [name for name in code.co_names if isinstance(names.get(name), ForeignFunction)]
-        if held:  # co_names holds attribute names too, so ask the instructions
-            read = {
-                i.argval for i in dis.get_instructions(code) if i.opname.startswith("LOAD_GLOBAL")
-            }
-            yield from ((name, names[name]) for name in held if name in read)
-
-
-def _held(obj: Any) -> Iterator[tuple[str, Any]]:
-    """What *obj* holds, one level down, by name. Reads; never calls, and consumes nothing."""
-    if isinstance(obj, np.ndarray):
-        if obj.dtype.hasobject:
-            yield from ((str(index), item) for index, item in enumerate(obj.flat))
-        return
-    if isinstance(obj, Mapping):
-        try:
-            items = list(obj.items())
-        except Exception:  # a lazy mapping that cannot be read now: its attributes still are
-            items = []
-        yield from ((_key(key, index), item) for index, (key, item) in enumerate(items))
-    elif isinstance(obj, (list, tuple, collections.deque)):
-        yield from ((str(index), item) for index, item in enumerate(obj))
-    elif isinstance(obj, (set, frozenset)):
-        # No order that another process would share, so the members share a name.
-        yield from (("{}", item) for item in obj)
-    elif isinstance(obj, types.FunctionType):
-        yield from _named_globals(obj)
-        for name, cell in zip(obj.__code__.co_freevars, obj.__closure__ or (), strict=True):
-            try:
-                yield name, cell.cell_contents
-            except ValueError:  # named, and not yet assigned
-                continue
-        yield from (("defaults", item) for item in obj.__defaults__ or ())
-        yield from (obj.__kwdefaults__ or {}).items()
-    elif isinstance(obj, types.MethodType):
-        yield "self", obj.__self__
-        yield "func", obj.__func__
-    elif isinstance(obj, functools.partial):
-        yield "func", obj.func
-        yield from ((str(index), item) for index, item in enumerate(obj.args))
-        yield from obj.keywords.items()
-    elif isinstance(obj, (staticmethod, classmethod)):
-        yield "func", obj.__func__
-    elif isinstance(obj, property):
-        yield from (("get", getter) for getter in (obj.fget,) if getter is not None)
-    attributes = getattr(obj, "__dict__", None)
-    if isinstance(attributes, Mapping):
-        yield from sorted((str(name), value) for name, value in attributes.items())
-    if isinstance(obj, types.FunctionType):
-        return
-    for cls in type(obj).__mro__:
-        if cls.__module__ == "builtins" or _library(cls):
-            continue
-        for name, value in list(vars(cls).items()):
-            if isinstance(value, types.MemberDescriptorType):  # a slot, its name mangled or not
-                with contextlib.suppress(AttributeError):
-                    yield name, value.__get__(obj, cls)
-            elif not (name.startswith("__") and name.endswith("__")) or name == "__call__":
-                yield name, value
-
-
-def held_foreign_functions(roots: Mapping[str, object]) -> dict[str, ForeignFunction]:
-    """Every :class:`ForeignFunction` the *roots* hold, at any depth, by where it is.
-
-    A path is the root's name, then the attributes, keys, positions and closure
-    variables that lead to the function, dotted; the empty root name adds
-    nothing. Each object is looked into once, by its least private and then
-    shortest path, so a cycle ends the walk and a cache filled during a run
-    does not rename what a public attribute already leads to.
-
-    **Seen**: attributes and ``__slots__``, lists, tuples, sets, deques, object
-    arrays and mappings, closures, default arguments, :func:`functools.partial`,
-    bound methods, wrappers with ``__wrapped__``, class attributes, and the
-    methods of a class defined where the function was. **Not seen**, because
-    nothing the piece holds leads there: a function reached through a module
-    global, built inside a method at each call, behind a weak reference, in a
-    generator, or inside a compiled object; and a routine called without a
-    :class:`ForeignFunction` round it. The table is ``lowering.md`` §8.1's.
-    """
-    from ampere.core.parameter import BufferSet, ParameterSet
-
-    closed = (*_ATOMS, np.generic, np.dtype, ParameterSet, BufferSet)
-    order = itertools.count()
-    queue: list[tuple[int, int, int, str, Any]] = [
-        (0, 0, next(order), name, root) for name, root in roots.items()
-    ]
-    seen: dict[int, Any] = {}  # the object too, so that no id is reused during the walk
-    found: dict[str, list[ForeignFunction]] = {}
-    while queue:
-        private, depth, _, path, obj = heapq.heappop(queue)
-        if isinstance(obj, ForeignFunction):
-            if all(obj is not other for other in found.setdefault(path, [])):
-                found[path].append(obj)
-            continue
-        if isinstance(obj, closed) or id(obj) in seen:
-            continue
-        seen[id(obj)] = obj
-        if (
-            not isinstance(obj, np.ndarray)
-            and _library(type(obj))
-            and hasattr(type(obj), "__array__")
-        ):
-            continue
-        for name, value in _held(obj):
-            if isinstance(value, closed):
-                continue
-            hidden = private + name.startswith("_")
-            where = f"{path}.{name}" if path else name
-            heapq.heappush(queue, (hidden, depth + 1, next(order), where, value))
-    named: dict[str, ForeignFunction] = {}
-    for path, functions in sorted(found.items()):
-        if len(functions) == 1:
-            named[path] = functions[0]
-            continue
-        functions.sort(key=lambda function: json.dumps(function.describe(), sort_keys=True))
-        named.update({f"{path}#{n}": function for n, function in enumerate(functions, 1)})
-    return named
 
 
 # -- the holdings ------------------------------------------------------------------
@@ -316,12 +170,20 @@ SEEN: dict[str, tuple[Callable[[Any], Any], str]] = {
     "cycle": (cycle, "held.other.routine"),
 }
 
+
+def in_a_module(routine: Any) -> types.ModuleType:
+    module = types.ModuleType("routines")
+    module.line = routine  # type: ignore[attr-defined]
+    return module
+
+
 #: Holdings no walk over the piece's own objects reaches.
 NOT_SEEN: dict[str, Callable[[Any], Any]] = {
     "weak reference": weakref.ref,
     "generator": lambda r: (item for item in [r]),
     "compiled object": lambda r: map(r, []),
     "built at each call": lambda r: lambda grid: ForeignFunction(double, ["norm"])(grid, {}),
+    "a module's attribute": in_a_module,
     "global of a function called in turn": lambda r: calls_one_that_names_a_global,
     "not a ForeignFunction": lambda r: double,
 }
@@ -470,3 +332,99 @@ def test_every_piece_of_a_problem_can_be_walked() -> None:
     for name, root in roots.items():
         if name != "noise":
             assert list(held_foreign_functions({"": root})) == ["held"], name
+
+
+# -- what a run records and a cache is keyed on ------------------------------------------
+
+#: Each place in a problem, and how a run's record names it.
+PLACES = {
+    "model": ("model", ""),
+    "step": ("sed", "instrument.gain."),
+    "instrument": ("sed", "instrument."),
+    "noise": ("sed", "likelihood.noise."),
+    "solver": ("sed", "likelihood.solver."),
+    "kernel": ("sed", "likelihood.kernel."),
+    "family": ("sed", "likelihood.family."),
+    "joint": ("group", ""),
+    "joint kernel": ("group", "kernel."),
+    "joint coupling": ("group", "coupling."),
+}
+
+
+def composed(place: str, held: Any) -> FittingProblem:
+    """A problem with every kind of piece, one of which holds *held*."""
+
+    def data() -> Spectrum:
+        return Spectrum(GRID * u.um, GRID * u.Jy, uncertainty=np.full(3, 0.1) * u.Jy)
+
+    noise = GaussianProcessNoise(Matern32(1.0, 1.0), DenseGP())
+    joint = JointGaussianProcessNoise(
+        Matern32(1.0, 1.0), datasets=("a", "b"), coupling=RotationCoupling(0.1, -1.0, -1.0)
+    )
+    instrument = Instrument([CalibrationScale(1.0, label="gain")])
+    family = GaussianFamily()
+    model = BlackBody(GRID, temperature=st.uniform(50, 50), scale=st.uniform(0, 5))
+    pieces = {
+        "model": model,
+        "step": instrument.steps[0],
+        "instrument": instrument,
+        "noise": noise,
+        "solver": noise.solver,
+        "kernel": noise.kernel,
+        "family": family,
+        "joint": joint,
+        "joint kernel": joint.kernel,
+        "joint coupling": joint.coupling,
+    }
+    object.__setattr__(pieces[place], "held", held)
+    datasets = [
+        Dataset(data(), instrument, likelihood=Likelihood(family, noise), label="sed"),
+        Dataset(data(), likelihood=Likelihood(GaussianFamily()), label="a"),
+        Dataset(data(), likelihood=Likelihood(GaussianFamily()), label="b"),
+    ]
+    collection = DatasetCollection(datasets, joint={"group": joint})
+    return FittingProblem(model, collection, seed=1)
+
+
+def moved(place: str, hold: Callable[[Any], Any], path: str) -> None:
+    """Swapping the routine held in *place* moves every key, and the record names both."""
+    first, again, second = (composed(place, hold(routine(fn))) for fn in (double, double, triple))
+    attrs = [provenance_attrs(problem) for problem in (first, again, second)]
+    for name in ("ampere_model_hash", "ampere_problem_hash"):
+        assert attrs[0][name] == attrs[1][name]
+        assert attrs[0][name] != attrs[2][name]
+    settings: dict[str, Any] = {
+        "layout": "flat",
+        "method": "npe",
+        "architecture": "maf",
+        "budget": 10,
+        "rounds": 1,
+    }
+    keys = [artefact_key(problem, **settings).digest() for problem in (first, again, second)]
+    assert keys[0] == keys[1] != keys[2]
+    component, prefix = PLACES[place]
+    for record, fn in zip(attrs[1:], (double, triple), strict=True):
+        named = json.loads(record["ampere_foreign_callables"])[component][prefix + path]
+        assert named["callable"] == f"{__name__}.{fn.__name__}"
+        assert named["arguments"] == ["norm"]
+
+
+@pytest.mark.parametrize("how", sorted(SEEN))
+@pytest.mark.parametrize("place", ["model", "step", "noise"])
+def test_swapping_a_routine_that_is_seen_moves_the_keys(place: str, how: str) -> None:
+    hold, path = SEEN[how]
+    moved(place, hold, path)
+
+
+@pytest.mark.parametrize("place", sorted(set(PLACES) - {"model", "step", "noise"}))
+def test_so_does_one_in_every_other_piece(place: str) -> None:
+    moved(place, Helper, "held.routine")
+
+
+def test_an_evaluation_does_not_move_the_keys() -> None:
+    problem = composed("step", Helper(routine()))
+    before = provenance_attrs(problem)
+    problem.log_prob(problem.sample_prior())
+    after = provenance_attrs(problem)
+    assert before["ampere_problem_hash"] == after["ampere_problem_hash"]
+    assert before["ampere_foreign_callables"] == after["ampere_foreign_callables"]
