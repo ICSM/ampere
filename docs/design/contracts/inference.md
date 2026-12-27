@@ -1237,6 +1237,25 @@ no meaning, so the ELBO is kept under the engine's own name. The triple stays
 what `results.md` §9 says it is: written by whichever engine *estimates* a
 marginal likelihood.
 
+### numpyro's other kernels (*Added W8.1*)
+
+`NumpyroEngine(method=)` joins the engine list, jax-only like
+`BlackjaxEngine` and reaching the problem the same way, through §10a's
+realisation. `method=` is required and has no default (`sa` is gradient-free
+and slow, so it is chosen knowingly); a call without it is an `EngineError`
+listing the methods. `sa` and `barker` consume `log_prob_unconstrained` alone and are
+Markov chains; `sa` uses no gradient, so it does not require
+`differentiable=True`. `nested` (numpyro's jaxns wrapper) needs the prior and
+likelihood apart, which §10a's mandatory surface does not offer: it takes the
+jax lowering's `parameters.numpyro_model()` and `log_likelihood`, refuses a
+realisation without them, and refuses a prior family with no inverse CDF. It
+No ampere extra provides jaxns or the (at present nightly)
+tensorflow-probability it needs: the user installs them, and the repository
+tests this path only through a stand-in and the refusal. It
+writes the evidence triple with `ampere_evidence_method =
+"nested_sampling"`. All three write `ampere_approximation = "none"` and record
+the method in `ampere_numpyro_method`. §10a itself is unchanged.
+
 ### Unconstrained space
 
 Gradient-based engines want the density on ℝⁿ with the change-of-variables term
@@ -1418,7 +1437,9 @@ where it is worth 5–7× — the callback recovers just 1.2–1.4× of it, beca
 host round trip is precisely what jit exists to avoid. So the callback route
 buys little where the fast path is cheap and almost nothing where it is
 valuable, at the price of a second silently non-differentiable path. It is
-**not implemented**: the fall-back stands.
+**not implemented**: the fall-back stands. A piece its author wraps explicitly,
+in a backend's `ForeignFunction` or `ForeignModel`, is the exception since W8.0:
+see `lowering.md` §8.1.
 
 ### Scoring the stored draws: optional, and pooled (*Amended W6.15*)
 
@@ -1440,8 +1461,9 @@ surface unchanged and stays the default and the reference semantics. Two
   the scores refuses by name, naming `ampere_sbi_scored = 0` and
   `run(score=True)`: `ampere.results.chi_square_pvalue` and the population
   reweighting (`DataTreeRunColumns`). Readers that pass `lp` through if present
-  (the trace plot) are unchanged; `SBIEngine.calibrate` reads none of a run's
-  scores (it simulates fresh) and is unaffected.
+  (the trace plot) are unchanged; `SBIEngine.calibrate`'s calibration reads
+  none of a run's scores (it simulates fresh), and the predictive check it runs
+  on an attached run (W8.17) evaluates an unscored run's draws itself.
 - **Pooled scoring.** `FittingProblem.evaluate_many(vectors, *, executor=None,
   chunk_size=None)` is `[evaluate(v) for v in vectors]` on an executor: the
   same `Executor` protocol and broadcast-once pool as `simulate_many` (§13),

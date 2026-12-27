@@ -24,7 +24,8 @@ The contract is ``docs/design/contracts/results.md``. In outline:
     ``results_schema.md`` §17 question 6.
 ``derived``
     The groups a run does *not* store by default (posterior-predictive
-    replicates, signed residuals) and the documented rule for computing them.
+    replicates, signed residuals, noise-free model predictions) and the
+    documented rule for computing them.
 ``diagnostics``
     ``diagnostics.md``'s post-fit families, as numbers rather than pictures:
     family B's separation-binned, permutation-calibrated residual-whiteness
@@ -33,6 +34,10 @@ The contract is ``docs/design/contracts/results.md``. In outline:
     :class:`~ampere.core.AnomalyScore`.
 ``plots``
     The plotting surface, including ``diagnostics.md``'s families B and C.
+``compare``
+    Model comparison across runs of the same data (W8.6): the table of evidences
+    and Bayes factors, bridge sampling, Savage-Dickey density ratios and model
+    averaging of predictives.
 ``artefacts``
     Trained-artefact caching keyed on the problem's own provenance hashes
     (``DEVELOPMENT_PLAN.md`` §7's trap) — :class:`ArtefactStore`, its
@@ -87,6 +92,22 @@ from .calibration import (
     sbc,
     uniformity_pvalues,
 )
+from .compare import (
+    EVIDENCE_METHODS,
+    PLANNED_EVIDENCE_METHODS,
+    BayesFactor,
+    BridgeEvidence,
+    Evidence,
+    EvidenceTable,
+    ModelAverage,
+    SavageDickey,
+    attach_evidence,
+    average_predictives,
+    bridge_evidence,
+    evidence_table,
+    harmonic_evidence,
+    savage_dickey,
+)
 from .derived import (
     COMPONENTS,
     CONDITIONAL_LOO_DECOMPOSITION,
@@ -97,9 +118,11 @@ from .derived import (
     MAX_DERIVED_DRAWS,
     POINTWISE_LOG_LIKELIHOOD_GROUP,
     POSTERIOR_PREDICTIVE_GROUP,
+    PREDICTIONS_GROUP,
     RESIDUALS_GROUP,
     add_pointwise_log_likelihood,
     add_posterior_predictive,
+    add_predictions,
     add_residuals,
     base_label,
     component_variable,
@@ -147,6 +170,7 @@ from .plots import (
     plot_anomaly_score,
     plot_corner,
     plot_coverage,
+    plot_predictive_check,
     plot_gp_localisation,
     plot_posterior_predictive,
     plot_residuals,
@@ -165,6 +189,14 @@ from .population import (
     effective_sample_sizes,
     fit_population,
     runs_from_netcdf_directory,
+)
+from .predictive import (
+    PREDICTIVE_FAILURE_FRACTION,
+    PREDICTIVE_MIN_DRAWS,
+    PREDICTIVE_P_THRESHOLD,
+    PREDICTIVE_STREAM,
+    PredictiveCheck,
+    predictive_check,
 )
 from .provenance import (
     ATTR_PREFIX,
@@ -232,6 +264,7 @@ __all__ = [
     "DEFAULT_ESS_FLOOR",
     "DEFAULT_LEVELS",
     "DRAW_DIM",
+    "EVIDENCE_METHODS",
     "FACTORISED_DECOMPOSITION",
     "GP_LOCALISATION_CAVEAT",
     "GP_LOCALISATION_GROUP",
@@ -248,9 +281,15 @@ __all__ = [
     "OBSERVED_DATA_GROUP",
     "OPTIMUM_GROUP",
     "PARAMETER_DIM",
+    "PLANNED_EVIDENCE_METHODS",
     "POINTWISE_LOG_LIKELIHOOD_GROUP",
     "POSTERIOR_GROUP",
     "POSTERIOR_PREDICTIVE_GROUP",
+    "PREDICTIONS_GROUP",
+    "PREDICTIVE_FAILURE_FRACTION",
+    "PREDICTIVE_MIN_DRAWS",
+    "PREDICTIVE_P_THRESHOLD",
+    "PREDICTIVE_STREAM",
     "PROVENANCE_SCHEMA_VERSION",
     "REFIT_ROUTE",
     "RESIDUALS_GROUP",
@@ -265,27 +304,38 @@ __all__ = [
     "ArtefactCacheWarning",
     "ArtefactKey",
     "ArtefactStore",
+    "BayesFactor",
+    "BridgeEvidence",
     "ChiSquareCheck",
     "ConvergenceVerdict",
     "DataTreeRunColumns",
     "DrawRecorder",
+    "Evidence",
+    "EvidenceTable",
     "GaussianPopulationModel",
+    "ModelAverage",
     "NetCDFRunColumns",
     "Optimum",
     "PopulationModel",
+    "PredictiveCheck",
     "ResultsError",
     "ResultsWarning",
     "RunColumns",
+    "SavageDickey",
     "StartSummary",
     "TrainingSet",
     "WhitenessTest",
     "add_pointwise_log_likelihood",
     "add_posterior_predictive",
+    "add_predictions",
     "add_residuals",
     "append_training_set",
     "artefact_key",
     "attach_calibration",
+    "attach_evidence",
+    "average_predictives",
     "base_label",
+    "bridge_evidence",
     "buffer_fingerprint",
     "calibration_dataset",
     "canonical_json",
@@ -302,6 +352,7 @@ __all__ = [
     "digest",
     "effective_sample_sizes",
     "emit",
+    "evidence_table",
     "figure_metadata",
     "fit_population",
     "from_netcdf",
@@ -309,6 +360,7 @@ __all__ = [
     "gp_localisation_caveat",
     "gp_localisation_datasets",
     "gp_localisation_score",
+    "harmonic_evidence",
     "hash_array",
     "hash_container",
     "hash_of",
@@ -326,10 +378,12 @@ __all__ = [
     "plot_coverage",
     "plot_gp_localisation",
     "plot_posterior_predictive",
+    "plot_predictive_check",
     "plot_residuals",
     "plot_sbc_ranks",
     "plot_trace",
     "pointwise_as_log_likelihood",
+    "predictive_check",
     "problem_fingerprint",
     "provenance_attrs",
     "read_training_set",
@@ -338,6 +392,7 @@ __all__ = [
     "replace_observations",
     "residual_whiteness",
     "runs_from_netcdf_directory",
+    "savage_dickey",
     "sbc",
     "separation_binned_autocorrelation",
     "spec_hashes",

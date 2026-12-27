@@ -50,6 +50,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, ClassVar
 
 import astropy.units as u
+import jax
 import jax.numpy as jnp
 import numpy as np
 import scipy.stats as st
@@ -74,6 +75,7 @@ from ampere.backends.jax import (
     UniformDiscVisibilities,
     DenseGP,
     HilbertSpaceGP,
+    FixedCovarianceNoise,
     GaussianProcessNoise,
     JointGaussianProcessNoise,
     IndependentNoise,
@@ -522,6 +524,7 @@ class JaxBackend:
         solvers=frozenset({SolverKind.DENSE, SolverKind.QUASISEP, SolverKind.HILBERT}),
         # **W7.9**: the inheriting line-integration twin.
         line_fluxes=True,
+        foreign=True,  # W8.0
     )
 
     def __init__(self) -> None:
@@ -572,6 +575,10 @@ class JaxBackend:
     def gp_noise(self, kernel: Kernel, solver: GPSolver, *, jitter: Any = None) -> NoiseModel:
         return GaussianProcessNoise(kernel, solver, jitter=jitter)
 
+    def fixed_covariance_noise(self, matrix: Any, **declaration: Any) -> FixedCovarianceNoise:
+        # W8.16 -- appended.
+        return FixedCovarianceNoise(matrix, **declaration)
+
     def joint_gp_noise(
         self,
         kernel: Kernel,
@@ -602,14 +609,29 @@ class JaxBackend:
         # W7.9 -- appended.
         return JAX_LINE_FLUXES
 
+    def foreign(self) -> ForeignPieces:
+        # W8.0 -- appended.
+        return JAX_FOREIGN
+
 
 # W7.9 -- appended at the end so a neighbouring item's edits merge cleanly.
 from ampere.backends.jax import LineIntegration as _LineIntegration  # noqa: E402
 
-from ..protocol import LineFluxPieces  # noqa: E402
+from ..protocol import ForeignPieces, LineFluxPieces  # noqa: E402
 
 #: This backend's line-flux vocabulary, as one record (*W7.9*). The shipped
 #: class, unmodified: it declares ``BACKEND = "jax"`` and inherits the
 #: reference step's window geometry, so the composed problems in
 #: ``test_line_fluxes.py`` are single-backend ones.
 JAX_LINE_FLUXES = LineFluxPieces(line_integration=_LineIntegration)
+
+# W8.0 -- appended at the end so a neighbouring item's edits merge cleanly.
+from ampere.backends.jax import BlackBody as _BlackBody  # noqa: E402
+from ampere.backends.jax import ForeignModel as _ForeignModel  # noqa: E402
+
+#: This backend's foreign model and the shipped blackbody it is held to (*W8.0*).
+JAX_FOREIGN = ForeignPieces(
+    foreign_model=_ForeignModel,
+    black_body=_BlackBody,
+    gradient=lambda fn, point: np.asarray(jax.jit(jax.grad(fn))(jnp.asarray(point))),
+)

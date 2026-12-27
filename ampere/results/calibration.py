@@ -168,6 +168,11 @@ DEFAULT_LEVELS = np.linspace(0.0, 1.0, 21)
 #: calibration check must not change what an SBI budget simulated.
 CALIBRATION_STREAM = "calibration"
 
+#: What the posterior predictive check's variables, dimensions and attributes
+#: in the ``calibration`` group start with (**W8.17**;
+#: :func:`~ampere.results.predictive.predictive_check`).
+PREDICTIVE_PREFIX = "predictive_"
+
 #: The two routes, as recorded in ``ampere_calibration_route``.
 SBI_ROUTE = "sbi"
 #: The refit route: the problem is refitted on each simulated dataset.
@@ -389,11 +394,41 @@ def attach_calibration(tree: Any, calibration: Any) -> Any:
     The tree is modified in place and returned, as attaching a child to a
     :class:`xarray.DataTree` is. An existing ``calibration`` group is replaced:
     a run holds one calibration, the most recent, and silently keeping two
-    under one name is not a thing xarray can do anyway.
+    under one name is not a thing xarray can do anyway. The one exception
+    (**W8.17**): a posterior predictive check already in the group is carried
+    over, since it is a different question about the same run and is not
+    recomputed by a calibration. For the same reason a predictive check in
+    *calibration* itself (the group of another run, say) is left out: it is
+    about the run it was made for.
     """
     xarray = _require_xarray()
+    calibration = _without_predictive(calibration)
+    if CALIBRATION_GROUP in getattr(tree, "children", {}):
+        calibration = _keep_predictive(tree[CALIBRATION_GROUP].dataset, calibration)
     tree[CALIBRATION_GROUP] = xarray.DataTree(calibration)
     return tree
+
+
+def _without_predictive(calibration: Any) -> Any:
+    """*calibration* without any predictive-check variable, coordinate or attribute."""
+    marker = f"{ATTR_PREFIX}{PREDICTIVE_PREFIX}"
+    dims = [dim for dim in calibration.dims if str(dim).startswith(PREDICTIVE_PREFIX)]
+    stripped = calibration.drop_dims(dims)
+    stripped.attrs = {k: v for k, v in calibration.attrs.items() if not str(k).startswith(marker)}
+    return stripped
+
+
+def _keep_predictive(existing: Any, incoming: Any) -> Any:
+    """*incoming*, which has no predictive check, with *existing*'s."""
+    kept = [str(name) for name in existing.data_vars if str(name).startswith(PREDICTIVE_PREFIX)]
+    if not kept:
+        return incoming
+    merged = incoming.copy()
+    for name in kept:
+        merged[name] = existing[name]
+    marker = f"{ATTR_PREFIX}{PREDICTIVE_PREFIX}"
+    merged.attrs.update({k: v for k, v in existing.attrs.items() if str(k).startswith(marker)})
+    return merged
 
 
 # ---------------------------------------------------------------------------
