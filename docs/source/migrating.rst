@@ -515,6 +515,16 @@ amplitude gets a weakly informative prior of its own. The instruments carry
 distinct labels because several of them share one channel.
 :doc:`photometry_spectra` is the tutorial for this composition.
 
+One thing differs on purpose besides the API: the wavelength grid. The legacy
+script's model grid is ``10 ** np.linspace(0.0, 1.9, 2000)`` micron, which ends
+at 79.4 micron, so its ``SPITZER_MIPS_70`` band (50 to 112 micron) was computed
+from 80 per cent of its response. The twin's grid is
+``10 ** np.linspace(0.0, 2.04, 2150)``, to 109.6 micron, and its photometry
+tabulation reaches 109, so both bands keep at least 99 per cent. With the same
+seed the two therefore fit different MIPS 70 fluxes (the line rises with
+wavelength, so the twin's is the larger), and posteriors from the two should not
+be compared digit for digit.
+
 .. _migrating-twin-ngc6302:
 
 NGC 6302: ``NGC6302.py`` and ``examples/ngc6302``

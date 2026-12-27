@@ -7,6 +7,14 @@ can do with each release, not which pull requests made it.
 Unreleased
 ----------
 
+* **Four examples' numbers moved.** ``examples/sed_composition``,
+  ``examples/linear_sed``, ``examples/portable_model`` (and so the quickstart
+  and portable-model notebooks) and ``examples/photometry_spectra`` computed
+  some far-infrared bands from only part of the filter, because their grids
+  ended inside it. The grids now reach far enough that every filter keeps at
+  least 99 per cent of its response, the synthetic data are regenerated with the
+  same seeds, and posteriors quoted for these examples are re-derived.
+  ``linear_sed`` therefore no longer uses the legacy script's grid.
 * **The PHOENIX example's emulator was retrained and its flux constant
   corrected.** ``examples/phoenix_star`` and ``examples/star_disc`` now give
   :math:`F_\nu` ten times fainter than before (the old conversion constant was

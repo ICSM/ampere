@@ -60,7 +60,8 @@ micron, then a :class:`~ampere.backends.reference.CalibrationScale` nuisance par
 the instrument's own flux calibration. ``"catalogue"`` —
 :meth:`~ampere.backends.reference.SyntheticPhotometry.from_library`, five
 bundled mid/far-infrared filters (WISE W3/W4, IRAS 60, Spitzer MIPS 70,
-Herschel PACS 100) tabulated on a 500-point grid. Both bind channel ``"sed"``.
+Herschel PACS 100) tabulated on a 530-point grid that reaches 130 micron, far
+enough that every one of the five keeps at least 99 per cent of its response. Both bind channel ``"sed"``.
 
 **Two datasets**, one per instrument, each with its own
 :class:`~ampere.core.Likelihood` — :class:`~ampere.core.GaussianFamily` over
@@ -111,13 +112,13 @@ does something less obvious:
     Traceback (most recent call last):
         ...
     ampere.core.exceptions.SchemaError: axis 'spectral_axis' has no coordinate
-    within COORDINATE_RTOL (1e-12) of 1.0092715146305713, 1.0186289902446874,
-    1.0280732238308652, 1.0376050197669118, 1.0472251898884348 (and 494 more).
+    within COORDINATE_RTOL (1e-12) of 1.0092438512884936, 1.018573151363631,
+    1.0279886901012885, 1.0374912646788381, 1.0470816796426403 (and 524 more).
     The axis spans [1, 200] over 2000 point(s). A step should only ask for
     coordinates it published as a points= requirement, so this is a
     negotiation defect rather than a usage error.
 
-The photometry step tabulated its filter responses on 500 particular
+The photometry step tabulated its filter responses on 530 particular
 wavelengths and asks for exactly those back
 (:meth:`~ampere.core.Axis.locate`); the model's own 2000-point
 fallback grid does not contain them, so the lookup fails, correctly — "a
@@ -157,7 +158,7 @@ demands turned into. Running the example prints exactly this::
 
     negotiated channels: ['sed']
     sources asking of channel 'sed': ('irs', 'catalogue')
-      axis spectral_axis: <AxisRequirement 'spectral_axis' micron [4.89383,35.7432]@R>=706.446 [5,35]@step<=0.12605 500 point(s)>
+      axis spectral_axis: <AxisRequirement 'spectral_axis' micron [4.89383,35.7432]@R>=706.446 [5,35]@step<=0.12605 530 point(s)>
     free parameters: ('model.temperature', 'model.beta', 'model.scale', 'irs.instrument.calibration_scale.scale')
 
 One requirement, three clauses, each contributed by a different step:
@@ -172,8 +173,8 @@ One requirement, three clauses, each contributed by a different step:
 - ``[5,35]@step<=0.12605`` is :class:`~ampere.backends.reference.Resample`'s own density
   requirement: cover its target range, sampled finer than half its coarsest
   output bin.
-- ``500 point(s)`` is :class:`~ampere.backends.reference.SyntheticPhotometry`'s exact
-  tabulation — the same 500 wavelengths the previous section's failure was
+- ``530 point(s)`` is :class:`~ampere.backends.reference.SyntheticPhotometry`'s exact
+  tabulation — the same 530 wavelengths the previous section's failure was
   about.
 
 Negotiation takes the union: the coverage from every clause, the sampling
@@ -196,7 +197,7 @@ the two instruments the way a first attempt might, without ``label=``:
     >>> import numpy as np
     >>> from ampere.backends.reference import LSFConvolution, Resample, SyntheticPhotometry
     >>> from ampere.core import Dataset, DatasetCollection, Instrument
-    >>> grid, tabulation = np.linspace(5.0, 35.0, 120), np.geomspace(1.0, 100.0, 500)
+    >>> grid, tabulation = np.linspace(5.0, 35.0, 120), np.geomspace(1.0, 130.0, 530)
     >>> spectrograph = Instrument([LSFConvolution(resolving_power=100.0), Resample(grid)], channel="sed")
     >>> camera = Instrument([SyntheticPhotometry.from_library(["WISE_RSR_W3"], tabulation)], channel="sed")
     >>> spectrograph.label, camera.label
@@ -254,19 +255,18 @@ interval:
 
     emcee on reference: 16 chain(s) x 270 draw(s)
       posterior (truth in brackets, 95 % coverage flagged):
-        irs.instrument.calibration_scale.scale        +0.997 +- 0.034   95%[+0.937, +1.080]  (truth +1.02)  ok
-        model.beta                                    +1.526 +- 0.431   95%[+0.508, +2.202]  (truth +1.6)  ok
-        model.scale                                   +0.0151 +- 0.0175   95%[+0.00290, +0.0549]  (truth +0.00675)  ok
-        model.temperature                             +177.9 +- 26.6   95%[+87.2, +216.4]  (truth +180)  ok
+        irs.instrument.calibration_scale.scale        +0.999 +- 0.020   95%[+0.960, +1.042]  (truth +1.02)  ok
+        model.beta                                    +1.625 +- 0.018   95%[+1.590, +1.661]  (truth +1.6)  ok
+        model.scale                                   +0.00660 +- 0.00025   95%[+0.00611, +0.00711]  (truth +0.00675)  ok
+        model.temperature                             +179.0 +- 0.5   95%[+178.0, +180.1]  (truth +180)  ok
 
-(``model.scale``'s line is in Jy at 250 µm since W7.15, 2026-10-09: the W4.11
-run's numbers, recorded in steradian, multiplied by :math:`B_\nu` (180 K,
-250 µm); the run was not repeated.) (Figures are rounded here; the branch report for W4.11 has the exact values
-from one specific run — every random draw is seeded, so re-running the
-script reproduces them exactly.) ``model.temperature``, ``model.beta`` and
-``model.scale`` are the classic modified-blackbody degeneracy — wide, and
-correlated with each other — which is exactly why the interval, not the
-point estimate, is what this page's acceptance criterion is about.
+(Figures are rounded here, from a run of 2026-12-27; every random draw is
+seeded, so re-running the script reproduces them.) ``model.temperature``,
+``model.beta`` and ``model.scale`` are the classic modified-blackbody
+degeneracy, correlated with each other, which is why this page reads the
+interval and not the point estimate. At this budget the run's own convergence
+check still warns (R-hat between 1.14 and 1.33), so treat these numbers as
+showing that the composition fits, and run longer before quoting a result.
 
 The NUTS variant: one flag
 ------------------------------

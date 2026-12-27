@@ -174,25 +174,25 @@ factor(s) at 68 % central credible intervals (truth in brackets; the full
      - Calibration, sl [0.92]
      - Calibration, ll [1.08]
    * - Untied, independent
-     - 179.07 [178.70, 179.42]
-     - 1.616 [1.605, 1.628]
-     - 0.912 [0.893, 0.931]
-     - 1.098 [1.077, 1.119]
+     - 179.09 [178.76, 179.44]
+     - 1.615 [1.602, 1.626]
+     - 0.914 [0.895, 0.932]
+     - 1.100 [1.081, 1.120]
    * - Untied, GP
-     - 177.74 [176.50, 178.93]
-     - 1.624 [1.594, 1.653]
-     - 0.934 [0.902, 0.966]
-     - 1.057 [1.012, 1.099]
+     - 178.24 [176.55, 180.00]
+     - 1.611 [1.577, 1.642]
+     - 0.939 [0.905, 0.975]
+     - 1.078 [1.042, 1.113]
    * - Tied, independent
-     - 178.99 [178.64, 179.33]
-     - 1.484 [1.473, 1.495]
-     - 1.210 [1.184, 1.236] (shared)
-     - 1.210 [1.184, 1.236] (shared)
+     - 178.87 [178.47, 179.26]
+     - 1.487 [1.475, 1.500]
+     - 1.209 [1.185, 1.235] (shared)
+     - 1.209 [1.185, 1.235] (shared)
    * - Tied, GP
-     - 178.24 [177.00, 179.56]
-     - 1.606 [1.576, 1.637]
-     - 0.958 [0.922, 0.994] (shared)
-     - 0.958 [0.922, 0.994] (shared)
+     - 178.29 [176.90, 179.74]
+     - 1.601 [1.567, 1.634]
+     - 0.964 [0.931, 0.997] (shared)
+     - 0.964 [0.931, 0.997] (shared)
 
 Reading the table is the point. **Untied, independent** looks almost fine —
 both calibration factors land close to their own truths — but the fit is
@@ -205,7 +205,7 @@ temperature move back within reach of their truths (95 % coverage: all
 five parameters). **Tied, independent** is the sharpest illustration in the
 table: forced to explain both spectrographs' calibration *and* the "ll"
 residual with one number, the shared factor overshoots past both truths to
-1.21, and ``model.beta`` (1.48 against a truth of 1.6) and ``model.scale``
+1.21, and ``model.beta`` (1.49 against a truth of 1.6) and ``model.scale``
 are pulled along with it — every one of the four parameters misses at 95 %
 in the branch report, not only at 68 %. **Tied, GP** recovers: with the
 bump absorbed separately, the one shared factor is free to settle near the
