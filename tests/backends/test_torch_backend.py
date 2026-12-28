@@ -907,6 +907,91 @@ class TestEquispacedFourierGP:
             solver.log_marginal_likelihood(*native), rel=1e-3
         )
 
+    def test_float32_survives_coordinates_far_from_the_origin(self) -> None:
+        """Julian dates: float32 resolves a quarter of a day at 2.45e6.
+
+        The representation is centred on the data, so the offset must cost
+        nothing: every quantity is compared with float64 at the *same* dates.
+        """
+        _, (kernel, points, residual, variance, values), _ = self._case(1)
+        case = (kernel, points + 2_450_000.5, residual, variance, values)
+        exact = EquispacedFourierGP(basis_size=33)
+        reduced = EquispacedFourierGP(basis_size=33).configured(dtype=torch.float32)
+        assert reduced.log_marginal_likelihood(*case) == pytest.approx(
+            exact.log_marginal_likelihood(*case), abs=0.05
+        )
+        at = np.linspace(-1.0, 3.0, 11) + 2_450_000.5
+        assert reduced.condition(*case, at=at).mean == pytest.approx(
+            exact.condition(*case, at=at).mean, abs=1e-3
+        )
+        whitened = np.random.default_rng(4).normal(size=33)
+        assert reduced.latent_transform(kernel, case[1], whitened, values) == pytest.approx(
+            exact.latent_transform(kernel, case[1], whitened, values), abs=1e-3
+        )
+
+    def test_an_overflowed_density_is_refused_as_the_reference_refuses_it(self) -> None:
+        """Not as a normal matrix that needs jitter, which would send the reader astray."""
+        from ampere.core.exceptions import LikelihoodError
+
+        _, native, reference = self._case(1)
+        values = {"amplitude": 1e160, "length_scale": 1.3}
+        solver = EquispacedFourierGP(basis_size=33)
+        for refuse in (
+            lambda: solver.log_marginal_likelihood(*native[:4], values),
+            lambda: solver.conditional_loo(*native[:4], values),
+            lambda: solver.condition(*native[:4], values),
+            lambda: CoreEquispacedFourierGP(basis_size=33).condition(*reference[:4], values),
+        ):
+            with pytest.raises(LikelihoodError, match="spectral density is not finite"):
+                refuse()
+        assert float(solver.log_marginal_likelihood_native(*native[:4], values)) == -np.inf
+
+    def test_bad_input_is_refused_as_the_reference_refuses_it(self) -> None:
+        """A NaN residual, and a conditioning grid with the wrong number of axes."""
+        from ampere.core.exceptions import LikelihoodError
+
+        counts, native, reference = self._case(2)
+        broken = native[2].copy()
+        broken[7] = np.nan
+        for solver, case in (
+            (EquispacedFourierGP(basis_size=counts), native),
+            (CoreEquispacedFourierGP(basis_size=counts), reference),
+        ):
+            kernel, points, _, variance, values = case
+            for quantity in (
+                solver.log_marginal_likelihood,
+                solver.conditional_loo,
+                solver.condition,
+            ):
+                with pytest.raises(LikelihoodError, match="residuals contains non-finite"):
+                    quantity(kernel, points, broken, variance, values)
+            with pytest.raises(LikelihoodError, match="conditioning grid has 3 coordinate"):
+                solver.condition(*case, at=np.zeros((5, 3)))
+        silent = EquispacedFourierGP(basis_size=counts).log_marginal_likelihood_native
+        assert float(silent(native[0], native[1], broken, *native[3:])) == -np.inf
+
+    def test_the_two_gradients_the_grid_cannot_give_are_refused_by_name(self) -> None:
+        """The frequency grid is a constant computed from the coordinates in numpy."""
+        from ampere.core.exceptions import LikelihoodError
+
+        _, (kernel, points, residual, variance, values), _ = self._case(1)
+        solver = EquispacedFourierGP(basis_size=33)
+
+        def density(amplitude: Any, coordinates: Any) -> Any:
+            return solver.log_marginal_likelihood_native(
+                kernel, coordinates, residual, variance, {**values, "amplitude": amplitude}
+            )
+
+        amplitude = torch.tensor(0.7, dtype=torch.float64)
+        with pytest.raises(LikelihoodError, match="Pass the coordinates as a numpy array"):
+            torch.func.grad(density)(amplitude, tensor(points))
+        # The workaround it names gives autograd's own gradient.
+        leaf = amplitude.clone().requires_grad_(True)
+        (expected,) = torch.autograd.grad(density(leaf, tensor(points)), leaf)
+        assert float(torch.func.grad(density)(amplitude, points)) == pytest.approx(float(expected))
+        with pytest.raises(LikelihoodError, match="no gradient with respect to the coordinates"):
+            density(amplitude, tensor(points).requires_grad_(True))
+
 
 class TestQuasisepGP:
     """The O(N) solver: exact against the dense one, and differentiable.

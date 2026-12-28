@@ -89,6 +89,7 @@ from ampere.core import SpectralMixture as _CoreSpectralMixture
 from ampere.core import SquaredExponential as _CoreSquaredExponential
 from ampere.core.efgp import EquispacedFourierGP as _CoreEquispacedFourierGP
 from ampere.core.efgp import (
+    DENSITY_REFUSAL,
     FourierGrid,
     RealFourierLayout,
     axis_waves,
@@ -110,7 +111,11 @@ from ampere.core.hsgp import (
     normalise_counts,
     spectral_values,
 )
-from ampere.core.kernels import lookup_quasiseparable_term, refuse_warped_composite
+from ampere.core.kernels import (
+    _check_finite,
+    lookup_quasiseparable_term,
+    refuse_warped_composite,
+)
 from ampere.core.likelihood import attach_fixed_covariance, fixed_covariance_of
 
 from . import _celerite
@@ -2094,9 +2099,14 @@ class HilbertSpaceGP(GPSolver):
 
 
 class _FourierSolve(NamedTuple):
-    """One hyperparameter setting's normal equations, factorised."""
+    """One hyperparameter setting's normal equations, factorised.
+
+    ``points`` are measured from ``centre``, and ``grid`` is the frequency grid about
+    zero that goes with them.
+    """
 
     grid: FourierGrid
+    centre: np.ndarray
     layout: RealFourierLayout
     ops: TorchOps
     points: torch.Tensor
@@ -2151,7 +2161,13 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         }
 
     def configured(self, *, dtype: Any = None, device: Any = None) -> EquispacedFourierGP:
-        """A copy computing elsewhere or in another precision. See :meth:`DenseGP.configured`."""
+        """A copy computing elsewhere or in another precision. See :meth:`DenseGP.configured`.
+
+        **float32 is for modest signal-to-noise.** It keeps three to five digits of
+        the log-likelihood, and small uncertainties make that number large: at a
+        noise of about a thousandth of the amplitude it was wrong by 68 nats in
+        353 000, without raising.
+        """
         return _configured(self, dtype, device)
 
     # -- internals -------------------------------------------------------------
@@ -2159,35 +2175,68 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
     def _tensor(self, value: Any) -> torch.Tensor:
         return as_tensor(value, dtype=self.TENSOR_DTYPE, device=self.TENSOR_DEVICE)
 
-    def _selected(self, kernel: Kernel, coordinates: Any) -> torch.Tensor:
-        """The kernel's own axes of *coordinates*, ``(n, d)``, on this solver's device."""
-        tensor = self._tensor(coordinates)
-        return kernel.select(tensor.reshape(-1, 1) if tensor.ndim == 1 else tensor)
+    def _selected(self, kernel: Kernel, coordinates: Any, centre: np.ndarray) -> torch.Tensor:
+        """The kernel's own axes of *coordinates* about *centre*, ``(n, d)``, on this device.
 
-    def _data_grid(self, kernel: Kernel, coordinates: Any) -> FourierGrid:
-        """The frequency grid — numpy, from the raw coordinates, because it is data.
-
-        Inside :func:`torch.func.vmap` a closed-over tensor still converts.
-        Inside ``torch.func.grad`` no tensor does, so there the coordinates
-        have to arrive as an array; ampere's own route to a batch of gradients
-        is ``autograd`` outside the ``vmap``, which has no such limit.
+        Centred in the coordinates' own float64 and only then cast: a Julian
+        date holds no fraction of a day in float32, but its distance from the
+        middle of the data does.
         """
-        return self._grid(kernel, _as_points(to_numpy(coordinates), "data coordinates"))
+        block = coordinates if isinstance(coordinates, torch.Tensor) else as_tensor(coordinates)
+        if block.device.type != "mps":  # which has no float64 to centre in
+            block = block.to(torch.float64)
+        chosen = kernel.select(block.reshape(-1, 1) if block.ndim == 1 else block)
+        middle = torch.as_tensor(centre, dtype=chosen.dtype, device=chosen.device)
+        return self._tensor(chosen - middle[None, :])
+
+    def _data_grid(self, kernel: Kernel, coordinates: Any) -> tuple[FourierGrid, np.ndarray]:
+        """The frequency grid about zero, and the centre of the data it belongs to.
+
+        In numpy, from the raw coordinates, because the grid is data: it is
+        rebuilt from nothing a gradient could follow. A gradient with respect to
+        the coordinates would hold it fixed and be wrong, so one is refused.
+        Inside :func:`torch.func.vmap` a closed-over tensor still converts; inside
+        ``torch.func.grad`` no tensor does, which is refused by name too.
+        """
+        if isinstance(coordinates, torch.Tensor) and coordinates.requires_grad:
+            raise LikelihoodError(
+                f"{self.NAME} has no gradient with respect to the coordinates: its frequency grid "
+                f"is a constant computed from them, so autograd would return a derivative that "
+                f"leaves the grid out. Pass coordinates.detach(), or use DenseGP to differentiate "
+                f"through the sample positions."
+            )
+        try:
+            block = to_numpy(coordinates)
+        except RuntimeError as error:
+            raise LikelihoodError(
+                f"{self.NAME} could not read the coordinates as data: inside a torch.func "
+                f"gradient transform (grad, jacrev, hessian) no tensor converts to numpy, and the "
+                f"frequency grid is computed there. Pass the coordinates as a numpy array, or "
+                f"take the gradient with torch.autograd.grad outside torch.func.vmap."
+            ) from error
+        grid = self._grid(kernel, _as_points(block, "data coordinates"))
+        return dataclasses.replace(grid, centre=np.zeros_like(grid.centre)), grid.centre
+
+    def _residuals(self, residual: Any) -> torch.Tensor:
+        """The contract surface's right-hand side: finite, or refused as the reference does."""
+        tensor = _right_hand_side(self._tensor(residual))
+        _check_finite(to_numpy(tensor), "residuals")
+        return tensor
 
     def _factorised(
         self, kernel: Kernel, coordinates: Any, variance: Any, values: Mapping[str, Any]
     ) -> _FourierSolve:
         ops = TorchOps(self.TENSOR_DTYPE, self.TENSOR_DEVICE)
-        grid = self._data_grid(kernel, coordinates)
+        grid, centre = self._data_grid(kernel, coordinates)
         layout = real_layout(self.counts)
-        points = self._selected(kernel, coordinates)
+        points = self._selected(kernel, coordinates, centre)
         waves = axis_waves(grid, points, ops)
         root = real_root_weights(kernel, grid, layout, values, ops)
         diagonal = self._tensor(variance) + self.jitter**2
         normal = real_normal_matrix(layout, waves, 1.0 / diagonal, ops)
         identity = torch.eye(grid.size, dtype=self.TENSOR_DTYPE, device=self.TENSOR_DEVICE)
         factor, info = torch.linalg.cholesky_ex(identity + normal * root[:, None] * root[None, :])
-        return _FourierSolve(grid, layout, ops, points, waves, root, diagonal, factor, info)
+        return _FourierSolve(grid, centre, layout, ops, points, waves, root, diagonal, factor, info)
 
     @staticmethod
     def _projected(solve: _FourierSolve, residuals: torch.Tensor) -> torch.Tensor:
@@ -2205,7 +2254,9 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         return real_basis(solve.grid, solve.layout, points, solve.ops) * solve.root[None, :]
 
     def _guard(self, solve: _FourierSolve) -> None:
-        """The contract surface's two refusals, where the native one returns ``-inf``."""
+        """The contract surface's refusals, where the native one returns ``-inf``."""
+        if not bool(torch.all(torch.isfinite(solve.root))):
+            raise LikelihoodError(DENSITY_REFUSAL)
         diagonal = solve.diagonal
         if not bool(torch.all(torch.isfinite(diagonal)) and torch.all(diagonal > 0.0)):
             raise LikelihoodError(
@@ -2267,7 +2318,7 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         """The same quantity as a differentiable tensor, with the loud refusals."""
         solve = self._factorised(kernel, coordinates, variance, values)
         self._guard(solve)
-        return self._value(solve, _right_hand_side(self._tensor(residual)))
+        return self._value(solve, self._residuals(residual))
 
     def log_marginal_likelihood(
         self,
@@ -2292,7 +2343,7 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         """Sundararajan & Keerthi from the Woodbury diagonal. See the core solver."""
         solve = self._factorised(kernel, coordinates, variance, values)
         self._guard(solve)
-        residuals = _right_hand_side(self._tensor(residual))
+        residuals = self._residuals(residual)
         rows, columns = int(residuals.shape[0]), _columns(residuals)
         coefficients = torch.cholesky_solve(self._projected(solve, residuals), solve.factor)
         block = residuals.reshape(rows, columns)
@@ -2329,14 +2380,14 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         """
         solve = self._factorised(kernel, coordinates, variance, values)
         self._guard(solve)
-        residuals = _right_hand_side(self._tensor(residual))
+        residuals = self._residuals(residual)
         coefficients = torch.cholesky_solve(self._projected(solve, residuals), solve.factor)
         if at is None:
             target = solve.points
         else:
-            dimensions = _as_points(to_numpy(self._tensor(coordinates)), "data coordinates")
+            block = _as_points(to_numpy(coordinates), "data coordinates")
             target = self._selected(
-                kernel, _as_points(at, "conditioning grid", dimensions.shape[1])
+                kernel, _as_points(at, "conditioning grid", block.shape[1]), solve.centre
             )
         rows = int(target.shape[0])
         means, variances = [], []
@@ -2369,10 +2420,10 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         """
         del jitter
         ops = TorchOps(self.TENSOR_DTYPE, self.TENSOR_DEVICE)
-        grid = self._data_grid(kernel, coordinates)
+        grid, centre = self._data_grid(kernel, coordinates)
         layout = real_layout(self.counts)
         root = real_root_weights(kernel, grid, layout, values, ops)
-        features = real_basis(grid, layout, self._selected(kernel, coordinates), ops)
+        features = real_basis(grid, layout, self._selected(kernel, coordinates, centre), ops)
         draws = self._tensor(whitened)
         scaled = root * draws if draws.ndim == 1 else root[:, None] * draws
         return features @ scaled

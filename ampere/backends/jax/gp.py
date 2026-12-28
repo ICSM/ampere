@@ -170,6 +170,7 @@ from ampere.core import SpectralMixture as _CoreSpectralMixture
 from ampere.core import SquaredExponential as _CoreSquaredExponential
 from ampere.core.efgp import EquispacedFourierGP as _CoreEquispacedFourierGP
 from ampere.core.efgp import (
+    DENSITY_REFUSAL,
     FourierGrid,
     RealFourierLayout,
     axis_waves,
@@ -191,7 +192,12 @@ from ampere.core.hsgp import (
     normalise_counts,
     spectral_values,
 )
-from ampere.core.kernels import lookup_quasiseparable_term, refuse_warped_composite
+from ampere.core.kernels import (
+    _as_points,
+    _check_finite,
+    lookup_quasiseparable_term,
+    refuse_warped_composite,
+)
 from ampere.core.likelihood import attach_fixed_covariance, fixed_covariance_of
 
 from ._config import BACKEND, require_x64
@@ -2024,7 +2030,11 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
     ``jit`` and ``vmap`` over parameters, not a ``vmap`` over coordinates.
 
     ``precision`` is the dtype the normal matrix is factorised in; the sums
-    over the data that build it stay in float64 either way.
+    over the data that build it stay in float64 either way. **float32 is
+    for modest signal-to-noise.** It keeps three to five digits of the
+    log-likelihood, and small uncertainties make that number large: at a noise of
+    about a thousandth of the amplitude it was wrong by 39 nats in 353 000, without
+    raising.
     """
 
     precision: dataclasses.InitVar[str] = "float64"
@@ -2116,6 +2126,8 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
 
     def _refuse(self, solve: _FourierSolve) -> None:
         """The contract path's guard: a :class:`LikelihoodError` where jax gives NaN."""
+        if not bool(jnp.all(jnp.isfinite(solve.root))):
+            raise LikelihoodError(DENSITY_REFUSAL)
         diagonal = solve.diagonal
         if not bool(jnp.all(jnp.isfinite(diagonal)) & jnp.all(diagonal > 0.0)):
             raise LikelihoodError(
@@ -2132,6 +2144,12 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
                 "is a numerical rather than a structural failure: reduce basis_size, or raise "
                 "the jitter."
             )
+
+    @staticmethod
+    def _residuals(solve: _FourierSolve, residual: Any) -> jax.Array:
+        """The contract surface's right-hand side: finite, or refused as the reference does."""
+        _check_finite(np.asarray(residual, dtype=np.float64), "residuals")
+        return solve.ops.scalar(residual)
 
     def _value(self, solve: _FourierSolve, residuals: jax.Array) -> jax.Array:
         whitened = jsl.solve_triangular(solve.lower, self._projected(solve, residuals), lower=True)
@@ -2201,7 +2219,7 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
     ) -> float:
         solve = self._factorised(kernel, coordinates, variance, values)
         self._refuse(solve)
-        return float(self._value(solve, solve.ops.scalar(residual)))
+        return float(self._value(solve, self._residuals(solve, residual)))
 
     def conditional_loo(
         self,
@@ -2214,7 +2232,7 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         """Sundararajan & Keerthi from the Woodbury diagonal. See the core solver."""
         solve = self._factorised(kernel, coordinates, variance, values)
         self._refuse(solve)
-        residuals = solve.ops.scalar(residual)
+        residuals = self._residuals(solve, residual)
         rows, columns = int(residuals.shape[0]), _columns(residuals)
         coefficients = jsl.cho_solve((solve.lower, True), self._projected(solve, residuals))
         block = jnp.reshape(residuals, (rows, columns))
@@ -2251,9 +2269,14 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         """
         solve = self._factorised(kernel, coordinates, variance, values)
         self._refuse(solve)
-        residuals = solve.ops.scalar(residual)
+        residuals = self._residuals(solve, residual)
         coefficients = jsl.cho_solve((solve.lower, True), self._projected(solve, residuals))
-        target = solve.points if at is None else solve.ops.scalar(kernel.select(_points(at)))
+        if at is None:
+            target = solve.points
+        else:
+            axes = int(_points(coordinates).shape[1])
+            block = _as_points(at, "conditioning grid", dimensions=axes)
+            target = solve.ops.scalar(kernel.select(block))
         rows = int(target.shape[0])
         means, variances = [], []
         step = self._chunk(rows, solve.grid.size)
