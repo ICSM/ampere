@@ -22,7 +22,7 @@ import jax
 import jax.numpy as jnp
 from jax.custom_derivatives import SymbolicZero
 
-from ampere.core.foreign import ForeignDerivativeError
+from ampere.core.foreign import Crossing, ForeignDerivativeError
 from ampere.core.foreign import ForeignFunction as _CoreForeignFunction
 
 from ._config import BACKEND, require_x64
@@ -35,18 +35,18 @@ def _ranks(grid: Any, values: tuple[Any, ...]) -> tuple[int, ...]:
 
 
 @functools.partial(jax.custom_jvp, nondiff_argnums=(0, 1))
-def _call(function: Any, given: tuple[float, ...], grid: Any, values: tuple[Any, ...]) -> jax.Array:
+def _call(function: Any, crossing: Crossing, grid: Any, values: tuple[Any, ...]) -> jax.Array:
     shape = jax.ShapeDtypeStruct(function.output_shape(grid.shape), jnp.float64)
-    host = functools.partial(function.host_values, _ranks(grid, values), given=given)
+    host = functools.partial(function.host_values, _ranks(grid, values), crossing=crossing)
     return jax.pure_callback(host, shape, grid, *values, vmap_method="expand_dims")
 
 
 @functools.partial(_call.defjvp, symbolic_zeros=True)
 def _call_jvp(
-    function: Any, given: tuple[float, ...], primals: Any, tangents: Any
+    function: Any, crossing: Crossing, primals: Any, tangents: Any
 ) -> tuple[jax.Array, Any]:
     (grid, values), (grid_dot, value_dots) = primals, tangents
-    output = _call(function, given, grid, values)
+    output = _call(function, crossing, grid, values)
     if not isinstance(grid_dot, SymbolicZero):
         raise ForeignDerivativeError(function.no_grid_derivative())
     active = tuple(not isinstance(dot, SymbolicZero) for dot in value_dots)
@@ -103,9 +103,9 @@ class ForeignFunction(_CoreForeignFunction):
     def __call__(self, grid: Any, values: Mapping[str, Any]) -> Any:
         points = jnp.asarray(grid, dtype=jnp.float64)
         passed = self._select(values)
-        given = self.precisions(passed)
+        crossing = self.crossing(passed)
         arrays = tuple(jnp.asarray(v, dtype=jnp.float64) for v in passed)
         if any(isinstance(array, jax.core.Tracer) for array in (points, *arrays)):
-            return _call(self, given, points, arrays)
-        result = self.host_values(_ranks(points, arrays), points, *arrays, given=given)
+            return _call(self, crossing, points, arrays)
+        result = self.host_values(_ranks(points, arrays), points, *arrays, crossing=crossing)
         return jax.device_put(jnp.asarray(result, dtype=jnp.float64), points.sharding)

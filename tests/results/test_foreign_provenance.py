@@ -8,7 +8,7 @@ import importlib
 import importlib.util
 import json
 import types
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import astropy.units as u
@@ -197,6 +197,34 @@ class Tag(enum.StrEnum):
     BLUE = "blue"
 
 
+class Loud(enum.Enum):
+    RED = 1
+
+    def __str__(self) -> str:
+        return "red!"
+
+
+class Species:
+    def __str__(self) -> str:
+        return "CO"
+
+
+class Table(Mapping[str, Any]):
+    """A mapping of the user's own, which W8.0 read like any other."""
+
+    def __init__(self, **items: Any) -> None:
+        self._items = items
+
+    def __getitem__(self, key: str) -> Any:
+        return self._items[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._items)
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+
 #: Models' own attributes, as W8.0 recorded them.
 DIRECT: dict[str, dict[str, Any]] = {
     "attribute": {"line": SHARED},
@@ -207,6 +235,15 @@ DIRECT: dict[str, dict[str, Any]] = {
     "mapping": {"lines": {"red": SHARED, 2: OTHER, ("a", 1.5): SHARED}},
     "mapping by enumeration": {"lines": {Colour.RED: SHARED, Tag.BLUE: OTHER}},
     "mapping by numpy number": {"lines": {np.int64(3): SHARED}},
+    "mapping by unit": {"lines": {u.um: SHARED, u.mm: OTHER, (u.um, 1): OTHER}},
+    "mapping by class": {"lines": {int: SHARED, Species: OTHER}},
+    "mapping by frozen set or range": {"lines": {frozenset({1}): SHARED, range(3): OTHER}},
+    "mapping by an object with its own text": {"lines": {Species(): SHARED, Loud.RED: OTHER}},
+    "mapping of the user's own class": {"lines": Table(red=SHARED, blue=OTHER)},
+    "list and mapping of one's own class": {
+        "a": type("Lines", (list,), {})([SHARED]),
+        "b": type("Lines", (dict,), {})(x=OTHER),
+    },
     "standard library's mappings": {
         "a": collections.OrderedDict(x=SHARED),
         "b": collections.UserDict(x=SHARED),
@@ -244,6 +281,30 @@ def test_a_model_that_holds_one_itself_hashes_as_before_the_walk(
     before = provenance_attrs(problem)
     for name in ("ampere_problem_hash", "ampere_model_hash"):
         assert now[name] == before[name]
+
+
+def test_a_mapping_a_model_holds_tells_its_keys_apart() -> None:
+    """Two keys that read the same: W8.0 kept the later one, and that is still its record."""
+    found = []
+    for first, second in ((SHARED, OTHER), (OTHER, SHARED)):
+        model = body(backend_of("reference"))
+        model.lines = {"1": first, 1: second}
+        described = core.foreign.foreign_callables(model)
+        assert described["lines.1"] == second.describe()
+        assert len(described) == 2
+        found.append(described)
+    assert found[0] != found[1]
+
+
+def test_a_key_that_prints_its_address_does_not_move_the_hash() -> None:
+    """W8.0's text for one was a new one in every process: there was no hash to keep."""
+    hashes = set()
+    for _ in range(2):
+        model = body(backend_of("reference"))
+        model.lines = {object(): SHARED}
+        attrs = provenance_attrs(FittingProblem(model, [Dataset(observed())], seed=1))
+        hashes.add(attrs["ampere_problem_hash"])
+    assert len(hashes) == 1
 
 
 def test_a_foreign_model_hashes_as_before_the_walk(monkeypatch: pytest.MonkeyPatch) -> None:

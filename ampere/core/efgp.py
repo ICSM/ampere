@@ -1,13 +1,13 @@
-r"""Equispaced Fourier features: the second reduced-rank spectral solver (**W5.6**).
+r"""Equispaced Fourier features: the second reduced-rank spectral solver.
 
-``DEVELOPMENT_PLAN.md`` §5's Phase 5 rule is that an approximate solver is
-**chosen by measurement**, and W5.6 is that measurement: EFGP and Vecchia
-(:mod:`ampere.core.vecchia`) implemented far enough to benchmark against W5.4's
-:class:`~ampere.core.HilbertSpaceGP` and against :class:`~ampere.core.DenseGP`
-on an image. This module is the EFGP half. It is a **reference-only
-prototype**: numpy and scipy, no torch or jax twin, and it is not one of the
-declared strategy slots of ``likelihoods.md`` §7 — the bake-off's decision-log
-row says which of the two is promoted to a full three-backend solver.
+Written at **W5.6** as one half of a bake-off — EFGP and Vecchia
+(:mod:`ampere.core.vecchia`) against :class:`~ampere.core.HilbertSpaceGP` and
+:class:`~ampere.core.DenseGP` on an image — and **shipped at W8.7**, with native
+twins on torch and jax. The class here is the reference path, in numpy and
+scipy. The twins solve the same normal equations in real arithmetic
+(:class:`RealFourierLayout`), through the namespace-neutral functions this module
+also holds, so the grid and the pairing of its members are written once and the
+two forms check each other.
 
 The method
 ----------
@@ -108,6 +108,8 @@ value, so it is a declaration and not configuration), and both are repeated in
 from __future__ import annotations
 
 import dataclasses
+import functools
+import itertools
 import math
 from collections.abc import Mapping, Sequence
 from typing import Any, ClassVar
@@ -117,7 +119,7 @@ import scipy.linalg
 
 from .exceptions import LikelihoodError
 from .hsgp import basis_size, check_spectral_support, normalise_counts
-from .kernels import Kernel, _as_float64, _as_points
+from .kernels import ArrayOps, Kernel, _as_float64, _as_points
 from .results_schema import FunctionSamples
 from .likelihood import GPConditional, GPSolver, _cho_solve, _components
 
@@ -153,6 +155,15 @@ DEFAULT_BOUNDARY_FACTOR: float = 2.0
 #: few dozen iterations is generous.
 DEFAULT_TOLERANCE: float = 1e-10
 DEFAULT_MAX_ITERATIONS: int = 200
+
+#: Said by every backend whose spectral density overflowed or is not a number.
+DENSITY_REFUSAL: str = (
+    "the kernel's spectral density is not finite and non-negative at the grid "
+    "frequencies, so the quadrature K ~ sum_j w_j exp(i omega_j . r) is not a "
+    "covariance. The usual cause is a kernel amplitude or length scale outside its "
+    "prior's support; a spectral density is non-negative for every admissible "
+    "hyperparameter (Bochner)."
+)
 
 
 # ---------------------------------------------------------------------------
@@ -225,7 +236,17 @@ def normalise_grid_counts(declaration: int | Sequence[int]) -> tuple[int, ...]:
     zero — that is what makes :math:`K` real and the Toeplitz generator
     Hermitian — and an even count has no centre to be symmetric about.
     """
-    counts = normalise_counts(declaration)
+    whole = isinstance(declaration, (int, np.integer)) or (
+        isinstance(declaration, (Sequence, np.ndarray))
+        and not isinstance(declaration, str)
+        and all(isinstance(count, (int, np.integer)) for count in declaration)
+    )
+    if not whole:
+        raise LikelihoodError(
+            f"EquispacedFourierGP's basis_size must be an odd integer, or a sequence of one per "
+            f"axis, got {declaration!r}."
+        )
+    counts = normalise_counts(declaration, owner="EquispacedFourierGP")
     even = [count for count in counts if count % 2 == 0]
     if even:
         raise LikelihoodError(
@@ -311,13 +332,7 @@ def spectral_weights(kernel: Kernel, grid: FourierGrid, values: Mapping[str, Any
         kernel.spectral_density(grid.norms, values, dimensions=grid.dimensions), dtype=DTYPE
     )
     if not np.all(np.isfinite(density)) or np.any(density < 0.0):
-        raise LikelihoodError(
-            "the kernel's spectral density is not finite and non-negative at the grid "
-            "frequencies, so the quadrature K ~ sum_j w_j exp(i omega_j . r) is not a "
-            "covariance. The usual cause is a kernel amplitude or length scale outside its "
-            "prior's support; a spectral density is non-negative for every admissible "
-            "hyperparameter (Bochner)."
-        )
+        raise LikelihoodError(DENSITY_REFUSAL)
     scale = grid.cell_volume / (2.0 * math.pi) ** grid.dimensions
     return np.asarray(density * scale, dtype=DTYPE)
 
@@ -518,13 +533,259 @@ def real_features(grid: FourierGrid, weights: np.ndarray, points: np.ndarray) ->
 
 
 # ---------------------------------------------------------------------------
+# The same normal equations in real arithmetic, for the native twins (W8.7)
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class _Folding:
+    """How to read a signed order off the non-negative orthant of moments.
+
+    A phase's cosine is even and its sine odd in each axis's order, so every
+    signed order's moment is a signed sum of the ``2 ** d`` products of
+    per-axis cosines and sines at ``|orders|``. ``index`` is the position in
+    the (flattened) orthant and ``cosine``/``sine`` hold, for each product,
+    the sign it enters the cosine and the sine of the whole phase with
+    (all-zero rows are the products that do not enter).
+    """
+
+    index: np.ndarray
+    cosine: np.ndarray
+    sine: np.ndarray
+
+
+@dataclasses.dataclass(frozen=True)
+class RealFourierLayout:
+    r"""Which real column is which grid member, and where its moments are.
+
+    :func:`real_features` pairs :math:`\boldsymbol\omega` with
+    :math:`-\boldsymbol\omega`, which is a **unitary** change of basis on the
+    ``m`` grid members: ``M`` becomes a real symmetric matrix of the same size
+    with the same determinant, and every quantity the Woodbury identity gives
+    is unchanged. Its entries are still read from the Toeplitz generator, since
+
+    .. math::
+        \cos a\cos b = \tfrac12[\cos(a-b) + \cos(a+b)], \quad
+        \sin a\sin b = \tfrac12[\cos(a-b) - \cos(a+b)], \quad
+        \cos a\sin b = \tfrac12[\sin(a+b) - \sin(a-b)],
+
+    and a sum of two orders lies on the same difference grid as a difference
+    does. A real Cholesky costs a quarter of the arithmetic of a complex one,
+    and it is the one cubic step the method has.
+
+    Everything here is a function of the per-axis counts alone.
+
+    Attributes
+    ----------
+    counts
+        Grid points per axis, odd.
+    members
+        ``(m,)`` the grid member each real column takes its weight from: the
+        zero frequency, then the cosine of each conjugate pair, then the sines.
+    multiplicity
+        ``(m,)`` one for the zero frequency and two for every other column.
+    offsets
+        ``(p,)`` for ``p = (m + 1) / 2``: each cosine column's order as a flat
+        offset on the difference grid, linear in the order, so that the offset
+        of a sum or a difference of two orders is the sum or the difference of
+        theirs.
+    centre
+        The flat position of a zero difference on that grid.
+    difference, columns
+        The foldings of the whole difference grid and of the cosine columns.
+    """
+
+    counts: tuple[int, ...]
+    members: np.ndarray
+    multiplicity: np.ndarray
+    offsets: np.ndarray
+    centre: int
+    difference: _Folding
+    columns: _Folding
+
+
+def _folding(orders: np.ndarray, widths: Sequence[int]) -> _Folding:
+    """The :class:`_Folding` of signed *orders* onto an orthant of *widths*."""
+    dimensions = orders.shape[1]
+    index = np.zeros(orders.shape[0], dtype=np.int64)
+    for axis, width in enumerate(widths):
+        index = index * int(width) + np.abs(orders[:, axis])
+    signs = np.sign(orders).astype(DTYPE)
+    cosine = np.zeros((2**dimensions, orders.shape[0]), dtype=DTYPE)
+    sine = np.zeros_like(cosine)
+    for product, sines in enumerate(itertools.product((0, 1), repeat=dimensions)):
+        count = sum(sines)
+        sign = np.prod(np.where(np.asarray(sines, dtype=bool)[None, :], signs, 1.0), axis=1)
+        # prod(c + i s) collects i ** count from this product.
+        phase = 1.0 if count % 4 < 2 else -1.0
+        (sine if count % 2 else cosine)[product] = phase * sign
+    return _Folding(index=index, cosine=cosine, sine=sine)
+
+
+def _leading_orders(orders: np.ndarray) -> np.ndarray:
+    """``(m,)`` each member's first non-zero order, or zero at the zero frequency."""
+    nonzero = orders != 0
+    rows = np.arange(orders.shape[0])
+    return np.where(np.any(nonzero, axis=1), orders[rows, np.argmax(nonzero, axis=1)], 0)
+
+
+@functools.lru_cache(maxsize=16)
+def real_layout(counts: tuple[int, ...]) -> RealFourierLayout:
+    """The :class:`RealFourierLayout` of a grid with these per-axis *counts*."""
+    halves = [count // 2 for count in counts]
+    axes = [np.arange(-half, half + 1, dtype=np.int64) for half in halves]
+    orders = np.stack([block.reshape(-1) for block in np.meshgrid(*axes, indexing="ij")], axis=-1)
+    leading = _leading_orders(orders)
+    positive = np.flatnonzero(leading > 0)
+    cosines = np.concatenate([np.flatnonzero(leading == 0), positive])
+
+    offsets = np.zeros(cosines.shape[0], dtype=np.int64)
+    centre = 0
+    for axis, count in enumerate(counts):
+        offsets = offsets * (2 * count - 1) + orders[cosines, axis]
+        centre = centre * (2 * count - 1) + (count - 1)
+    spans = [np.arange(-(count - 1), count, dtype=np.int64) for count in counts]
+    differences = np.stack(
+        [block.reshape(-1) for block in np.meshgrid(*spans, indexing="ij")], axis=-1
+    )
+    return RealFourierLayout(
+        counts=counts,
+        members=np.concatenate([cosines, positive]),
+        multiplicity=np.concatenate([[1.0], np.full(2 * positive.shape[0], 2.0)]),
+        offsets=offsets,
+        centre=centre,
+        difference=_folding(differences, counts),
+        columns=_folding(orders[cosines], [half + 1 for half in halves]),
+    )
+
+
+def axis_waves(grid: FourierGrid, points: Any, ops: ArrayOps) -> list[tuple[Any, Any]]:
+    """Per axis, the ``(n, n_k)`` cosines and sines at orders ``0..n_k - 1``.
+
+    Non-negative orders only, since the negative ones are the same numbers up
+    to a sign. These are the largest arrays the likelihood touches —
+    ``O(N sum_k n_k)``, never ``O(N m)`` — and they carry no hyperparameter, so
+    a batch of parameter vectors shares one copy.
+    """
+    waves = []
+    for axis, count in enumerate(grid.counts):
+        frequencies = float(grid.spacing[axis]) * np.arange(count, dtype=DTYPE)
+        centred = points[:, axis : axis + 1] - float(grid.centre[axis])
+        argument = centred * ops.scalar(frequencies[None, :])
+        waves.append((ops.cos(argument), ops.sin(argument)))
+    return waves
+
+
+def _orthant(weights: Any, factors: Sequence[Any], ops: ArrayOps) -> Any:
+    """:func:`_contract` in *ops*' namespace, flattened: ``sum_p w_p prod_a F_a[p]``."""
+    if len(factors) == 1:
+        return weights @ factors[0]
+    if len(factors) == 2:
+        return ((factors[0] * weights[:, None]).T @ factors[1]).reshape(-1)
+    head = factors[0]
+    return ops.concatenate(
+        [
+            _orthant(weights * head[:, index], factors[1:], ops)
+            for index in range(int(head.shape[1]))
+        ],
+        axis=0,
+    )
+
+
+def _phase_moments(
+    waves: Sequence[tuple[Any, Any]],
+    widths: Sequence[int],
+    folding: _Folding,
+    weights: Any,
+    ops: ArrayOps,
+) -> tuple[Any, Any]:
+    """``sum_p w_p cos(phase)`` and ``sum_p w_p sin(phase)`` at *folding*'s orders."""
+    index = ops.asindex(folding.index)
+    cosine: Any = 0.0
+    sine: Any = 0.0
+    for product, sines in enumerate(itertools.product((0, 1), repeat=len(waves))):
+        factors = [
+            pair[which][:, :width] for pair, which, width in zip(waves, sines, widths, strict=True)
+        ]
+        moments = _orthant(weights, factors, ops)[index]
+        if sum(sines) % 2:
+            sine = sine + ops.scalar(folding.sine[product]) * moments
+        else:
+            cosine = cosine + ops.scalar(folding.cosine[product]) * moments
+    return cosine, sine
+
+
+def real_normal_matrix(
+    layout: RealFourierLayout, waves: Sequence[tuple[Any, Any]], precision: Any, ops: ArrayOps
+) -> Any:
+    r""":math:`\Psi_0^{\mathsf T} D^{-1}\Psi_0`, ``(m, m)`` and real.
+
+    ``Psi_0`` is :func:`real_features` with unit weights and unit multiplicity,
+    so the caller scales rows and columns by ``sqrt(multiplicity * w)``.
+    *precision* is ``1 / D``.
+    """
+    cosine, sine = _phase_moments(waves, layout.counts, layout.difference, precision, ops)
+    offsets = ops.asindex(layout.offsets)
+    minus = offsets[:, None] - offsets[None, :] + layout.centre
+    plus = offsets[:, None] + offsets[None, :] + layout.centre
+    even, odd = cosine[minus], cosine[plus]
+    mixed = (sine[plus] - sine[minus])[:, 1:]
+    top = ops.concatenate([even + odd, mixed], axis=1)
+    bottom = ops.concatenate([mixed.T, (even - odd)[1:, 1:]], axis=1)
+    return 0.5 * ops.concatenate([top, bottom], axis=0)
+
+
+def real_projection(
+    layout: RealFourierLayout, waves: Sequence[tuple[Any, Any]], weights: Any, ops: ArrayOps
+) -> Any:
+    r""":math:`\Psi_0^{\mathsf T} w`, ``(m,)``, for one ``(n,)`` column of weights."""
+    widths = [count // 2 + 1 for count in layout.counts]
+    cosine, sine = _phase_moments(waves, widths, layout.columns, weights, ops)
+    return ops.concatenate([cosine, sine[1:]], axis=0)
+
+
+def real_basis(grid: FourierGrid, layout: RealFourierLayout, points: Any, ops: ArrayOps) -> Any:
+    """``Psi_0`` itself, ``(n, m)``: only for what is needed sample by sample."""
+    half = layout.offsets.shape[0]
+    frequencies = grid.frequencies[layout.members[:half]]
+    argument = (points - ops.scalar(grid.centre[None, :])) @ ops.scalar(frequencies.T)
+    return ops.concatenate([ops.cos(argument), ops.sin(argument[:, 1:])], axis=1)
+
+
+def real_root_weights(
+    kernel: Kernel,
+    grid: FourierGrid,
+    layout: RealFourierLayout,
+    values: Mapping[str, Any],
+    ops: ArrayOps,
+) -> Any:
+    """``(m,)`` :math:`\\sqrt{\\mu_a w_a}`, each real column's scale, gradient intact.
+
+    Evaluated in the kernel's own namespace, without :func:`spectral_weights`'
+    refusal: a realised density must not raise, so a density that is not finite
+    travels on to the caller's ``-inf``. Where the density has underflowed to
+    zero the square root is taken of one instead and masked, because the
+    derivative of a square root at zero is infinite and would turn a column
+    that contributes nothing into a gradient of NaN.
+    """
+    density = ops.scalar(
+        kernel.spectral_density(kernel.ops.scalar(grid.norms), values, dimensions=grid.dimensions)
+    )[ops.asindex(layout.members)]
+    empty = density <= 0.0
+    safe = ops.sqrt(ops.where(empty, ops.ones_like(density), density))
+    scale = grid.cell_volume / (2.0 * math.pi) ** grid.dimensions
+    root = ops.where(empty, 0.0 * safe, safe)
+    return root * ops.scalar(np.sqrt(layout.multiplicity * scale))
+
+
+# ---------------------------------------------------------------------------
 # The solver
 # ---------------------------------------------------------------------------
 
 
 @dataclasses.dataclass(frozen=True)
 class EquispacedFourierGP(GPSolver):
-    """Approximate GP algebra on an equispaced Fourier grid (**W5.6 prototype**).
+    """Approximate GP algebra on an equispaced Fourier grid (W5.6; shipped at W8.7).
 
     A ``EXACT = False`` solver in :class:`~ampere.core.HilbertSpaceGP`'s
     comparison class — the conformance suite's ``approximation_order`` /
@@ -533,13 +794,21 @@ class EquispacedFourierGP(GPSolver):
     is refined and floors at the periodisation the spacing fixes, which is the
     same two-parameter statement HSGP makes about its box.
 
-    **This is a measurement prototype, and the reference path only.** W5.6's
-    item is a bake-off whose *outcome* is a decision-log row naming which of
-    EFGP and Vecchia is promoted to a full three-backend solver; until that
-    row is acted on there is no torch or jax twin, so a problem composed with
-    this solver is a numpy problem (``DIFFERENTIABLE`` and ``BATCHABLE`` stay
-    false, and the capability ladder refuses it on a native backend, which is
-    the loud behaviour W2.13 exists to give).
+    **This class is the reference path**: a problem composed with it is a numpy
+    problem. :class:`ampere.backends.torch.EquispacedFourierGP` and
+    :class:`ampere.backends.jax.EquispacedFourierGP` are the differentiable,
+    batchable twins, under the same name and the same declaration.
+
+    **Its error grows with the sample count at a fixed grid.** The variance the
+    truncated grid leaves out is a fixed amount *per sample*, so a grid chosen
+    on a thousand points is not fine enough for a million of the same process:
+    refine ``basis_size`` until the likelihood stops moving at the N being fitted.
+    The same is true of :class:`~ampere.core.HilbertSpaceGP`.
+
+    **Keep the noise variances within about six decades of one another.** Woodbury
+    subtracts two numbers of the size of the largest precision, so with twelve
+    decades between the smallest and the largest variance the log-likelihood of
+    24 points was wrong by fifty nats, on every backend.
 
     Parameters
     ----------
@@ -816,10 +1085,9 @@ class EquispacedFourierGP(GPSolver):
         diagonal = self._diagonal(variance)
         root, factor = self._normal_factor(grid, selected, weights, diagonal)
         projected = self._right_hand_side(grid, selected, root, residuals, diagonal)
-        # tilde-Phi^H alpha, with alpha = (K + D)^-1 r, entirely on the grid.
-        coefficients = projected - (
-            self._normal_projection(grid, selected, root, diagonal, projected, factor)
-        )
+        # tilde-Phi^H (K + D)^-1 r is M^-1 tilde-Phi^H D^-1 r. The same vector written as
+        # b - (M - I) M^-1 b loses every digit once the signal dwarfs the noise.
+        coefficients = _cho_solve(factor, projected)
         if at is None:
             target = selected
         else:
@@ -837,35 +1105,6 @@ class EquispacedFourierGP(GPSolver):
             triangular = scipy.linalg.solve_triangular(factor[0], block.conj().T, lower=True)
             posterior[start:stop] = np.sum(np.abs(triangular) ** 2, axis=0)
         return GPConditional(mean=mean, variance=posterior)
-
-    def _normal_projection(
-        self,
-        grid: FourierGrid,
-        points: np.ndarray,
-        root: np.ndarray,
-        diagonal: np.ndarray,
-        projected: np.ndarray,
-        factor: tuple[np.ndarray, bool],
-    ) -> np.ndarray:
-        """:math:`C M^{-1} \\tilde\\Phi^{\\mathsf H} D^{-1} r`, with ``C = M - I``.
-
-        The identity that keeps :meth:`condition` off the ``(N, m)`` block for
-        its *mean*: :math:`\\tilde\\Phi^{\\mathsf H}(K+D)^{-1} r = (I -
-        C M^{-1}) \\tilde\\Phi^{\\mathsf H} D^{-1} r` with
-        :math:`C = \\tilde\\Phi^{\\mathsf H} D^{-1}\\tilde\\Phi`, and ``C``
-        applies by FFT.
-        """
-        generator = toeplitz_generator(grid, points, 1.0 / diagonal)
-        solved = _cho_solve(factor, projected)
-        if solved.ndim == 1:
-            return root * toeplitz_matvec(grid, generator, root * solved)
-        return np.stack(
-            [
-                root * toeplitz_matvec(grid, generator, root * solved[:, column])
-                for column in range(solved.shape[1])
-            ],
-            axis=-1,
-        )
 
     def latent_transform(
         self,

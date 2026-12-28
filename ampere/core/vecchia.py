@@ -2,10 +2,11 @@ r"""The Vecchia approximation: the sparse, non-rank-limited candidate (**W5.6**)
 
 The other half of W5.6's bake-off (:mod:`ampere.core.efgp` is the first), and
 the one ``DEVELOPMENT_PLAN.md`` §5 describes as "the one that handles rough
-processes without a rank limit". Like its sibling this is a **reference-only
-measurement prototype**: numpy and scipy, no torch or jax twin, and distinct
-from the declared :class:`~ampere.core.VecchiaGP` strategy slot, which stays
-closed until the bake-off's decision-log row is acted on.
+processes without a rank limit". Unlike its sibling, which W8.7 shipped on three
+backends, this is a **reference-only measurement prototype**: numpy and scipy,
+no torch or jax twin, and distinct from the declared
+:class:`~ampere.core.VecchiaGP` strategy slot, which stays closed
+until the bake-off's decision-log row is acted on.
 
 The method
 ----------
@@ -311,12 +312,10 @@ class VecchiaResponseGP(GPSolver):
     rather than the spectral one, and so is the floor: refining ``k`` on a
     rough kernel buys what refining a basis cannot.
 
-    **A measurement prototype, and the reference path only.** W5.6's outcome
-    is a decision-log row naming which of this and
-    :class:`~ampere.core.EquispacedFourierGP` is promoted to a full
-    three-backend solver; until then there is no torch or jax twin, so a
-    problem composed with it is a numpy problem and the capability ladder says
-    so.
+    **A measurement prototype, and the reference path only.** W5.6's ruling
+    promoted :class:`~ampere.core.EquispacedFourierGP` rather than this one, so
+    there is no torch or jax twin: a problem composed with it is a numpy problem
+    and the capability ladder says so.
 
     Parameters
     ----------

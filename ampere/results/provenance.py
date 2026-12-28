@@ -82,7 +82,12 @@ import astropy.units as u
 import numpy as np
 
 from ampere.core.dataset import Dataset, FittingProblem, foreign_holders
-from ampere.core.foreign import foreign_callables, held_foreign_functions
+from ampere.core.foreign import (
+    WalkNotes,
+    foreign_callables,
+    held_foreign_functions,
+    walking_once,
+)
 from ampere.core.likelihood import GPSolver, Kernel, Likelihood, describe_solver
 from ampere.core.parameter import HierarchicalPrior, describe_prior
 from ampere.core.results_schema import FunctionSamples
@@ -602,7 +607,7 @@ def dataset_fingerprint(dataset: Dataset) -> dict[str, Any]:
         "likelihood": describe_likelihood(dataset.likelihood),
         "latent_size": None if dataset.latent is None else int(dataset.latent.size),
     }
-    if foreign := held_foreign_functions(foreign_holders(dataset), unreadable={}):
+    if foreign := held_foreign_functions(foreign_holders(dataset), notes=WalkNotes()):
         fingerprint["foreign"] = {path: held.describe() for path, held in foreign.items()}
     return fingerprint
 
@@ -979,6 +984,7 @@ def free_priors(problem: FittingProblem) -> dict[str, dict[str, Any]]:
     return priors
 
 
+@walking_once()  # the record asks where the foreign functions are about six times
 def provenance_attrs(
     problem: FittingProblem,
     *,

@@ -53,8 +53,9 @@ six to nine times faster, and the scan anywhere else — so
 or ``"scan"`` forces one, and the run's provenance records which computed the
 numbers (``library`` and ``provider`` in the solver's configuration). The two
 agree to rounding; the measurement is ``docs/design/performance_memo.md`` §9.
-The **torch** ``QuasisepGP`` remains CPU-only; :class:`~ampere.core.DenseGP`
-and :class:`~ampere.core.HilbertSpaceGP` serve an accelerator on both.
+The **torch** ``QuasisepGP`` remains CPU-only; :class:`~ampere.core.DenseGP`,
+:class:`~ampere.core.HilbertSpaceGP` and :class:`~ampere.core.EquispacedFourierGP`
+serve an accelerator on both.
 
 Both are implemented on all three backends, and both are checked
 bit-tightly against each other in the conformance battery (the
@@ -92,8 +93,8 @@ factorisation convention, not a fact about the mathematics.
 2. Approximate: reduced rank, ``EXACT = False``
 --------------------------------------------------
 
-:class:`~ampere.core.HilbertSpaceGP` (**W5.4**) is the phase's one shipped
-reduced-rank solver, on all three backends. On a box containing the data, a
+:class:`~ampere.core.HilbertSpaceGP` (**W5.4**) is the first of two shipped
+reduced-rank solvers, on all three backends. On a box containing the data, a
 stationary kernel with a closed-form spectral density (the three Matérns,
 :class:`~ampere.core.SquaredExponential`, :class:`~ampere.core.SHO`, and any
 ``Sum`` of those) is diagonalised by the Dirichlet Laplacian's eigenfunctions,
@@ -121,26 +122,94 @@ contract holds every ``EXACT = False`` strategy to: ``conditional_loo`` is
 either exact in the approximation, or refused by name; never silently
 approximate on top of an approximation.
 
-**Two prototypes that stay in the tree, and are not promoted.**
-:class:`~ampere.core.EquispacedFourierGP` and
-:class:`~ampere.core.VecchiaResponseGP` were built to measure against
-``HilbertSpaceGP`` at W5.6's bake-off, on the reference backend only — no
-torch or jax twin, so a problem built with either is a numpy-only problem.
-Measured at N = 4096 (Matérn-3/2, a 8 mas length scale), the disagreement
-with ``DenseGP`` was 2.1e-1 nats for HSGP at m = 256 against 1.1e-2 for EFGP
-at m = 289 and 30.2 for Vecchia at k = 30; at N = 65 536, HSGP took 0.41 s
-against EFGP's 0.64 s and Vecchia's 14.3 s. **EFGP** is the one worth a
-follow-on: at N = 16 384 it overtakes HSGP's cost past m ~ 576 (0.59 s
-against 0.92 s at m ~ 1024, at 4.7x less memory), because its Toeplitz
-normal equations solve by FFT-accelerated CG rather than a dense Cholesky
-(0.16 s against 10.95 s at m = 6561, on memory alone 2.6 MiB against 1.31
-GiB) — but nothing in the shipped modalities is at that scale yet, so it
-stays a prototype rather than a third backend twin. **Vecchia** stays a
-**slot** (``VecchiaGP``) rather than being promoted from its
-``VecchiaResponseGP`` prototype: it is the right method for a short-range,
-*rough* process in 2–3D that a spectral method needs a large ``m`` for, and
-none of Phase 5's own modalities are that yet — the measurement is written
-down for the day one is.
+:class:`~ampere.core.EquispacedFourierGP` (**W5.6**, on all three backends since
+**W8.7**) is the second. It approximates the same kernels by the same kind of
+rank-``m`` factorisation, on an *equispaced grid of frequencies* instead of a box
+of sines, and that choice has one consequence: the ``m``-by-``m`` matrix the solve
+needs is Toeplitz, so it is assembled from sums over the data at
+``O(N 2^d m)`` (work item W8.37 is to replace those sums with a non-uniform FFT), and the ``(N, m)`` block of basis functions that dominates
+``HilbertSpaceGP``'s memory is never formed. The factorisation itself is still an
+exact ``O(m³)`` Cholesky: a likelihood needs a log-determinant, and the fast
+estimates of one are random, which would hand a sampler a noisy target.
+``basis_size`` is the number of grid points per axis and is **odd**, because the
+grid is symmetric about zero; ``m + 1`` of them reach the same frequency as
+``HilbertSpaceGP``'s ``m``:
+
+.. code-block:: pycon
+
+    >>> solver = EquispacedFourierGP(basis_size=33, boundary_factor=2.0)
+    >>> solver.provenance_config()
+    {'basis_size': [33], 'boundary_factor': 2.0}
+    >>> solver.latent_size(Matern32(0.3, 2.0), 500)
+    33
+
+Everything else is shared: ``conditional_loo`` is exact in the approximation, the
+latent block is ``m`` long, and the same kernels are refused. On torch and jax a
+batch of parameter vectors runs in one call (torch's ``HilbertSpaceGP`` does not
+batch).
+
+**Choose the basis at the number of points you are fitting.** What a truncated
+basis leaves out of the kernel's variance is a fixed amount *per sample*, so for
+both solvers the disagreement with the exact likelihood grows with N: a basis
+that is a few nats out on a thousand pixels is a few tens out on three thousand
+of the same image. Refine ``basis_size`` until the likelihood stops moving, on the
+data you have.
+
+**When they are accurate.** What decides it is the length scale against the data's
+half-extent along an axis, ℓ/S. At the default ``boundary_factor`` of 2 the window is
+roughly
+
+- 0.1 ≤ ℓ/S ≤ 1,
+- a Matérn-3/2 kernel or a smoother one,
+- a noise of at least a tenth of the kernel's amplitude, and
+- one or two axes.
+
+Inside it, in sweeps of 60 to 400 points drawn from the exact process, 51 of 54
+came within half a nat of ``DenseGP`` at the largest basis tried (128 or 256 on one
+axis, 24 per axis on two) and 32 or 33 within 0.05, for either solver. Outside it
+about one in six came within half a nat:
+
+- **A length scale below about 0.03 S** is finer than the basis resolves. The
+  approximation then switches the correlated process off instead of failing: with a
+  Matérn-3/2 kernel the answer is wrong by tens to thousands of nats, without an
+  error.
+- **A length scale above about 3 S** leaves an error of a fraction of a nat to tens
+  of nats that does not fall with ``basis_size`` at a fixed ``boundary_factor``.
+- **Matérn-1/2** is too rough almost everywhere: about 14 of 96 sweeps came within
+  half a nat.
+- **Three axes** at 8 members each: at most 6 of 64 sweeps did.
+
+Where N allows an exact solver, use it, or check a spectral one against it on a
+subset of the data. If the length scale is free, give its prior a lower bound the
+basis can resolve.
+
+**Choose the box from the longest length scale.** ``boundary_factor`` sets how far
+the approximation's box, or the Fourier grid's period, extends beyond the data. Take
+it to be about three times the largest ℓ/S you expect, and never less than 2. A wider
+box spreads the same basis more thinly, so raise ``basis_size`` in proportion. For 200
+points, a Matérn-3/2 kernel and a noise of a tenth of its amplitude, the error in nats
+(``HilbertSpaceGP`` / ``EquispacedFourierGP``, median of six draws, 256 members on
+one axis):
+
+============  ===============  ===============  ===============
+ℓ/S           factor 2         factor 3         factor 10
+============  ===============  ===============  ===============
+0.3           0.009 / 0.009    0.07 / 0.07      2.9 / 2.9
+1             0.16 / 0.04      0.01 / 0.002     0.11 / 0.10
+3             1.2 / 0.34       0.38 / 0.05      0.005 / 0.005
+============  ===============  ===============  ===============
+
+The last row at factor 2 is the same to 0.001 nat with 64 members as with 256.
+``HilbertSpaceGP`` meets this limit first, because its basis functions vanish at the
+walls of the box: on a 14 × 14 image with ℓ = S it stops about half a nat from the
+exact likelihood at the default factor, with 24 members per axis or with 48.
+
+**One prototype stays in the tree.** :class:`~ampere.core.VecchiaResponseGP` was
+built for the same bake-off, on the reference backend only, and is not promoted:
+**Vecchia** (``VecchiaGP``, still a slot) is the right method for a short-range,
+*rough* process in 2–3D that a spectral method needs a large ``m`` for, and at
+N = 65 536 it took 14.3 s against 0.41 s for ``HilbertSpaceGP`` and 0.64 s for
+``EquispacedFourierGP``. The measurement is in ``likelihoods.md`` §7.
 
 **The tolerance class.** An ``EXACT = False`` solver cannot be held to a
 fixed number against ``DenseGP`` — how close it comes depends on the
@@ -150,7 +219,7 @@ conformance suite asserts a **convergence** instead
 ``approximation_floor`` / ``approximation_final`` and its
 ``approximation_envelope`` function, exercised by
 ``tests/conformance/test_likelihoods.py``'s
-``TestApproximateSolverConvergence``, around line 1798). Refining the
+``TestApproximateSolverConvergence``). Refining the
 approximation must reduce the disagreement with ``DenseGP`` at a rate the
 method's own spectral analysis predicts for the kernel under test (an
 isotropic Matérn-:math:`\nu`'s error falls as :math:`m^{-2\nu}`), down to a
@@ -211,8 +280,8 @@ always keep the cheaper rotated path bit-identically:
 * **Dense**, bound to :class:`~ampere.core.DenseGP`: ``B ⊗ (K_x + j²I)
   + blockdiag(diag(σ_t²))`` factorised directly, exact for any
   ``σ``, ``O((TN)³)``.
-* **Reduced-rank**, bound to :class:`~ampere.core.HilbertSpaceGP` (or
-  ``EquispacedFourierGP`` on the reference path only): Woodbury against the
+* **Reduced-rank**, bound to :class:`~ampere.core.HilbertSpaceGP` or
+  :class:`~ampere.core.EquispacedFourierGP`: Woodbury against the
   per-channel diagonal with ``K_x``'s own Φ̃ feature map, exact
   in the approximation at ``O(TN·(Tm)²)``, with a ``T·m`` whitened
   block.
@@ -227,6 +296,190 @@ one — both defaulting to zero, so the difference is invisible until a
 non-default jitter and unequal channels are combined; the general
 (non-Kronecker) linear model of coregionalisation and mismatched grids
 remain a follow-on beyond both routes.
+
+4. Which solver, by data shape and device
+------------------------------------------
+
+Start from the data's shape. On a **CPU**, the measurements below decide:
+
+* **One ordered axis (a spectrum, a light curve), a quasiseparable kernel:**
+  :class:`~ampere.core.QuasisepGP`, at every size. It is exact and nothing in the
+  table is faster.
+* **One axis, many parameter vectors at once** (a batched sampler, simulation
+  for :doc:`sbi`): :class:`~ampere.core.EquispacedFourierGP`, whose batch shares the
+  sums over the data. On jax, ``QuasisepGP(provider="scan")`` is the exact
+  alternative, about ten times slower at 10 000 points.
+* **One axis, a kernel that is not quasiseparable** (a squared exponential):
+  either reduced-rank solver, or ``DenseGP`` at a thousand points or fewer.
+* **An image, or any two or three axes:** ``DenseGP`` up to about a thousand
+  samples, where it is exact and a gradient still takes a fifth of a second;
+  ``EquispacedFourierGP`` above that. ``HilbertSpaceGP`` answers the same question more
+  slowly and needs far more memory: it did not fit 3 GB at 100 000 pixels, where
+  ``EquispacedFourierGP`` used 0.5 to 0.8 GB.
+* **A rough process whose length scale is a small fraction of the field:** no
+  approximate solver here is cheap. Raise ``basis_size`` until the likelihood stops
+  moving, or stay with ``DenseGP``.
+
+The value with its gradient, one evaluation and a batch of 32, in milliseconds
+(the best of five):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 30 12 12 12 12
+
+   * - Data
+     - Solver
+     - jax
+     - jax × 32
+     - torch
+     - torch × 32
+   * - Spectrum, 1 000
+     - ``DenseGP``
+     - 157
+     - > 3 GB
+     - 129
+     - 6.26 s
+   * - Spectrum, 1 000
+     - ``QuasisepGP`` (celerite2)
+     - 0.39
+     - —
+     - 1.8
+     - —
+   * - Spectrum, 1 000
+     - ``QuasisepGP`` (scan)
+     - 2.6
+     - 18.9
+     - —
+     - —
+   * - Spectrum, 1 000
+     - ``HilbertSpaceGP``
+     - 5.4
+     - 99.6
+     - 3.9
+     - —
+   * - Spectrum, 1 000
+     - ``EquispacedFourierGP``
+     - 3.3
+     - 11.4
+     - 5.2
+     - 21.9
+   * - Spectrum, 10 000
+     - ``DenseGP``
+     - > 3 GB
+     - > 3 GB
+     - > 3 GB
+     - > 3 GB
+   * - Spectrum, 10 000
+     - ``QuasisepGP`` (celerite2)
+     - 4.2
+     - —
+     - 4.8
+     - —
+   * - Spectrum, 10 000
+     - ``QuasisepGP`` (scan)
+     - 27.8
+     - 235
+     - —
+     - —
+   * - Spectrum, 10 000
+     - ``HilbertSpaceGP``
+     - 22.6
+     - 647
+     - 42.7
+     - —
+   * - Spectrum, 10 000
+     - ``EquispacedFourierGP``
+     - 8.6
+     - 20.4
+     - 15.8
+     - 30.9
+   * - Spectrum, 100 000
+     - ``QuasisepGP`` (celerite2)
+     - 26.3
+     - —
+     - 36.4
+     - —
+   * - Spectrum, 100 000
+     - ``QuasisepGP`` (scan)
+     - 203
+     - > 3 GB
+     - —
+     - —
+   * - Spectrum, 100 000
+     - ``HilbertSpaceGP``
+     - 253
+     - > 3 GB
+     - 511
+     - —
+   * - Spectrum, 100 000
+     - ``EquispacedFourierGP``
+     - 129
+     - 273
+     - 140
+     - 514
+   * - Image, 32 × 32
+     - ``DenseGP``
+     - 184
+     - > 3 GB
+     - 206
+     - 5.20 s
+   * - Image, 32 × 32
+     - ``HilbertSpaceGP``
+     - 56.3
+     - 1.65 s
+     - 88.8
+     - —
+   * - Image, 32 × 32
+     - ``EquispacedFourierGP``
+     - 28.4
+     - 1.56 s
+     - 50.8
+     - 1.80 s
+   * - Image, 100 × 100
+     - ``DenseGP``
+     - > 3 GB
+     - > 3 GB
+     - > 3 GB
+     - > 3 GB
+   * - Image, 100 × 100
+     - ``HilbertSpaceGP``
+     - 332
+     - > 3 GB
+     - 468
+     - —
+   * - Image, 100 × 100
+     - ``EquispacedFourierGP``
+     - 41.0
+     - 1.45 s
+     - 47.3
+     - 2.41 s
+   * - Image, 316 × 316
+     - ``HilbertSpaceGP``
+     - > 3 GB
+     - > 3 GB
+     - > 3 GB
+     - > 3 GB
+   * - Image, 316 × 316
+     - ``EquispacedFourierGP``
+     - 161
+     - > 3 GB
+     - 262
+     - 8.76 s
+
+"> 3 GB" is a cell stopped at the memory limit the measurement ran under; a dash
+means that the solver does not batch, or does not exist, on that backend. The
+timings come from a shared 12-core machine and are indicative. The basis is 64 or
+65 functions for the spectrum and 24² or 25² for the image; a process with more
+structure needs more. The whole table, with values alone, a million points, memory
+and compilation, is ``docs/design/performance_memo.md`` §10. **On the jax CPU
+backend, set** ``OPENBLAS_NUM_THREADS=1`` **before starting a fit with a reduced-rank
+solver**: at 1 000 points it made one gradient three to six times faster, and
+EquispacedFourierGP's batch thirty times.
+
+On an **accelerator** the same rows have not been run yet, so this page makes no
+speed recommendation for one. What is settled is what can run: on torch,
+``DenseGP``, ``HilbertSpaceGP`` and ``EquispacedFourierGP``; on jax those three and
+``QuasisepGP`` through its scan provider.
 
 See also
 ------------

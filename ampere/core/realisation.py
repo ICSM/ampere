@@ -53,6 +53,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 
 from .exceptions import LoweringError, ParameterError
+from .foreign import CallNotHeldError, HeldArguments
 
 if TYPE_CHECKING:
     from .dataset import FittingProblem
@@ -343,7 +344,7 @@ def foreign_parts_refusal(problem: FittingProblem, *, what: str) -> LoweringErro
     )
 
 
-def realise(problem: FittingProblem) -> Realisation:
+def realise(problem: FittingProblem, *, gradient: bool = True) -> Realisation:
     """The backend-native, differentiable form of *problem*.
 
     ``inference.md`` §10a, "The registry": dispatches on ``problem.backend``
@@ -363,6 +364,21 @@ def realise(problem: FittingProblem) -> Realisation:
     before dispatch, whether or not it was composed with
     ``allow_foreign_parts=True`` — a realisation *is* the differentiable form,
     and that flag never buys a gradient. See :func:`foreign_parts_refusal`.
+
+    Parameters
+    ----------
+    problem
+        The composed problem.
+    gradient
+        Whether a gradient will be asked of the density. It decides one check (W8.20).
+        A :class:`~ampere.core.ForeignModel` with every parameter fixed needs no
+        Jacobian, but as a part of another piece it is called with whatever that piece
+        passes. With ``True`` each such call is held to the arguments it had at the
+        first evaluation, the one made here at the reference values, and one that moves
+        raises, since its derivative would be missing. One that this evaluation makes
+        where it cannot be held (from another thread, or in a helper compiled with
+        ``jit`` beforehand) is refused here. With ``False``, what a
+        gradient-free engine or a simulation passes, nothing is held.
 
     Raises
     ------
@@ -420,6 +436,9 @@ def realise(problem: FittingProblem) -> Realisation:
                 f"{problem.free_size}; the two must lower the same declaration."
             ),
         )
+    if gradient and hasattr(realised, "held_arguments") and problem.gradient_on_trust:
+        held = HeldArguments(problem.functions_held_fixed)
+        setattr(realised, "held_arguments", held)  # noqa: B010 - optional, as above
     _check_agrees_at_reference(problem, realised)
     return realised
 
@@ -428,6 +447,11 @@ def _check_agrees_at_reference(problem: FittingProblem, realised: Realisation) -
     """The cheapest necessary condition that the realisation is *this* problem's."""
     reference = problem.unconstrain(problem.reference_values)
     expected = float(problem.log_prob_unconstrained(reference))
+    held: HeldArguments | None = getattr(realised, "held_arguments", None)
+
+    def evaluate() -> float:
+        return float(realised.log_prob_unconstrained(reference))
+
     try:
         # ``float()`` and not ``float(np.asarray(...))``: a torch tensor on a CUDA
         # device has no ``__array__`` (the device-to-host copy must be explicit),
@@ -435,7 +459,9 @@ def _check_agrees_at_reference(problem: FittingProblem, realised: Realisation) -
         # first GPU run's finding (W6.18, 2026-10-05). A 0-d tensor, a jax array
         # and a numpy scalar all implement ``__float__``, and torch copies to the
         # host inside it.
-        got = float(realised.log_prob_unconstrained(reference))
+        got = evaluate() if held is None else held.at_reference(evaluate)
+    except CallNotHeldError as error:  # in its own words, which say what to do
+        raise LoweringError("realisation", backend=problem.backend, detail=str(error)) from error
     except Exception as error:
         raise LoweringError(
             "realisation",

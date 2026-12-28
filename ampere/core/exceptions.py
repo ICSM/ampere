@@ -271,6 +271,7 @@ class LoweringError(AmpereError):
     family
         The neutral name of what would not lower — a prior family
         (``"truncnorm"``), a kernel family, or a bijection class name.
+        ``"realisation"`` is the problem as a whole (:func:`ampere.core.realise`).
     backend
         The backend that lacks it, e.g. ``"torch"``.
     parameter
@@ -314,6 +315,9 @@ class LoweringError(AmpereError):
         self.detail = detail
         where = f" (parameter {parameter!r})" if parameter is not None else ""
         why = detail if detail else "no exact construction exists from its primitives"
+        if family == "realisation":  # the problem as a whole, and not a prior
+            super().__init__(f"this problem has no {backend!r} realisation: {why}")
+            return
         super().__init__(
             f"prior family {family!r}{where} cannot be lowered to the {backend!r} backend: "
             f"{why}. Options: change the prior to a family the backend implements, register "

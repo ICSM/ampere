@@ -44,8 +44,12 @@ Unreleased
   makes NUTS and VI refuse the problem before they start, naming it. Where all
   its arguments are held fixed, say ``fixed_arguments=True`` (a
   ``ForeignModel`` works it out, on its own or as a part of another model); a call
-  that breaks the promise stops the run, and a grid that keeps changing warns.
-  Setting ``DIFFERENTIABLE = True`` by hand no longer does.
+  that breaks the promise stops the run, one that cannot be checked (from a helper
+  you compiled yourself, or from another thread) is refused before it starts, and a
+  grid that keeps changing warns. ``VIEngine`` and ``BlackjaxEngine`` now check a
+  ``density=`` of yours at the reference values, as ``NUTSEngine`` did.
+  Setting ``DIFFERENTIABLE = True`` by hand no longer does. A place that AMPERE
+  could not look into is named in a warning when the problem is composed.
 * **Photometry has a front door,** ``ampere.photometry``.
   :func:`~ampere.photometry.read_photometry` reads a table of fluxes (CSV,
   VOTable or astropy ``Table``), or VizieR's photometry for a target, into a
@@ -122,6 +126,12 @@ Unreleased
   included; for any other file ``convention=`` states the sign, and leaving it out
   warns. Units of ``u`` and ``v`` that the file does not state are asked for, never
   guessed. See :doc:`interferometry`.
+* **A second reduced-rank Gaussian-process solver on every backend.**
+  ``EquispacedFourierGP``, until now a numpy prototype, runs on torch and jax with
+  gradients and batches, on a CPU or an accelerator. It approximates the same
+  kernels as ``HilbertSpaceGP`` without storing a basis function per sample, so it
+  reaches larger images; :doc:`solvers` says which solver suits which data, and on
+  what device.
 
 1.0.0b2 — the second beta
 -------------------------

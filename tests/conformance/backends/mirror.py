@@ -68,6 +68,7 @@ from ampere.backends.reference import (
     UniformDiscVisibilities,
 )
 from ampere.core import DenseGP as _CoreDenseGP
+from ampere.core import EquispacedFourierGP as _CoreEquispacedFourierGP
 from ampere.core import HilbertSpaceGP as _CoreHilbertSpaceGP
 from ampere.core import FixedCovarianceNoise as _CoreFixedCovarianceNoise
 from ampere.core import GaussianProcessNoise as _CoreGaussianProcessNoise
@@ -440,6 +441,12 @@ class QuasisepGP(_CoreQuasisepGP):
     BACKEND: ClassVar[str] = BACKEND
 
 
+class EquispacedFourierGP(_CoreEquispacedFourierGP):
+    """The equispaced-Fourier solver, declared as this backend's (W8.7)."""
+
+    BACKEND: ClassVar[str] = BACKEND
+
+
 class HilbertSpaceGP(_CoreHilbertSpaceGP):
     """The reduced-rank spectral solver, declared as this backend's (W5.4)."""
 
@@ -546,6 +553,8 @@ class MirrorBackend(ReferenceBackend):
             return DenseGP()
         if kind is SolverKind.HILBERT:
             return HilbertSpaceGP(basis_size=basis_size, boundary_factor=boundary_factor)
+        if kind is SolverKind.FOURIER:
+            return EquispacedFourierGP(basis_size=basis_size, boundary_factor=boundary_factor)
         return QuasisepGP()
 
     def independent_noise(self) -> NoiseModel:

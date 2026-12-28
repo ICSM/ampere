@@ -142,11 +142,12 @@ from .exceptions import (
 )
 from .foreign import (
     ForeignFunction,
+    WalkNotes,
+    functions_held_fixed,
     held_foreign_functions,
-    hold_nested_arguments,
     model_foreign_functions,
     underivable_functions,
-    warn_unreadable,
+    warn_walk,
 )
 from .likelihood import (
     DTYPE,
@@ -696,7 +697,7 @@ def declared_capabilities(
         # W8.20: a host callable with no derivative, however deep a piece holds it,
         # withdraws the piece's own claim.
         differentiable=all(
-            bool(part.DIFFERENTIABLE) and not underivable_functions({"": part}, unreadable={})  # type: ignore[attr-defined]
+            bool(part.DIFFERENTIABLE) and not underivable_functions({"": part}, notes=WalkNotes())  # type: ignore[attr-defined]
             for part in parts
         ),
         batchable=all(bool(part.BATCHABLE) for part in parts),  # type: ignore[attr-defined]
@@ -2564,9 +2565,12 @@ class FittingProblem:
         )
         #: Whether ``capabilities=`` was passed, and so overrules what the pieces hold.
         self.capabilities_given = capabilities is not None
-        #: The objects already reported as unreadable by the walk (W8.20): once each.
-        self._unreadable: set[str] = set()
-        if capabilities is None and self.capabilities.differentiable and self.underivable_functions:
+        #: What the walk for foreign functions has already warned about (W8.20): once each.
+        self._reported: set[tuple[str, str]] = set()
+        # On every backend, though only a native one has a gradient to lose: what the walk
+        # must leave out is then said here, and not after a run.
+        underivable = self.underivable_functions
+        if capabilities is None and self.capabilities.differentiable and underivable:
             # What no capability part carries: a family, or a joint noise group (W8.20).
             self.capabilities = dataclasses.replace(self.capabilities, differentiable=False)
         if not isinstance(self.capabilities, Capabilities):
@@ -2574,10 +2578,6 @@ class FittingProblem:
                 f"capabilities must be a Capabilities record, got "
                 f"{type(self.capabilities).__name__}."
             )
-        if self.capabilities.backend != "reference":
-            taken_on_trust = capabilities is None and self.capabilities.differentiable
-            for roots in self._foreign_holders().values():
-                hold_nested_arguments(roots, taken_on_trust)
 
         self.reference_values: dict[str, Value] = (
             self._prior_median()
@@ -3171,27 +3171,59 @@ class FittingProblem:
         walk behind it sees and the few it cannot.
         """
         found: dict[str, dict[str, ForeignFunction]] = {}
-        unreadable: dict[str, dict[str, str]] = {}
+        notes = WalkNotes()
         for label, roots in self._foreign_holders().items():
-            missed = unreadable[label] = {}
+            missed = WalkNotes()
             found[label] = (
-                model_foreign_functions(self._compiled[label], unreadable=missed)
+                model_foreign_functions(self._compiled[label], notes=missed)
                 if label in self._compiled
-                else held_foreign_functions(roots, unreadable=missed)
+                else held_foreign_functions(roots, notes=missed)
             )
-        self._report_unreadable(unreadable)
+            notes.add(missed, label)
+        self._report(notes)
         return {label: functions for label, functions in found.items() if functions}
 
-    def _report_unreadable(self, unreadable: Mapping[str, Mapping[str, str]]) -> None:
-        """One warning for each object the walk could not read, however often it is walked."""
-        paths = {
-            f"{label}.{path}" if path else label: why
-            for label, missed in unreadable.items()
-            for path, why in missed.items()
+    def _report(self, notes: WalkNotes) -> None:
+        """One warning for each thing the walk left out, however often it is made."""
+        new = WalkNotes()
+        for field in dataclasses.fields(notes):
+            fresh = {
+                path: what
+                for path, what in getattr(notes, field.name).items()
+                if (field.name, path) not in self._reported
+            }
+            self._reported.update((field.name, path) for path in fresh)
+            getattr(new, field.name).update(fresh)
+        if new.aside:
+            # A project lists the problem's own pieces, each of which is recorded for itself.
+            recorded = {
+                id(function)
+                for roots in self._foreign_holders().values()
+                for function in held_foreign_functions(roots, notes=WalkNotes()).values()
+            }
+            new.aside = {p: f for p, f in new.aside.items() if id(f) not in recorded}
+        warn_walk(new)
+
+    @property
+    def gradient_on_trust(self) -> bool:
+        """Whether the pieces' own declarations are what says that a gradient reaches everything.
+
+        False where ``capabilities=`` was passed and said so instead (**W8.20**).
+        """
+        return self.differentiable and not self.capabilities_given
+
+    @property
+    def functions_held_fixed(self) -> dict[str, ForeignFunction]:
+        """Those with no derivative that a ``ForeignModel`` with every parameter fixed calls.
+
+        By full path. A gradient engine accepts them on condition that each call passes
+        what the first one did: :class:`~ampere.core.foreign.HeldArguments` (**W8.20**).
+        """
+        return {
+            f"{label}.{path}": function
+            for label, roots in self._foreign_holders().items()
+            for path, function in functions_held_fixed(roots).items()
         }
-        new = {path: why for path, why in paths.items() if path not in self._unreadable}
-        self._unreadable.update(new)
-        warn_unreadable(new)
 
     @property
     def underivable_functions(self) -> dict[str, ForeignFunction]:
@@ -3202,12 +3234,13 @@ class FittingProblem:
         :func:`~ampere.core.foreign.underivable_functions` for the ones left out.
         """
         found: dict[str, ForeignFunction] = {}
-        unreadable: dict[str, dict[str, str]] = {}
+        notes = WalkNotes()
         for label, roots in self._foreign_holders().items():
-            missed = unreadable[label] = {}
-            held = underivable_functions(roots, unreadable=missed)
+            missed = WalkNotes()
+            held = underivable_functions(roots, notes=missed)
             found.update({f"{label}.{path}": function for path, function in held.items()})
-        self._report_unreadable(unreadable)
+            notes.add(missed, label)
+        self._report(notes)
         return found
 
     @property
@@ -4590,7 +4623,7 @@ class _NativeBatch:
         #: **W5.29**: whether the budget draws an observation context, so the
         #: sampler's trial draw also checks it accepts a per-draw sigma batch.
         self.contextual = contextual
-        self.realised = realise(problem)
+        self.realised = realise(problem, gradient=False)
         batched = simulate_batched_of(self.realised)
         if batched is None:
             raise LoweringError(

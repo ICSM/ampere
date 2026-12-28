@@ -91,7 +91,6 @@ had just computed — and ``engine_draws_recomputed`` says how many times.
 from __future__ import annotations
 
 import dataclasses
-import math
 from collections.abc import Callable
 from typing import Any, ClassVar
 
@@ -111,6 +110,7 @@ from .engine import (
     DEFAULT_CACHE_SIZE,
     Engine,
     _has_gradient,
+    _supplied_density,
     _kept,
     _non_differentiable_parts,
     _refuse_foreign_parts,
@@ -334,8 +334,7 @@ class NUTSEngine(Engine):
                 f"ampere.backends.jax.lower_problem(problem).log_prob_unconstrained."
             )
         super().__init__(problem, cache_size=cache_size, use_realisation=False)
-        self.density = density
-        self._check_density_agrees()
+        self.density = _supplied_density(self.NAME, problem, density)
 
     def _realisation_provenance(self) -> list[dict[str, Any]] | None:
         """The user-registered lowering rows the realisation consulted, if any.
@@ -349,35 +348,6 @@ class NUTSEngine(Engine):
             return None
         rows = getattr(self.realisation, "lowering_provenance", None)
         return list(rows()) if callable(rows) else None
-
-    def _check_density_agrees(self) -> None:
-        """The cheapest necessary condition that *density* is this problem's.
-
-        Not a proof — they are two implementations of one quantity, and only
-        the conformance and backend suites compare them properly. But a driver
-        handed the *wrong* problem's density would sample a healthy-looking
-        posterior of something else entirely, and one point costs nothing.
-        """
-        reference = self.problem.unconstrain(self.problem.reference_values)
-        expected = self.problem.log_prob_unconstrained(reference)
-        try:
-            # ``float()``, not ``float(np.asarray(...))``: a CUDA tensor has no
-            # ``__array__`` (W6.18, as in ampere.core.realisation's self-check).
-            got = float(self.density(reference))
-        except Exception as error:  # the lowering refusing is not this driver's to interpret
-            raise EngineError(
-                f"{self.NAME} could not evaluate the supplied density at the problem's reference "
-                f"values: {error}. It must be a callable of the unconstrained free vector "
-                f"(length {self.problem.free_size}) returning a scalar."
-            ) from error
-        if not math.isclose(got, expected, rel_tol=1e-6, abs_tol=1e-6):
-            raise EngineError(
-                f"{self.NAME} was given a density that disagrees with the problem it was given: "
-                f"at the problem's reference values the lowered density is {got!r} and "
-                f"FittingProblem.log_prob_unconstrained is {expected!r}. The two are meant to be "
-                f"the same quantity computed twice; sampling the first and recording the second "
-                f"would produce a run that looks healthy and describes a different posterior."
-            )
 
     def run(
         self,

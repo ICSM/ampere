@@ -74,6 +74,7 @@ from ampere.backends.jax import (
     UniformDisc,
     UniformDiscVisibilities,
     DenseGP,
+    EquispacedFourierGP,
     HilbertSpaceGP,
     FixedCovarianceNoise,
     GaussianProcessNoise,
@@ -521,7 +522,9 @@ class JaxBackend:
         image=True,
         # Both, since W2.5 slice 2 chose celerite2.jax for the O(N) solve;
         # W7.10 added the lax.scan provider behind the same class.
-        solvers=frozenset({SolverKind.DENSE, SolverKind.QUASISEP, SolverKind.HILBERT}),
+        solvers=frozenset(
+            {SolverKind.DENSE, SolverKind.QUASISEP, SolverKind.HILBERT, SolverKind.FOURIER}
+        ),
         # **W7.9**: the inheriting line-integration twin.
         line_fluxes=True,
         foreign=True,  # W8.0
@@ -565,6 +568,8 @@ class JaxBackend:
             return QuasisepGP(provider=self.quasisep_provider)
         if kind is SolverKind.HILBERT:
             return HilbertSpaceGP(basis_size=basis_size, boundary_factor=boundary_factor)
+        if kind is SolverKind.FOURIER:
+            return EquispacedFourierGP(basis_size=basis_size, boundary_factor=boundary_factor)
         raise NotImplementedError(f"the {BACKEND!r} backend declares no {kind.value} solver.")
 
     def independent_noise(self) -> NoiseModel:

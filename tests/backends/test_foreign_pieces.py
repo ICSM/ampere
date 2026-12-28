@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import dataclasses
+import functools
 import importlib
 import importlib.util
 import warnings
@@ -24,13 +26,22 @@ from ampere.core import (
     GaussianFamily,
     Instrument,
     Likelihood,
+    LoweringError,
     Parameter,
     RotationCoupling,
     Spectrum,
     TransformationError,
     realise,
 )
-from ampere.inference import EmceeEngine, EngineError, NUTSEngine, VIEngine, optimise
+from ampere.inference import (
+    BlackjaxEngine,
+    EmceeEngine,
+    EngineError,
+    NumpyroEngine,
+    NUTSEngine,
+    VIEngine,
+    optimise,
+)
 
 GRID = np.array([1.0, 2.0, 4.0, 8.0])
 SLOPE = {"jacobian": "finite-difference", "step": 1e-6}
@@ -365,6 +376,53 @@ def composite(native: Native, *parameters: Parameter, how: str = "own value", **
 
 
 FIXED = Parameter("value", value=0.5, fixed=True)
+#: A place the walk does not look.
+BLIND: dict[str, Any] = {}
+
+
+def raised_by(native: Native) -> tuple[Any, ...]:
+    return native.raised if isinstance(native.raised, tuple) else (native.raised,)
+
+
+def summed(native: Native, background: Callable[..., Any]) -> Any:
+    """A native line over *background*``(model, grid, norm)``; the model holds one all fixed."""
+
+    class Sum(native.module.PortableModel):
+        def __init__(self) -> None:
+            super().__init__(GRID)
+            self.register_parameter(Parameter("norm", st.uniform(0.5, 1.0)))
+            self.background = native.module.ForeignModel(level, output=GRID, parameters=[FIXED])
+
+        def _flux(self, grid: Any, context: Any) -> Any:
+            return context["norm"] * grid + background(self, grid, context["norm"])
+
+    return Sum()
+
+
+def elsewhere(native: Native, *, moving: bool, directly: bool = False, routine: Any = None) -> Any:
+    """One whose routine is called where no mark of the evaluation's reaches it.
+
+    On jax by a helper that is compiled, and first traced when the problem is composed;
+    on torch by a worker thread.
+    """
+
+    def call(grid: Any, value: Any) -> Any:
+        return (routine or model.background.foreign)(grid, {"value": value})
+
+    compiled = native.jit(call)
+
+    def background(model: Any, grid: Any, norm: Any) -> Any:
+        value = native.cut(norm) if moving else native.asarray(0.5)
+        beside = call(grid, 0.5) if directly else 0.0
+        if native.name == "jax":
+            return beside + compiled(grid, value)
+        with concurrent.futures.ThreadPoolExecutor(1) as worker:
+            return beside + worker.submit(call, grid, value).result()
+
+    model = summed(native, background)
+    if routine is not None:
+        model.background = routine
+    return model
 
 
 class TestAForeignModelInsideAnother:
@@ -381,7 +439,7 @@ class TestAForeignModelInsideAnother:
         assert target.differentiable is True
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            with pytest.raises(native.raised, match="belongs to a ForeignModel whose param"):
+            with pytest.raises(native.raised, match="to a ForeignModel whose param"):
                 short = {"draws": 10, "steps" if engine is VIEngine else "warmup": 10}
                 engine(target).run(**short)
 
@@ -396,17 +454,264 @@ class TestAForeignModelInsideAnother:
         assert problem(native, model=composite(native, FIXED)).differentiable is True
         assert problem(native, model=composite(native, free, **SLOPE)).differentiable is True
 
-    def test_it_is_let_go_where_no_gradient_is_asked(self, native: Native) -> None:
-        """The same model in a second problem, freed: nothing holds it to a first value."""
+    @pytest.mark.parametrize("how", ["free", "cut"])
+    def test_a_gradient_free_fit_is_not_held(self, native: Native, how: str) -> None:
+        """No derivative can be missing from a fit that asks for none."""
+        target = problem(native, model=composite(native, FIXED, how=how))
+        plain = [target.log_prob([norm]) for norm in (0.6, 0.9, 1.2)]
+        assert np.isfinite(plain).all()
+        assert len(set(plain)) == 3
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            run = EmceeEngine(target, walkers=8).run(5, initial="prior")
+            assert optimise(target, method="scipy", starts=1).route == "scipy"
+        assert run.attrs["ampere_realised"], "it would otherwise not go through realise at all"
+
+    @pytest.mark.parametrize("gradient", [True, False])
+    def test_a_realisation_is_held_unless_no_gradient_is_wanted(
+        self, native: Native, gradient: bool
+    ) -> None:
+        target = problem(native, model=composite(native, FIXED, how="cut"))
+        density = realise(target, gradient=gradient).log_prob_unconstrained
+        density(native.asarray(np.zeros(1)))  # the reference values
+        if gradient:
+            with pytest.raises(native.raised, match="has no derivative"):
+                density(native.asarray(np.ones(1)))
+        else:
+            assert np.isfinite(float(density(native.asarray(np.ones(1)))))
+
+    def test_nor_where_capabilities_were_given_by_hand(self, native: Native) -> None:
         model = composite(native, FIXED, how="cut")
-        assert problem(native, model=model).differentiable is True
-        inner = model.background
-        inner.demote_parameter("value")
-        inner.promote_buffer("value", prior=st.uniform(0, 1))
+        given = problem(native).capabilities
+        likelihood = Likelihood(GaussianFamily(), native.module.IndependentNoise())
+        data = Dataset(observed(), likelihood=likelihood)
+        target = FittingProblem(model, [data], seed=1, capabilities=given)
+        density = NUTSEngine(target).density
+        assert np.isfinite(float(density(native.asarray(np.ones(1)))))
+
+    def test_a_density_of_the_caller_s_own_is_held_too(self, native: Native) -> None:
+        target = problem(native, model=composite(native, FIXED, how="cut"))
+        own = native.module.lower_problem(target).log_prob_unconstrained
+        for engine in (NUTSEngine, VIEngine):
+            density = engine(target, density=own).density
+            density(native.asarray(np.zeros(1)))
+            with pytest.raises(native.raised, match="has no derivative"):
+                density(native.asarray(np.ones(1)))
+        assert np.isfinite(float(own(native.asarray(np.ones(1)))))
+
+    def test_another_problem_does_not_let_it_go(self, native: Native) -> None:
+        """The check belongs to the engine that asks for the gradient."""
+        model = composite(native, FIXED, how="cut")
         target = problem(native, model=model)
-        assert target.differentiable is False
-        for norm in (0.6, 0.9):
-            assert np.isfinite(target.log_prob([norm]))
+        engine = NUTSEngine(target)
+        other = problem(native, direct_step(native), model=model)
+        assert other.differentiable is False
+        other.log_prob(other.sample_prior())
+        for held in (engine, NUTSEngine(target)):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                with pytest.raises(native.raised, match="has no derivative"):
+                    held.run(draws=10, warmup=10, chains=1)
+
+    def test_one_may_serve_two_pieces_with_a_constant_each(self, native: Native) -> None:
+        inner = native.module.ForeignModel(level, output=GRID, parameters=[FIXED])
+
+        class Sum(native.module.PortableModel):
+            def __init__(self, *constants: float) -> None:
+                super().__init__(GRID)
+                self.register_parameter(Parameter("norm", st.uniform(0.5, 1.0)))
+                self.constants, self.background = constants, inner
+
+            def _flux(self, grid: Any, context: Any) -> Any:
+                flux = context["norm"] * grid
+                for constant in self.constants:
+                    flux = flux + self.background.foreign(grid, {"value": constant})
+                return flux
+
+        first, second = problem(native, model=Sum(0.2)), problem(native, model=Sum(0.4, 0.1))
+        before = first.log_prob([1.0])
+        assert second.log_prob([1.0]) != before
+        assert first.log_prob([1.0]) == before
+        likelihood = Likelihood(GaussianFamily(), native.module.IndependentNoise())
+        both = FittingProblem(
+            {"a": Sum(0.2), "b": Sum(0.4)},
+            [Dataset(observed(), label=f"{m}_data", model=m, likelihood=likelihood) for m in "ab"],
+            seed=1,
+        )
+        for target in (first, second, both):
+            assert target.differentiable is True
+            short_runs(target)
+        first.models["model"].constants = (0.3,)  # another fit of the same problem object
+        short_runs(first)
+
+    def test_a_stack_of_constants_is_not_a_change(self, native: Native) -> None:
+        """The first evaluation says what may be passed, and one call may pass several."""
+        stack = native.asarray(np.array([0.1, 0.2, 0.3]))
+
+        class Layers(native.module.PortableModel):
+            def __init__(self, *, moving: bool) -> None:
+                super().__init__(GRID)
+                self.register_parameter(Parameter("norm", st.uniform(0.5, 1.0)))
+                self.moving = moving
+                self.layer = native.module.ForeignModel(level, output=GRID, parameters=[FIXED])
+
+            def _flux(self, grid: Any, context: Any) -> Any:
+                norm = context["norm"]
+                values = stack * native.cut(norm) if self.moving else stack
+                layers = native.vmap(lambda value: self.layer.foreign(grid, {"value": value}))
+                return norm * grid + layers(values).sum(0)
+
+        short_runs(problem(native, model=Layers(moving=False)))
+        moving = problem(native, model=Layers(moving=True))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(native.raised, match="has no derivative"):
+                NUTSEngine(moving).run(draws=10, warmup=10, chains=1)
+
+    def test_a_sampler_without_gradients_on_the_native_path_is_not_held(
+        self, native: Native
+    ) -> None:
+        if native.name != "jax":
+            pytest.skip("numpyro is a jax library")
+        target = problem(native, model=composite(native, FIXED, how="cut"))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            run = NumpyroEngine(target, method="sa").run(draws=20, warmup=20, chains=1)
+        assert np.isfinite(np.asarray(run["posterior"]["model.norm"])).all()
+        assert NumpyroEngine(target, method="barker").realisation.held_arguments is not None
+
+    @pytest.mark.parametrize("cut", [True, False], ids=["moving", "constant"])
+    def test_a_call_that_cannot_be_held_is_refused_before_the_fit(
+        self, native: Native, cut: bool
+    ) -> None:
+        """A helper compiled beforehand keeps its trace; another thread has no mark of its own.
+
+        Nothing can tell a constant from a moving value there, so both are refused.
+        """
+        target = problem(native, model=elsewhere(native, moving=cut))
+        assert target.differentiable is True
+        for engine in (NUTSEngine, VIEngine):
+            with pytest.raises(EngineError, match="cannot be checked") as caught:
+                engine(target)
+            said = str(caught.value)
+            assert "model.background.foreign" in said
+            assert "compiled with jit" in said
+            assert "another thread" in said
+            assert "capabilities=" in said
+            assert "prior family" not in said
+        with pytest.raises((EngineError, LoweringError), match="cannot be checked"):
+            optimise(target, method="map")
+        assert np.isfinite(target.log_prob([1.0]))
+        realise(target, gradient=False)
+
+    def test_beside_a_call_that_is_held_too(self, native: Native) -> None:
+        model = elsewhere(native, moving=True, directly=True)
+        with pytest.raises(EngineError, match="cannot be checked"):
+            NUTSEngine(problem(native, model=model))
+
+    def test_the_refusal_can_be_lifted_in_the_ways_it_names(self, native: Native) -> None:
+        constant = elsewhere(native, moving=False)
+        given = problem(native).capabilities
+        likelihood = Likelihood(GaussianFamily(), native.module.IndependentNoise())
+        data = Dataset(observed(), likelihood=likelihood)
+        NUTSEngine(FittingProblem(constant, [data], seed=1, capabilities=given))
+
+        checked = native.module.ForeignFunction(level, ["value"], fixed_arguments=True)
+        NUTSEngine(problem(native, model=elsewhere(native, moving=False, routine=checked)))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            moving = elsewhere(native, moving=True, routine=checked)
+            with pytest.raises((EngineError, *raised_by(native)), match="'value' changed"):
+                NUTSEngine(problem(native, model=moving)).run(draws=10, warmup=10, chains=1)
+
+    @pytest.mark.parametrize("engine", [NUTSEngine, VIEngine, BlackjaxEngine])
+    def test_a_density_compiled_and_traced_beforehand(self, native: Native, engine: Any) -> None:
+        if native.name != "jax":
+            pytest.skip("torch keeps no trace")
+        if engine is BlackjaxEngine:
+            pytest.importorskip("blackjax")
+        gain = native.module.CalibrationScale(FREE, label="gain")
+        target = problem(native, gain, model=composite(native, FIXED, how="cut"))
+        density = native.jit(native.module.lower_problem(target).log_prob_unconstrained)
+        density(native.asarray(np.zeros(2)))
+        with pytest.raises(EngineError, match="cannot be checked"):
+            engine(target, density=density)
+
+    def test_one_never_called_is_warned_about(self, native: Native) -> None:
+        """A model may keep several and use one, so this is not a refusal; nor is it silent."""
+        spare = composite(native, FIXED)
+        spare.spare = native.module.ForeignModel(level, output=GRID, parameters=[FIXED])
+        with pytest.warns(UserWarning, match="was not called when the density") as caught:
+            NUTSEngine(problem(native, model=spare))
+        said = [str(w.message) for w in caught if "was not called" in str(w.message)]
+        assert len(said) == 1
+        assert "model.spare.foreign" in said[0]
+        assert "model.background.foreign" not in said[0]
+
+    def test_constants_in_a_loop_are_refused_with_a_way_out(self, native: Native) -> None:
+        """``lax.scan`` repeats one call; a Python branch changes their order. Nothing moves."""
+        if native.name == "jax":
+            import jax
+
+            def background(model: Any, grid: Any, norm: Any) -> Any:
+                def add(total: Any, value: Any) -> Any:
+                    return total + model.background.foreign(grid, {"value": value}), 0.0
+
+                constants = native.asarray(np.array([0.1, 0.2, 0.3]))
+                return jax.lax.scan(add, native.asarray(np.zeros(4)), constants)[0]
+        else:
+
+            def background(model: Any, grid: Any, norm: Any) -> Any:
+                order = (0.2, 0.3) if float(native.cut(norm)) > 1.0 else (0.3, 0.2)
+                first, second = (model.background.foreign(grid, {"value": v}) for v in order)
+                return first + second
+
+        target = problem(native, model=summed(native, background))
+        if native.name == "jax":
+            with pytest.raises(EngineError) as caught:
+                NUTSEngine(target)
+            assert "Traceback" not in str(caught.value)
+            assert "prior family" not in str(caught.value)
+        else:
+            density = NUTSEngine(target).density
+            with pytest.raises(TransformationError) as caught:
+                for at in (-1.0, 1.0):
+                    density(native.asarray(np.full(1, at)))
+        said = str(caught.value)
+        assert "vmap" in said
+        assert "capabilities=" in said
+
+    @pytest.mark.parametrize("engine", [NUTSEngine, VIEngine, BlackjaxEngine])
+    def test_a_supplied_density_is_evaluated_at_the_reference_first(
+        self, native: Native, engine: Any
+    ) -> None:
+        """So the first gradient is not the one that the arguments are held to."""
+        if engine is BlackjaxEngine:
+            pytest.importorskip("blackjax")
+            if native.name != "jax":
+                pytest.skip("blackjax is a jax library")
+        gain = native.module.CalibrationScale(FREE, label="gain")
+        target = problem(native, gain, model=composite(native, FIXED, how="cut"))
+        lowered = native.module.lower_problem(target).log_prob_unconstrained
+        density = engine(target, density=lowered).density
+        with pytest.raises(native.raised, match="has no derivative"):
+            density(native.asarray(np.ones(2)))
+        with pytest.raises(EngineError, match="disagrees with the problem"):
+            engine(target, density=lambda y: lowered(y) + 1.0)
+
+    def test_one_the_walk_cannot_see_is_refused_in_words_of_its_own(self, native: Native) -> None:
+        routines = {"level": native.module.ForeignFunction(level, ["value"])}
+
+        def background(model: Any, grid: Any, norm: Any) -> Any:
+            return BLIND["level"](grid, {"value": native.cut(norm)})
+
+        BLIND.update(routines)
+        target = problem(native, model=summed(native, background))
+        assert target.differentiable is True, "the walk does not see it"
+        density = NUTSEngine(target).density
+        with pytest.raises(native.raised, match="was not found in any of its pieces") as caught:
+            density(native.asarray(np.ones(1)))
+        assert "belongs to a ForeignModel" not in str(caught.value)
 
     @pytest.mark.parametrize("fixed", [True, False])
     def test_a_derived_parameter_varies_if_what_it_is_made_of_does(
@@ -451,6 +756,30 @@ def test_a_default_that_was_replaced_does_not_refuse_the_problem(native: Native)
         own = base(FREE, label="gain")
         own.routine = replacement
         assert problem(native, own).differentiable is True
+
+
+def test_an_override_under_a_decorator_does_not_hide_what_it_calls(native: Native) -> None:
+    def logged(method: Any) -> Any:
+        @functools.wraps(method)
+        def inner(*args: Any) -> Any:
+            return method(*args)
+
+        return inner
+
+    bare = native.module.ForeignFunction(level, ["value"])
+
+    class Base(native.module.CalibrationScale):
+        def apply_flux(self, flux: Any, grid: Any, values: Any) -> Any:
+            return flux * bare(grid, {"value": 1.0}), grid
+
+    class Logged(Base):
+        @logged
+        def apply_flux(self, flux: Any, grid: Any, values: Any) -> Any:
+            return super().apply_flux(flux, grid, values)
+
+    target = problem(native, Logged(FREE, label="gain"))
+    assert target.differentiable is False
+    assert list(target.underivable_functions) == ["default.instrument.gain.apply_flux.bare"]
 
 
 def test_a_registry_or_a_project_does_not_spread_the_flag(native: Native) -> None:

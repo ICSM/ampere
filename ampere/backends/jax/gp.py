@@ -153,7 +153,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -168,6 +168,18 @@ from ampere.core import Matern52 as _CoreMatern52
 from ampere.core import RotationTerm as _CoreRotationTerm
 from ampere.core import SpectralMixture as _CoreSpectralMixture
 from ampere.core import SquaredExponential as _CoreSquaredExponential
+from ampere.core.efgp import EquispacedFourierGP as _CoreEquispacedFourierGP
+from ampere.core.efgp import (
+    DENSITY_REFUSAL,
+    FourierGrid,
+    RealFourierLayout,
+    axis_waves,
+    real_basis,
+    real_layout,
+    real_normal_matrix,
+    real_projection,
+    real_root_weights,
+)
 from ampere.core.exceptions import LikelihoodError
 from ampere.core.hsgp import (
     DEFAULT_BASIS_SIZE,
@@ -180,7 +192,12 @@ from ampere.core.hsgp import (
     normalise_counts,
     spectral_values,
 )
-from ampere.core.kernels import lookup_quasiseparable_term, refuse_warped_composite
+from ampere.core.kernels import (
+    _as_points,
+    _check_finite,
+    lookup_quasiseparable_term,
+    refuse_warped_composite,
+)
 from ampere.core.likelihood import attach_fixed_covariance, fixed_covariance_of
 
 from ._config import BACKEND, require_x64
@@ -191,6 +208,7 @@ __all__ = [
     "DEVICE",
     "SHO",
     "DenseGP",
+    "EquispacedFourierGP",
     "HilbertSpaceGP",
     "JaxOps",
     "Matern12",
@@ -1966,5 +1984,334 @@ class HilbertSpaceGP(GPSolver):
             raise LikelihoodError(
                 "the reduced-rank whitening f = Phi diag(sqrt(S)) z is not finite. The usual "
                 "cause is a kernel amplitude large enough that amplitude**2 overflows float64."
+            )
+        return np.asarray(realised)
+
+
+# ---------------------------------------------------------------------------
+# The equispaced-Fourier solve (W5.6's prototype, shipped at W8.7)
+# ---------------------------------------------------------------------------
+
+
+class _FourierSolve(NamedTuple):
+    """One hyperparameter setting's normal equations, factorised."""
+
+    grid: FourierGrid
+    layout: RealFourierLayout
+    ops: JaxOps
+    points: jax.Array
+    waves: list[tuple[jax.Array, jax.Array]]
+    root: jax.Array
+    diagonal: jax.Array
+    lower: jax.Array
+
+
+@dataclasses.dataclass(frozen=True)
+class EquispacedFourierGP(_CoreEquispacedFourierGP):
+    r"""Approximate ``O(N 2^d m + m³)`` on an equispaced Fourier grid, in ``jax.numpy``.
+
+    The jax twin of :class:`ampere.core.EquispacedFourierGP`: the same
+    declaration (inherited, so the spec hash agrees field for field), the same
+    grid, the same represented covariance, with the traced surfaces
+    :mod:`ampere.backends.jax.problem` composes. The normal matrix is read from
+    its Toeplitz generator, so the ``(N, m)`` block of features is never formed
+    for the likelihood, and the arrays that are as long as the data carry no
+    hyperparameter: under :func:`jax.vmap` one copy serves the whole batch.
+
+    One thing is arranged differently from the reference path, and changes no
+    number beyond rounding: the normal equations are solved in the **real**
+    cosine/sine columns of :func:`~ampere.core.efgp.real_features` rather than
+    in the complex exponentials (:class:`~ampere.core.efgp.RealFourierLayout`
+    says why the two are the same). The log-determinant is an exact Cholesky,
+    never a stochastic estimate.
+
+    The grid is computed in **numpy** from concrete coordinates, as
+    :class:`HilbertSpaceGP`'s box is and with the same consequence: it survives
+    ``jit`` and ``vmap`` over parameters, not a ``vmap`` over coordinates.
+
+    ``precision`` is the dtype the normal matrix is factorised in; the sums
+    over the data that build it stay in float64 either way. **float32 is
+    for modest signal-to-noise.** It keeps three to five digits of the
+    log-likelihood, and small uncertainties make that number large: at a noise of
+    about a thousandth of the amplitude it was wrong by 39 nats in 353 000, without
+    raising.
+    """
+
+    precision: dataclasses.InitVar[str] = "float64"
+    device: dataclasses.InitVar[Any] = DEVICE
+
+    BACKEND: ClassVar[str] = BACKEND
+    DIFFERENTIABLE: ClassVar[bool] = True
+    BATCHABLE: ClassVar[bool] = True
+    DEVICE: ClassVar[str] = DEVICE
+
+    def __post_init__(self, precision: str, device: Any) -> None:
+        require_x64("the jax equispaced-Fourier GP solver")
+        super().__post_init__()
+        object.__setattr__(self, "_dtype", _solve_dtype(precision, self.NAME))
+        object.__setattr__(self, "_precision", str(precision))
+        resolved = resolve_device(device, self.NAME)
+        object.__setattr__(self, "_device", resolved)
+        object.__setattr__(self, "DEVICE", device_flag(device, resolved))
+
+    # -- declarations -------------------------------------------------------
+
+    @property
+    def precision_name(self) -> str:
+        """``"float64"`` or ``"float32"``: which precision this solve runs in."""
+        return str(getattr(self, "_precision", "float64"))
+
+    @property
+    def dtype(self) -> Any:
+        """The jax dtype the normal matrix is factorised in."""
+        return getattr(self, "_dtype", jnp.float64)
+
+    def place(self, array: Any) -> jax.Array:
+        """*array* on this solver's device, as its solve dtype."""
+        return place_on(jnp.asarray(array, dtype=self.dtype), getattr(self, "_device", None))
+
+    def provenance_config(self) -> Mapping[str, Any]:
+        """The approximation, and how this backend computed it, as :class:`HilbertSpaceGP`'s."""
+        return {
+            "library": "jax",
+            **super().provenance_config(),
+            "dtype": self.precision_name,
+            "device": self.DEVICE,
+            "x64_policy_opt_out": self.precision_name != "float64",
+        }
+
+    # -- internals ----------------------------------------------------------
+
+    def _data_grid(self, kernel: Kernel, coordinates: Any) -> FourierGrid:
+        """The frequency grid, in numpy, from the *raw* coordinates.
+
+        For :meth:`HilbertSpaceGP._basis`'s reason: a ``jnp`` operation on a
+        closed-over constant inside a trace returns a tracer, which numpy
+        refuses, while the concrete array itself converts.
+        """
+        block = np.asarray(coordinates, dtype=np.float64)
+        return self._grid(kernel, block[:, None] if block.ndim == 1 else block)
+
+    def _factorised(
+        self, kernel: Kernel, coordinates: Any, variance: Any, values: Mapping[str, Any]
+    ) -> _FourierSolve:
+        """Everything the likelihood needs. **NaN** in ``lower`` where it is not definite."""
+        ops = JaxOps(getattr(self, "_device", None))
+        grid = self._data_grid(kernel, coordinates)
+        layout = real_layout(self.counts)
+        points = ops.scalar(kernel.select(_points(coordinates)))
+        waves = axis_waves(grid, points, ops)
+        root = real_root_weights(kernel, grid, layout, values, ops)
+        diagonal = ops.scalar(variance) + self.jitter**2
+        normal = real_normal_matrix(layout, waves, 1.0 / diagonal, ops)
+        capacitance = jnp.eye(grid.size) + normal * root[:, None] * root[None, :]
+        lower = jnp.linalg.cholesky(self.place(capacitance))
+        return _FourierSolve(grid, layout, ops, points, waves, root, diagonal, lower)
+
+    def _projected(self, solve: _FourierSolve, residuals: jax.Array) -> jax.Array:
+        r"""``Psi^T D^-1 r``, always ``(m, k)``, in the solve's dtype."""
+        block = residuals[:, None] if jnp.ndim(residuals) == 1 else residuals
+        weighted = block / solve.diagonal[:, None]
+        columns = [
+            real_projection(solve.layout, solve.waves, weighted[:, column], solve.ops)
+            for column in range(int(block.shape[1]))
+        ]
+        return self.place(solve.root[:, None] * jnp.stack(columns, axis=-1))
+
+    def _basis_rows(self, solve: _FourierSolve, points: jax.Array) -> jax.Array:
+        """The real features at *points*, ``(n, m)``. Callers chunk."""
+        return self.place(
+            real_basis(solve.grid, solve.layout, points, solve.ops) * solve.root[None, :]
+        )
+
+    def _refuse(self, solve: _FourierSolve) -> None:
+        """The contract path's guard: a :class:`LikelihoodError` where jax gives NaN."""
+        if not bool(jnp.all(jnp.isfinite(solve.root))):
+            raise LikelihoodError(DENSITY_REFUSAL)
+        diagonal = solve.diagonal
+        if not bool(jnp.all(jnp.isfinite(diagonal)) & jnp.all(diagonal > 0.0)):
+            raise LikelihoodError(
+                f"{self.NAME} needs a strictly positive noise diagonal: the Woodbury identity it "
+                f"solves by inverts diag(sigma^2 + jitter^2) directly, so a zero uncertainty is a "
+                f"division by zero rather than an ill-conditioned matrix. Pass "
+                f"{self.NAME}(jitter=...), or use DenseGP."
+            )
+        if not bool(jnp.all(jnp.isfinite(solve.lower))):
+            raise LikelihoodError(
+                "the equispaced-Fourier normal matrix I + Psi^T D^-1 Psi is not positive "
+                "definite, so the Woodbury solve failed (jax reports this as NaN rather than by "
+                "raising). It is positive definite for every admissible hyperparameter, so this "
+                "is a numerical rather than a structural failure: reduce basis_size, or raise "
+                "the jitter."
+            )
+
+    @staticmethod
+    def _residuals(solve: _FourierSolve, residual: Any) -> jax.Array:
+        """The contract surface's right-hand side: finite, or refused as the reference does."""
+        _check_finite(np.asarray(residual, dtype=np.float64), "residuals")
+        return solve.ops.scalar(residual)
+
+    def _value(self, solve: _FourierSolve, residuals: jax.Array) -> jax.Array:
+        whitened = jsl.solve_triangular(solve.lower, self._projected(solve, residuals), lower=True)
+        divisor = solve.diagonal if jnp.ndim(residuals) == 1 else solve.diagonal[:, None]
+        quadratic = jnp.sum(residuals * residuals / divisor) - jnp.sum(whitened * whitened)
+        log_determinant = jnp.sum(jnp.log(solve.diagonal)) + 2.0 * jnp.sum(
+            jnp.log(jnp.diag(solve.lower))
+        )
+        return jnp.asarray(
+            -0.5 * (quadratic + _columns(residuals) * log_determinant + residuals.size * _LOG_2PI),
+            dtype=jnp.float64,
+        )
+
+    # -- the native, traced surface -----------------------------------------
+
+    def log_marginal_likelihood_jax(
+        self,
+        kernel: Kernel,
+        coordinates: Any,
+        residual: Any,
+        variance: Any,
+        values: Mapping[str, Any],
+    ) -> jax.Array:
+        """The marginal likelihood of the quadrature, as a traceable jax scalar.
+
+        ``-inf`` where the contract surface raises, computed with
+        :func:`jax.numpy.where`, as every solver here does.
+        """
+        solve = self._factorised(kernel, coordinates, variance, values)
+        value = self._value(solve, solve.ops.scalar(residual))
+        admissible = jnp.all(solve.diagonal > 0.0) & jnp.isfinite(value)
+        return jnp.where(admissible, value, -jnp.inf)
+
+    def latent_transform_jax(
+        self,
+        kernel: Kernel,
+        coordinates: Any,
+        whitened: Any,
+        values: Mapping[str, Any],
+        *,
+        jitter: float = 1e-10,
+    ) -> jax.Array:
+        r"""``f = Psi z`` as a traceable, differentiable jax array.
+
+        In :func:`~ampere.core.efgp.real_features`' column order, so a whitened
+        vector means the same draw on every backend. ``jitter`` is unused, as in
+        :class:`HilbertSpaceGP`: there is no factorisation here to stabilise.
+        """
+        del jitter
+        ops = JaxOps(getattr(self, "_device", None))
+        grid = self._data_grid(kernel, coordinates)
+        layout = real_layout(self.counts)
+        root = real_root_weights(kernel, grid, layout, values, ops)
+        features = real_basis(grid, layout, ops.scalar(kernel.select(_points(coordinates))), ops)
+        draws = jnp.asarray(whitened, dtype=jnp.float64)
+        return features @ (root * draws if draws.ndim == 1 else root[:, None] * draws)
+
+    # -- the contract surface -----------------------------------------------
+
+    def log_marginal_likelihood(
+        self,
+        kernel: Kernel,
+        coordinates: Any,
+        residual: Any,
+        variance: Any,
+        values: Mapping[str, Any],
+    ) -> float:
+        solve = self._factorised(kernel, coordinates, variance, values)
+        self._refuse(solve)
+        return float(self._value(solve, self._residuals(solve, residual)))
+
+    def conditional_loo(
+        self,
+        kernel: Kernel,
+        coordinates: Any,
+        residual: Any,
+        variance: Any,
+        values: Mapping[str, Any],
+    ) -> np.ndarray:
+        """Sundararajan & Keerthi from the Woodbury diagonal. See the core solver."""
+        solve = self._factorised(kernel, coordinates, variance, values)
+        self._refuse(solve)
+        residuals = self._residuals(solve, residual)
+        rows, columns = int(residuals.shape[0]), _columns(residuals)
+        coefficients = jsl.cho_solve((solve.lower, True), self._projected(solve, residuals))
+        block = jnp.reshape(residuals, (rows, columns))
+        terms = []
+        step = self._chunk(rows, solve.grid.size)
+        for start in range(0, rows, step):
+            part = slice(start, start + step)
+            diagonal = solve.diagonal[part]
+            features = self._basis_rows(solve, solve.points[part])
+            alpha = (block[part] - features @ coefficients) / diagonal[:, None]
+            triangular = jsl.solve_triangular(
+                solve.lower, features.T / diagonal[None, :], lower=True
+            )
+            precision = 1.0 / diagonal - jnp.sum(triangular * triangular, axis=0)
+            terms.append(
+                columns * (0.5 * jnp.log(precision) - 0.5 * _LOG_2PI)
+                - jnp.sum(alpha * alpha, axis=1) / (2.0 * precision)
+            )
+        return np.asarray(jnp.concatenate(terms), dtype=np.float64)
+
+    def condition(
+        self,
+        kernel: Kernel,
+        coordinates: Any,
+        residual: Any,
+        variance: Any,
+        values: Mapping[str, Any],
+        at: Any = None,
+    ) -> GPConditional:
+        r"""The posterior of the rank-``m`` process. See the core solver.
+
+        The mean's coefficients are ``M^-1 Psi^T D^-1 r``: ``Psi^T (K + D)^-1 r``
+        is that same vector, by one more turn of the Woodbury identity.
+        """
+        solve = self._factorised(kernel, coordinates, variance, values)
+        self._refuse(solve)
+        residuals = self._residuals(solve, residual)
+        coefficients = jsl.cho_solve((solve.lower, True), self._projected(solve, residuals))
+        if at is None:
+            target = solve.points
+        else:
+            axes = int(_points(coordinates).shape[1])
+            block = _as_points(at, "conditioning grid", dimensions=axes)
+            target = solve.ops.scalar(kernel.select(block))
+        rows = int(target.shape[0])
+        means, variances = [], []
+        step = self._chunk(rows, solve.grid.size)
+        for start in range(0, rows, step):
+            features = self._basis_rows(solve, target[start : start + step])
+            means.append(features @ coefficients)
+            triangular = jsl.solve_triangular(solve.lower, features.T, lower=True)
+            variances.append(jnp.sum(triangular * triangular, axis=0))
+        mean = jnp.concatenate(means)
+        return GPConditional(
+            mean=np.asarray(mean[:, 0] if residuals.ndim == 1 else mean, dtype=np.float64),
+            variance=np.asarray(jnp.concatenate(variances), dtype=np.float64),
+        )
+
+    def latent_transform(
+        self,
+        kernel: Kernel,
+        coordinates: Any,
+        whitened: Any,
+        values: Mapping[str, Any],
+        *,
+        jitter: float = 1e-10,
+    ) -> np.ndarray:
+        """``f = Psi z`` — the contract surface, so it raises where the traced one does not."""
+        expected = self.latent_size(kernel, 0)
+        if int(np.shape(whitened)[0]) != expected:
+            raise LikelihoodError(
+                f"{self.NAME} whitens {expected} Fourier coefficient(s), but it was handed "
+                f"{int(np.shape(whitened)[0])} whitened value(s). This solver's latent block is "
+                f"the grid size m, not the sample count — see GPSolver.latent_size."
+            )
+        realised = self.latent_transform_jax(kernel, coordinates, whitened, values, jitter=jitter)
+        if not bool(jnp.all(jnp.isfinite(realised))):
+            raise LikelihoodError(
+                "the equispaced-Fourier whitening f = Psi z is not finite. The usual cause is a "
+                "kernel amplitude large enough that amplitude**2 overflows float64."
             )
         return np.asarray(realised)

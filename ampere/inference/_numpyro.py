@@ -224,7 +224,7 @@ class NumpyroEngine(Engine):
             )
             self._require("jaxns", None, note=why, command=command)
         try:
-            self.realisation: Realisation = realise(problem)
+            self.realisation: Realisation = realise(problem, gradient=self.OFFERS_GRADIENTS)
         except LoweringError as error:
             raise EngineError(
                 f"{self.NAME} could not obtain a jax density for this problem: {error}"

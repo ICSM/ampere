@@ -202,6 +202,9 @@ class SolverKind(enum.StrEnum):
     #: fixed number. ``ConformanceBackend.gp_solver`` takes ``basis_size`` and
     #: ``boundary_factor`` for this kind and ignores them for the other two.
     HILBERT = "hilbert"
+    #: W8.7's second reduced-rank spectral solver, ``EquispacedFourierGP``: the
+    #: same comparison class and the same two keywords, with odd per-axis counts.
+    FOURIER = "fourier"
 
 
 class KernelFamily(enum.StrEnum):
@@ -777,11 +780,11 @@ class ConformanceBackend(Protocol):
 
         **W5.4** adds the two keywords, which describe the *approximation* and
         so mean nothing to the two exact kinds: a backend ignores them unless
-        *kind* is :attr:`SolverKind.HILBERT`. They are on this one method
-        rather than on a second one because the convergence rows ask for the
-        same solver at four basis sizes, and a row that had to know which
-        method to call for which kind would be naming solvers rather than
-        kinds.
+        *kind* is :attr:`SolverKind.HILBERT` or :attr:`SolverKind.FOURIER`.
+        They are on this one method rather than on a second one because the
+        convergence rows ask for the same solver at four basis sizes, and a row
+        that had to know which method to call for which kind would be naming
+        solvers rather than kinds.
         """
 
     def independent_noise(self) -> NoiseModel:

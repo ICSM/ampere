@@ -72,6 +72,7 @@ from ampere.backends.reference.models import _SpectralModel
 from ampere.core import (
     SHO,
     DenseGP,
+    EquispacedFourierGP,
     HilbertSpaceGP,
     FixedCovarianceNoise,
     GaussianProcessNoise,
@@ -415,7 +416,9 @@ class ReferenceBackend:
         # W2.3 filled the quasiseparable slot in with celerite2 (an exact
         # rank-2 representation of Matern-3/2, not celerite2's eps
         # approximation), so the DenseGP<->QuasisepGP agreement rows run.
-        solvers=frozenset({SolverKind.DENSE, SolverKind.QUASISEP, SolverKind.HILBERT}),
+        solvers=frozenset(
+            {SolverKind.DENSE, SolverKind.QUASISEP, SolverKind.HILBERT, SolverKind.FOURIER}
+        ),
         # W4.1: this is the only backend with an interferometric vocabulary
         # until W4.3 writes the native twins, so every interferometric row
         # skips elsewhere with a reason naming that.
@@ -455,6 +458,8 @@ class ReferenceBackend:
             return DenseGP()
         if kind is SolverKind.HILBERT:
             return HilbertSpaceGP(basis_size=basis_size, boundary_factor=boundary_factor)
+        if kind is SolverKind.FOURIER:
+            return EquispacedFourierGP(basis_size=basis_size, boundary_factor=boundary_factor)
         return QuasisepGP()
 
     def independent_noise(self) -> NoiseModel:
