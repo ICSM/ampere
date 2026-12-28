@@ -512,7 +512,9 @@ def residual_whiteness(
     available = [base_label(str(name), component) for name in group.data_vars]
     label = _one_dataset(available, dataset, RESIDUALS_GROUP)
     variable = component_variable(label, component)
-    axis, coordinates = coordinate_of(group, variable, coordinate=coordinate, group=RESIDUALS_GROUP)
+    axis, coordinates = coordinate_of(
+        group, variable, coordinate=coordinate, group=RESIDUALS_GROUP, keyword="dataset"
+    )
     values = np.asarray(group[variable].values, dtype=float)
     flat = values.reshape(-1, values.shape[-1])
     scored = flat[np.any(np.isfinite(flat), axis=1)]
@@ -949,7 +951,11 @@ def gp_localisation_score(
     label = _one_dataset(available, dataset, GP_LOCALISATION_GROUP)
     stored = component_variable(label, component)
     _, coordinates = coordinate_of(
-        group, f"{stored}_mean", coordinate=coordinate, group=GP_LOCALISATION_GROUP
+        group,
+        f"{stored}_mean",
+        coordinate=coordinate,
+        group=GP_LOCALISATION_GROUP,
+        keyword="dataset",
     )
     means = np.asarray(group[f"{stored}_mean"].values, dtype=float)
     variances = np.asarray(group[f"{stored}_variance"].values, dtype=float)
