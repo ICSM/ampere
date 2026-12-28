@@ -730,8 +730,9 @@ def _draw_marginal(panel: Any, values: np.ndarray, *, combined: bool) -> None:
             finite,
             bins=min(30, max(5, finite.size // 4)),
             histtype="step",
-            # ``hist`` takes only the colour from the axes' cycle.
-            linestyle=_p.SERIES_LINESTYLES[index % len(_p.SERIES_LINESTYLES)],
+            # By chain, as the trace is, so an empty chain moves neither.
+            color=_p.series_colour(index),
+            linestyle=_p.series_linestyle(index),
             density=True,
             label=None if combined else f"chain {index}",
         )
@@ -743,12 +744,17 @@ def _draw_marginal(panel: Any, values: np.ndarray, *, combined: bool) -> None:
 def _draw_trace(panel: Any, values: np.ndarray, *, combined: bool, **kwargs: Any) -> None:
     """The trace itself: one line per chain, NaN left as a break."""
     style = {"linewidth": 0.8, **kwargs}
+    # Solid: a gap in this panel means rejected draws, which dashes would mimic.
+    if "ls" not in style:
+        style.setdefault("linestyle", "-")
+    coloured = "color" in style or "c" in style
     if combined:
         panel.plot(np.arange(values.size), values.ravel(), **style)
         return
     draws = np.arange(values.shape[1])
     for chain in range(values.shape[0]):
-        panel.plot(draws, values[chain], **style)
+        own = {} if coloured else {"color": _p.series_colour(chain)}
+        panel.plot(draws, values[chain], **own, **style)
 
 
 # ---------------------------------------------------------------------------
@@ -1414,7 +1420,9 @@ def plot_anomaly_score(
     figure, axes = _p.new_axes(ax)
     panel = axes[0]
     line = panel.plot(coordinates, drawn, linewidth=1.2, **kwargs)[0]
+    _p.style_series(panel, line, kwargs)
     fill = panel.fill_between(coordinates, 0.0, np.nan_to_num(drawn), alpha=0.25)
+    fill.set_facecolor(line.get_color())
     on_axes = _p.register_score(panel, score.provenance, [line, fill])
     provenances = _p.distinct_provenances(on_axes)
     forced = len(provenances) > 1
@@ -1776,7 +1784,10 @@ def plot_coverage(
         [0.0, 1.0], [0.0, 1.0], color="0.5", linestyle="--", linewidth=0.9, label="calibrated"
     )
     for position in positions:
-        panel.plot(levels, coverage[:, position], marker=".", label=labels[position], **kwargs)
+        line = panel.plot(
+            levels, coverage[:, position], marker=".", label=labels[position], **kwargs
+        )[0]
+        _p.style_series(panel, line, kwargs)
         for quoted in (0.68, 0.95):
             value = float(np.interp(quoted, levels, coverage[:, position]))
             _p.attach_metadata(

@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import weakref
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import astropy.units as u
@@ -118,23 +118,53 @@ def require_corner() -> Any:
 
 
 #: The series colours and line styles of the library's plots (W8.13): the Okabe
-#: and Ito colour-vision-safe hues (yellow left out for its contrast on white,
-#: black left to the observed data and the reference lines), each paired with its
-#: own line style so that series stay apart without colour.
-SERIES_COLOURS = ("#0072B2", "#E69F00", "#CC79A7", "#D55E00", "#56B4E9", "#009E73")
-SERIES_LINESTYLES: tuple[Any, ...] = ("-", "--", "-.", ":", (0, (5, 1)), (0, (3, 1, 1, 1)))
+#: and Ito colour-vision-safe hues, with orange and bluish green darkened so that
+#: the six differ in greyscale too (yellow and black are left out, black being
+#: the colour of observed data and reference lines). Sky blue is kept although
+#: its contrast on white is only 2.3:1. Six colours and five line styles have
+#: coprime lengths, so series i takes colour i mod 6 and style i mod 5 and the
+#: first thirty pairs are all different; series thirty-one repeats series one.
+SERIES_COLOURS = ("#0072B2", "#7A4A00", "#CC79A7", "#D55E00", "#56B4E9", "#005435")
+SERIES_LINESTYLES: tuple[Any, ...] = ("-", "--", "-.", ":", (0, (3, 1, 1, 1, 1, 1)))
+
+#: Marks an artist as one of ampere's series, for counting those on an axes.
+_SERIES_ATTRIBUTE = "_ampere_series"
+
+
+def series_colour(index: int) -> str:
+    """The colour of series *index*."""
+    return SERIES_COLOURS[index % len(SERIES_COLOURS)]
+
+
+def series_linestyle(index: int) -> Any:
+    """The line style of series *index*."""
+    return SERIES_LINESTYLES[index % len(SERIES_LINESTYLES)]
+
+
+def style_series(panel: Any, line: Any, keywords: Mapping[str, Any]) -> None:
+    """Restyle *line* as the next of ampere's series on *panel*.
+
+    The line is styled after it has been drawn, so the axes' property cycle,
+    which may be the caller's own, is left alone and advances exactly as it
+    would have without this. A colour or line style in *keywords* wins.
+    """
+    index = sum(getattr(other, _SERIES_ATTRIBUTE, False) for other in panel.get_lines())
+    if "color" not in keywords and "c" not in keywords:
+        line.set_color(series_colour(index))
+    if "linestyle" not in keywords and "ls" not in keywords:
+        line.set_linestyle(series_linestyle(index))
+    setattr(line, _SERIES_ATTRIBUTE, True)
 
 
 def use_series_cycle(panel: Any) -> None:
-    """Give *panel* the series cycle, once, so that overlaid calls keep advancing it."""
-    if getattr(panel, "_ampere_series_cycle", False):
-        return
+    """Give *panel*, an axes of ampere's own figure, the series cycle."""
     from cycler import cycler
 
+    pairs = range(len(SERIES_COLOURS) * len(SERIES_LINESTYLES))
     panel.set_prop_cycle(
-        cycler(color=list(SERIES_COLOURS)) + cycler(linestyle=list(SERIES_LINESTYLES))
+        cycler(color=[series_colour(i) for i in pairs])
+        + cycler(linestyle=[series_linestyle(i) for i in pairs])
     )
-    panel._ampere_series_cycle = True
 
 
 def new_axes(ax: Any = None, *, nrows: int = 1, size: tuple[float, float] = (8.0, 3.0)) -> Any:
@@ -152,7 +182,6 @@ def new_axes(ax: Any = None, *, nrows: int = 1, size: tuple[float, float] = (8.0
                 f"this plot draws {nrows} panels, so it cannot be given a single ax=; let it "
                 f"create its own figure, or ask for the panels you want individually."
             )
-        use_series_cycle(ax)
         return ax.get_figure(), np.array([ax], dtype=object)
     figure, axes = pyplot.subplots(nrows=nrows, figsize=(size[0], size[1] * nrows), squeeze=False)
     for panel in axes.flat:

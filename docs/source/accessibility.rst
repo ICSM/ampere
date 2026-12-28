@@ -191,6 +191,9 @@ What fails or is limited
   content before the sidebar, so reaching search by keyboard takes every
   link on the page first. This is a property of alabaster; the site does not
   override its templates.
+* **Library figures distinguish thirty series, then repeat.** Trace lines
+  differ by colour only, six at a time; the marginal panel adds the line style.
+  Details are on the results API page.
 * **Heading permalinks cannot be reached by keyboard** (they are hidden
   until the pointer is over the heading, and their colour is below 3:1).
   They duplicate the table of contents, so nothing is lost, and they were

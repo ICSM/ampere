@@ -7,9 +7,11 @@ can do with each release, not which pull requests made it.
 Unreleased
 ----------
 
-* **The plots are safe for colour-vision deficiency.** Series are drawn in the
-  Okabe and Ito colours, each with its own line style, instead of matplotlib's
-  default cycle; pass ``color=`` or ``linestyle=`` to override.
+* **The plots' series can be told apart with a colour-vision deficiency.** They
+  take colours based on the Okabe and Ito set and, outside the trace panel, a
+  line style each: thirty distinct pairs. Pass ``color=`` or ``linestyle=`` to
+  override; in ``plot_coverage`` and ``plot_anomaly_score`` a ``color=`` given
+  without ``linestyle=`` no longer implies a solid line.
 * **The PHOENIX example's emulator was retrained and its flux constant
   corrected.** ``examples/phoenix_star`` and ``examples/star_disc`` now give
   :math:`F_\nu` ten times fainter than before (the old conversion constant was
