@@ -12,6 +12,7 @@ import enum
 import functools
 import json
 import operator
+import queue
 import os
 import subprocess
 import sys
@@ -25,6 +26,7 @@ from typing import Any, ClassVar
 
 import astropy.units as u
 import numpy as np
+import pandas as pd
 import pytest
 import scipy.stats as st
 
@@ -43,11 +45,19 @@ from ampere.core import (
     RotationCoupling,
     Spectrum,
 )
-from ampere.core.foreign import held_foreign_functions, underivable_functions
+from ampere.core import foreign
+from ampere.core.foreign import (
+    held_foreign_functions,
+    model_foreign_functions,
+    underivable_functions,
+)
 from ampere.core.likelihood import DenseGP
 from ampere.results import artefact_key, provenance_attrs
 
 GRID = np.array([1.0, 2.0, 4.0])
+#: Where some projects keep their routines.
+REGISTRY: dict[str, Any] = {}
+REGISTRY_OBJECT: Any = types.SimpleNamespace()
 
 
 # -- the holdings ------------------------------------------------------------------
@@ -227,6 +237,10 @@ SEEN: dict[str, tuple[Callable[[Any], Any], str]] = {
     "attribute of text": (lambda r: with_attribute(str, r), "held.routine"),
     "attribute of a number": (lambda r: with_attribute(int, r), "held.routine"),
     "thread's own attributes": (lambda r: with_attribute(threading.local, r), "held.routine"),
+    "attribute of a thread-local subclass": (
+        lambda r: with_attribute(type("Local", (threading.local,), {}), r),
+        "held.routine",
+    ),
     "dataclass": (Record, "held.routine"),
     "named tuple": (lambda r: Pair("line", r), "held.1"),
     "closure": (closure, "held.routine"),
@@ -289,11 +303,33 @@ def named_only_where_it_is_made(routine: Any) -> Any:
     return Holder()
 
 
+def in_a_simple_queue(routine: Any) -> Any:
+    kept: Any = queue.SimpleQueue()
+    kept.put(routine)
+    return kept
+
+
+def through_a_global_mapping(routine: Any) -> Any:
+    REGISTRY["line"] = routine
+    return lambda grid: REGISTRY["line"](grid, {"norm": 1.0})
+
+
+def through_a_global_helper(routine: Any) -> Any:
+    REGISTRY_OBJECT.line = routine
+    return lambda grid: REGISTRY_OBJECT.line(grid, {"norm": 1.0})
+
+
 #: Holdings no walk over the piece's own objects reaches.
 NOT_SEEN: dict[str, Callable[[Any], Any]] = {
     "weak reference": weakref.ref,
     "generator": lambda r: (item for item in [r]),
     "compiled object": lambda r: map(r, []),
+    "table of objects": lambda r: pd.Series([r], dtype=object),
+    "argument of an exception": ValueError,
+    "slice": lambda r: slice(r),
+    "compiled queue": in_a_simple_queue,
+    "global mapping": through_a_global_mapping,
+    "global helper object": through_a_global_helper,
     "made on request by a mapping": lambda r: MadeOnRequest(),
     "attribute of an array": on_an_array,
     "field of a structured array": in_a_structured_array,
@@ -1042,6 +1078,47 @@ def test_swapping_a_routine_that_is_seen_moves_the_keys(place: str, how: str) ->
 @pytest.mark.parametrize("place", sorted(set(PLACES) - {"model", "step", "noise"}))
 def test_so_does_one_in_every_other_piece(place: str) -> None:
     moved(place, Helper, "held.routine")
+
+
+def test_two_direct_holdings_whose_names_read_the_same_are_both_kept() -> None:
+    """W8.0 kept one of them, so the other could be swapped and no hash moved."""
+    clashing = Body({"b": routine(double)})
+    clashing.__dict__["held.b"] = routine(triple)
+    for model in (Body({"1": routine(double), 1: routine(triple)}), clashing):
+        found = model_foreign_functions(model)
+        assert {function.fn for function in found.values()} == {double, triple}
+        assert len(found) == 2
+
+
+def test_a_record_makes_each_walk_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    problem = composed("model", Helper(routine()))
+    walked: list[tuple[str, ...]] = []
+    walk = foreign._walk_now
+
+    def counted(roots: Mapping[str, object], **kwargs: Any) -> Any:
+        walked.append(tuple(f"{name} {id(root)}" for name, root in roots.items()))
+        return walk(roots, **kwargs)
+
+    monkeypatch.setattr(foreign, "_walk_now", counted)
+    provenance_attrs(problem)
+    assert len(walked) == len(set(walked)) > 0
+    before = len(walked)
+    provenance_attrs(problem)  # nothing is remembered from one record to the next
+    assert len(walked) == 2 * before
+
+
+def test_a_model_s_attribute_that_will_not_say_its_class_is_not_reported() -> None:
+    """The walk looks into it all the same; only a mapping's items are then unread."""
+    held = type("A", (Helper,), {})(routine())
+    model = Body(held)  # which asks for the class itself, of what is assigned
+    type(held).__class__ = property(refuse)  # type: ignore[assignment]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert list(model_foreign_functions(model)) == ["held.routine"]
+    model = Body(HOSTILE["mapping that cannot be read"]())
+    type(model.held).__getattribute__ = refuse  # type: ignore[method-assign,assignment]
+    with pytest.warns(UserWarning, match="could not look"):
+        assert model_foreign_functions(model) == {}
 
 
 def test_an_evaluation_does_not_move_the_keys() -> None:
