@@ -2242,7 +2242,8 @@ LONG_SPECTRUM_SIZE = 240
 #: A 14 x 14 image two length scales across, in the plane's own coordinate. Its
 #: kernel is Matérn-5/2, as a PSF-smoothed field is, and its box is three data
 #: half-ranges, as the 2-D row above: at a factor of two ``HilbertSpaceGP``'s error
-#: stops falling at half a nat, which is its boundary and not its basis.
+#: stops falling at half a nat, which is its boundary and not its basis
+#: (:func:`test_the_hilbert_space_floor_falls_with_the_box_and_not_the_basis`).
 IMAGE_SIDE = 14
 
 LONG_SPECTRUM_SWEEP: tuple[int, ...] = (32, 64, 128, 256)
@@ -2338,3 +2339,43 @@ class TestLargeNSolverAgreement:
         exact = backend.gp_solver(SolverKind.DENSE).log_marginal_likelihood(*arguments)
         got = backend.gp_solver(SolverKind.QUASISEP).log_marginal_likelihood(*arguments)
         assert got == pytest.approx(exact, rel=tolerances.cross_solver)
+
+
+def test_the_hilbert_space_floor_falls_with_the_box_and_not_the_basis(
+    backend: ConformanceBackend,
+) -> None:
+    """The limit the image scenario above steps round, held where it bites.
+
+    The scenario as first written: Matérn-3/2 with half the noise the image row
+    has now, its length scale **equal to the data's half-extent**, in the default
+    box of two half-extents. Both solvers miss ``approximation_final`` there at 24
+    members per axis, for different reasons. ``EquispacedFourierGP`` is still
+    converging (0.19 nat at 24 per axis, 0.10 at 36, 0.07 at 48).
+    ``HilbertSpaceGP`` is on a floor (0.65, 0.56, 0.52): its eigenfunctions vanish
+    at the walls, and a process with so long a length scale reaches them. More
+    basis members buy next to nothing there; a wider box does (0.18 at 36 per axis
+    and three half-extents, 0.11 at 48).
+    """
+    if SolverKind.HILBERT not in backend.capabilities.solvers:
+        pytest.skip(f"backend {backend.name!r} declares no HilbertSpaceGP.")
+    points, _, _, _ = large_n_problem("image")
+    rng = np.random.default_rng(20261227)
+    sigma = 0.1 * rng.uniform(0.7, 1.4, points.shape[0])
+    structure = 0.4 * np.cos(2.0 * points[:, 0]) * np.sin(1.5 * points[:, 1])
+    residual = structure + sigma * rng.normal(size=points.shape[0])
+    kernel = backend.kernel(CovarianceSpec(KernelFamily.MATERN32, 0.4, 1.0))
+    arguments = (kernel, points, residual, sigma**2, kernel.resolve({}))
+    exact = backend.gp_solver(SolverKind.DENSE).log_marginal_likelihood(*arguments)
+
+    def error(kind: SolverKind, size: int, boundary_factor: float) -> float:
+        solver = backend.gp_solver(
+            kind, basis_size=counts_for(kind, (size, size)), boundary_factor=boundary_factor
+        )
+        return abs(solver.log_marginal_likelihood(*arguments) - exact)
+
+    # More than twice the members in all, and still above 0.45 nat.
+    assert error(SolverKind.HILBERT, 24, BOUNDARY_FACTOR) > 0.45
+    assert error(SolverKind.HILBERT, 36, BOUNDARY_FACTOR) > 0.45
+    assert error(SolverKind.HILBERT, 36, UV_BOUNDARY_FACTOR) < 0.25
+    if SolverKind.FOURIER in backend.capabilities.solvers:
+        assert error(SolverKind.FOURIER, 36, BOUNDARY_FACTOR) < 0.15

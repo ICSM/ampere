@@ -1549,7 +1549,7 @@ candidates — reopens the question with the measurement already written.
 ### `EquispacedFourierGP`, shipped (*Amended W8.7*)
 
 The follow-on W5.6 recommended. The declaration, the grid, the represented
-covariance and the numbers of the reference class are unchanged, and
+covariance and the likelihood of the reference class are unchanged, and
 `ampere.backends.torch` and `ampere.backends.jax` each gain a class of the same
 name: `DIFFERENTIABLE`, `BATCHABLE`, and in the conformance battery at the same
 `approximation_envelope` as `HilbertSpaceGP`, on every one of its rows.
@@ -1585,6 +1585,12 @@ name: `DIFFERENTIABLE`, `BATCHABLE`, and in the conformance battery at the same
   solvers sit about a hundredth of a nat per pixel from `DenseGP`: 6 to 7 nats at
   1 024 pixels, 28 to 30 at 3 025. A basis is therefore chosen at the N being
   fitted, by refining it until the likelihood stops moving.
+* **`HilbertSpaceGP` has a floor the basis does not lower.** At its default
+  `boundary_factor` of 2 and a length scale equal to the data's half-extent it stays
+  about 0.5 nat from `DenseGP` on a 14 × 14 image (0.65 at 24 members per axis, 0.52
+  at 48), and falls to 0.11 at a factor of 3. `EquispacedFourierGP` is still
+  converging there (0.19, then 0.07). The conformance battery holds this as a row of
+  its own, and `docs/source/solvers.rst` says how to choose the factor.
 
 **The bake-off, repeated on the twins.** `examples/image/bakeoff.py` now times and
 scores the solvers of the backend it is given. Every accuracy figure above for

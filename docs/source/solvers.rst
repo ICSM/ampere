@@ -155,6 +155,55 @@ that is a few nats out on a thousand pixels is a few tens out on three thousand
 of the same image. Refine ``basis_size`` until the likelihood stops moving, on the
 data you have.
 
+**When they are accurate.** What decides it is the length scale against the data's
+half-extent along an axis, ℓ/S. At the default ``boundary_factor`` of 2 the window is
+roughly
+
+- 0.1 ≤ ℓ/S ≤ 1,
+- a Matérn-3/2 kernel or a smoother one,
+- a noise of at least a tenth of the kernel's amplitude, and
+- one or two axes.
+
+Inside it, in sweeps of 60 to 400 points drawn from the exact process, 51 of 54
+came within half a nat of ``DenseGP`` at the largest basis tried (128 or 256 on one
+axis, 24 per axis on two) and 32 or 33 within 0.05, for either solver. Outside it
+about one in six came within half a nat:
+
+- **A length scale below about 0.03 S** is finer than the basis resolves. The
+  approximation then switches the correlated process off instead of failing: with a
+  Matérn-3/2 kernel the answer is wrong by tens to thousands of nats, without an
+  error.
+- **A length scale above about 3 S** leaves an error of a fraction of a nat to tens
+  of nats that does not fall with ``basis_size`` at a fixed ``boundary_factor``.
+- **Matérn-1/2** is too rough almost everywhere: about 14 of 96 sweeps came within
+  half a nat.
+- **Three axes** at 8 members each: at most 6 of 64 sweeps did.
+
+Where N allows an exact solver, use it, or check a spectral one against it on a
+subset of the data. If the length scale is free, give its prior a lower bound the
+basis can resolve.
+
+**Choose the box from the longest length scale.** ``boundary_factor`` sets how far
+the approximation's box, or the Fourier grid's period, extends beyond the data. Take
+it to be about three times the largest ℓ/S you expect, and never less than 2. A wider
+box spreads the same basis more thinly, so raise ``basis_size`` in proportion. For 200
+points, a Matérn-3/2 kernel and a noise of a tenth of its amplitude, the error in nats
+(``HilbertSpaceGP`` / ``EquispacedFourierGP``, median of six draws, 256 members on
+one axis):
+
+============  ===============  ===============  ===============
+ℓ/S           factor 2         factor 3         factor 10
+============  ===============  ===============  ===============
+0.3           0.009 / 0.009    0.07 / 0.07      2.9 / 2.9
+1             0.16 / 0.04      0.01 / 0.002     0.11 / 0.10
+3             1.2 / 0.34       0.38 / 0.05      0.005 / 0.005
+============  ===============  ===============  ===============
+
+The last row at factor 2 is the same to 0.001 nat with 64 members as with 256.
+``HilbertSpaceGP`` meets this limit first, because its basis functions vanish at the
+walls of the box: on a 14 × 14 image with ℓ = S it stops about half a nat from the
+exact likelihood at the default factor, with 24 members per axis or with 48.
+
 **One prototype stays in the tree.** :class:`~ampere.core.VecchiaResponseGP` was
 built for the same bake-off, on the reference backend only, and is not promoted:
 **Vecchia** (``VecchiaGP``, still a slot) is the right method for a short-range,
