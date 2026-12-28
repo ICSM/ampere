@@ -152,6 +152,27 @@ def test_a_relative_step_where_an_absolute_one_fails(
     assert np.all(jacobian(backend, absolute, GRID, a) < 0.1 * expected)
 
 
+def test_a_relative_step_in_a_batch_is_each_rows_own(backend: str) -> None:
+    """Four decades of values mapped together: one step for all of them fails most."""
+    if backend == "reference":
+        pytest.skip("nothing maps over a function on the reference backend")
+    values = np.array([1e-8, 1e-4, 1.0, 1e4])
+    call = module(backend).ForeignFunction(
+        root, ["a"], jacobian="finite-difference", step=RelativeStep(1e-4)
+    )
+    if backend == "jax":
+        import jax
+
+        total = lambda a: call(jax.numpy.asarray(GRID), {"a": a}).sum()  # noqa: E731
+        found = np.asarray(jax.vmap(jax.grad(total))(jax.numpy.asarray(values)))
+    else:
+        import torch
+
+        total = lambda a: call(torch.as_tensor(GRID), {"a": a}).sum()  # noqa: E731
+        found = np.asarray(torch.func.vmap(torch.func.grad(total))(torch.as_tensor(values)))
+    np.testing.assert_allclose(found, GRID.sum() / (2.0 * np.sqrt(values)), rtol=3e-5)
+
+
 def single(grid: Any, a: float) -> Any:
     return (a * grid**0.37).astype(np.float32).astype(np.float64)
 

@@ -1059,12 +1059,15 @@ A callable may be wrapped that way when all of the following hold:
    points on the inner side, and keeps its second order. A value that is itself
    outside is stepped inwards where a bound is within a step, and otherwise as if
    there were no bound. **The rule depends on the value alone**, so the gradient
-   is a function of position and NUTS stays exact. Away from the bounds a forward
+   is a function of position and NUTS stays exact. Where a forward difference
+   turns, its slope jumps by the step times the second derivative, twice its own
+   error; a central one at a bound has twice its interior error. Away from the bounds a forward
    difference is bit-identical to what it was. The bounds are those of the priors
    the model declares, whatever the problem ties or puts a population over; a
-   hierarchical prior's count where ampere can infer its unconstraining bijection
-   (or was given one), which is where they do not follow the hyperparameters, and
-   a derived parameter has none. A bare `ForeignFunction` knows no prior, so its
+   hierarchical prior's count where ampere can infer its unconstraining bijection,
+   which is where they do not follow the hyperparameters (a bijection given by
+   hand does not show that, and is not read), and a derived parameter has none.
+   An unbounded prior gives no protection to a callable whose domain is narrower. A bare `ForeignFunction` knows no prior, so its
    step **can lie outside the prior's support**: a callable valid only on that
    support fails within one step of its upper bound or, with a negative step, of
    its lower one; rule 6 says what the failure does. A number is an absolute step;
@@ -1081,7 +1084,10 @@ A callable may be wrapped that way when all of the following hold:
    `check_jacobian`'s to report, which compares two steps, or a user's Jacobian
    with a central difference, where the user asks (*added W8.21*).
    **`approximate_jacobian=True`** declares that a Jacobian is not the callable's
-   slope to working accuracy (*added W8.21*). It moves no number. Engines with no
+   slope to working accuracy (*added W8.21*). It moves no number, but it is recorded, so
+   declaring it moves the model's and the problem's hashes, as a change of step
+   or of its rule does: a cached artefact is never served across them, and an
+   existing function that is declared approximate loses its cache. Engines with no
    accept step (variational inference, the optimiser's gradient route, blackjax's
    MCLMC and Pathfinder) warn once a run, naming the function, because the
    answer inherits the slope's error; NUTS corrects for it and is silent. A

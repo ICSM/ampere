@@ -49,7 +49,9 @@ Unreleased
   ``optimise(method="map")`` and ``BlackjaxEngine``, which cannot, warn
   (:class:`~ampere.inference.ApproximateJacobianWarning`). ``optimise`` also
   says when a foreign function forced its covariance onto finite differences
-  (:class:`~ampere.inference.HessianFallbackWarning`). See :doc:`advanced`.
+  (:class:`~ampere.inference.HessianFallbackWarning`). Using any of the new
+  options on an existing function changes the problem's hash, so what was cached
+  for it is computed again. See :doc:`advanced`.
 * **Photometry has a front door,** ``ampere.photometry``.
   :func:`~ampere.photometry.read_photometry` reads a table of fluxes (CSV,
   VOTable or astropy ``Table``), or VizieR's photometry for a target, into a

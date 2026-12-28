@@ -7,6 +7,7 @@ have, falls back to finite differences of the density aloud.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import importlib.util
 import warnings
@@ -17,7 +18,16 @@ import numpy as np
 import pytest
 import scipy.stats as st
 
-from ampere.core import Dataset, FittingProblem, GaussianFamily, Likelihood, Parameter, Spectrum
+from ampere.core import (
+    Dataset,
+    FittingProblem,
+    ForeignDerivativeError,
+    GaussianFamily,
+    Instrument,
+    Likelihood,
+    Parameter,
+    Spectrum,
+)
 from ampere.inference import (
     ApproximateJacobianWarning,
     BlackjaxEngine,
@@ -53,11 +63,52 @@ def backend(request: pytest.FixtureRequest) -> Any:
     return module
 
 
-def problem_on(module: Any, *, approximate: bool = True, native: bool = False) -> FittingProblem:
+def level(grid: Any, value: float) -> Any:
+    return np.full(grid.shape, value)
+
+
+def level_slope(grid: Any, value: float) -> Any:
+    return {"value": np.ones(grid.shape)}
+
+
+def foreign_gain(module: Any, *, approximate: bool = True, label: str = "gain") -> Any:
+    """An instrument step that calls a foreign function."""
+
+    class Gain(module.CalibrationScale):
+        def __init__(self) -> None:
+            super().__init__(st.uniform(0.5, 1.0), label=label)
+            self.routine = module.ForeignFunction(
+                level, ["value"], jacobian=level_slope, approximate_jacobian=approximate
+            )
+
+        def apply_flux(self, flux: Any, grid: Any, values: Any) -> Any:
+            return flux * self.routine(grid, {"value": self.context(values)["scale"]}), grid
+
+        def apply(self, samples: Any, values: Any) -> Any:
+            scale = self.context(values)["scale"]
+            factor = self.routine(np.array(samples.spectral_axis.values), {"value": scale})
+            return samples.with_values(np.asarray(samples.values) * np.asarray(factor))
+
+    return Gain()
+
+
+def problem_on(
+    module: Any,
+    *,
+    approximate: bool = True,
+    native: bool = False,
+    fixed: bool = False,
+    steps: tuple[Any, ...] = (),
+) -> FittingProblem:
     parameters = [
         Parameter("slope", st.norm(1.0, 2.0)),
         Parameter("offset", st.norm(0.0, 2.0)),
     ]
+    if fixed:
+        parameters = [
+            Parameter("slope", value=1.2, fixed=True),
+            Parameter("offset", value=0.3, fixed=True),
+        ]
     if native:
 
         class Line(module.PortableModel):
@@ -82,15 +133,18 @@ def problem_on(module: Any, *, approximate: bool = True, native: bool = False) -
         GRID * u.um, (line(GRID, 1.2, 0.3) + noise) * u.Jy, uncertainty=np.full(12, 0.1) * u.Jy
     )
     likelihood = Likelihood(GaussianFamily(), module.IndependentNoise())
-    return FittingProblem(model, [Dataset(observed, likelihood=likelihood)], seed=5)
+    dataset = Dataset(observed, Instrument(list(steps)), likelihood=likelihood)
+    return FittingProblem(model, [dataset], seed=5)
 
 
 def said(run: Any, kind: type[Warning]) -> list[str]:
-    """The messages of *kind* that *run* gives."""
+    """The messages of *kind* that *run* gives, each shown at the line here that asked."""
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         run()
-    return [str(w.message) for w in caught if issubclass(w.category, kind)]
+    found = [w for w in caught if issubclass(w.category, kind)]
+    assert {w.filename for w in found} <= {__file__}
+    return [str(w.message) for w in found]
 
 
 def vi(problem: FittingProblem) -> Any:
@@ -99,6 +153,15 @@ def vi(problem: FittingProblem) -> Any:
 
 def map_route(problem: FittingProblem) -> Any:
     return optimise(problem, method="map", starts=2)
+
+
+def auto_route(problem: FittingProblem) -> Any:
+    return optimise(problem, starts=2)
+
+
+def vi_route(problem: FittingProblem) -> Any:
+    with contextlib.suppress(ForeignDerivativeError):  # its covariance, after the fit
+        optimise(problem, method="vi", starts=1, steps=20)
 
 
 def mclmc(problem: FittingProblem) -> Any:
@@ -114,10 +177,12 @@ def pathfinder(problem: FittingProblem) -> Any:
     [
         (vi, "vi"),
         (map_route, "optimise('map')"),
+        (auto_route, "optimise('map')"),
+        (vi_route, "vi"),
         (mclmc, "blackjax (method='mclmc')"),
         (pathfinder, "blackjax (method='pathfinder')"),
     ],
-    ids=["vi", "optimise", "mclmc", "pathfinder"],
+    ids=["vi", "optimise", "optimise-auto", "optimise-vi", "mclmc", "pathfinder"],
 )
 def test_an_engine_with_no_accept_step_warns_once(backend: Any, engine: Any, name: str) -> None:
     if engine in (mclmc, pathfinder) and (
@@ -132,6 +197,39 @@ def test_an_engine_with_no_accept_step_warns_once(backend: Any, engine: Any, nam
     assert "NUTSEngine" in message  # and what to do
     exact = problem_on(backend, approximate=False)
     assert said(lambda: engine(exact), ApproximateJacobianWarning) == []
+
+
+def test_each_fit_warns_under_pythons_own_filter(backend: Any) -> None:
+    """It shows a warning once per line, so a line of ampere's would silence the second fit."""
+    problem = problem_on(backend)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("default")
+        optimise(problem, method="map", starts=1)
+        optimise(problem, method="map", starts=1)
+    for kind in (ApproximateJacobianWarning, HessianFallbackWarning):
+        lines = [w.lineno for w in caught if issubclass(w.category, kind)]
+        assert len(lines) == 2
+        assert lines[1] == lines[0] + 1
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["beside-an-exact-model", "alone"])
+def test_an_approximate_slope_in_an_instrument_step(backend: Any, native: bool) -> None:
+    steps = (foreign_gain(backend, approximate=False, label="exact"), foreign_gain(backend))
+    problem = problem_on(backend, approximate=False, native=native, steps=steps)
+    (message,) = said(lambda: vi(problem), ApproximateJacobianWarning)
+    assert message.count("level(value)") == 1  # the second of the two steps
+    assert "instrument.gain" in message
+    assert "line(slope, offset)" not in message
+
+
+def test_a_slope_that_no_gradient_uses_is_not_warned_of(backend: Any) -> None:
+    scale = backend.CalibrationScale(st.uniform(0.5, 1.0), label="gain")
+    held = problem_on(backend, fixed=True, steps=(scale,))
+    assert said(lambda: vi(held), ApproximateJacobianWarning) == []
+    # Fixed parameters of the model say nothing of a function that a step calls.
+    both = problem_on(backend, fixed=True, steps=(foreign_gain(backend),))
+    (message,) = said(lambda: vi(both), ApproximateJacobianWarning)
+    assert "line(slope, offset)" not in message
 
 
 def test_nuts_does_not_warn(backend: Any) -> None:

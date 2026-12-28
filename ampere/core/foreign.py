@@ -174,8 +174,8 @@ def _stepped(
     A step that would cross one of *bounds* is turned the other way, and shortened to the
     farther bound where neither way has room. A central difference with a bound within one
     step takes both its points on the side away from it. A value outside the bounds, which
-    the routine has already been called at, is stepped inwards if a bound is in reach and
-    as if there were none if not. All of it depends on the value alone, so that the slope is a
+    the routine has already been called at, is stepped inwards if a bound is within a step
+    and as if there were none if not. All of it depends on the value alone, so that the slope is a
     function of position and NUTS stays exact.
     """
     size = step.at(values) if isinstance(step, RelativeStep) else step
@@ -184,7 +184,7 @@ def _stepped(
         low, high = bounds
         with np.errstate(invalid="ignore", over="ignore"):
             fits, other = (((low <= point) & (point <= high)) for point in points)
-            near = fits | other | ((low <= values) & (values <= high))
+            near = (low - np.abs(size) <= values) & (values <= high + np.abs(size))
             up = high - values >= values - low
             room = np.where(up, high - values, values - low)
             away = np.where(up, 1.0, -1.0)
@@ -1010,12 +1010,12 @@ class ForeignFunction:
         *,
         steps: Mapping[str, float | RelativeStep] | None = None,
         central: bool | None = None,
-        warn: bool = True,
+        flat: list[str] | None = None,
     ) -> list[np.ndarray]:
         """Finite differences, every perturbed point handed to :meth:`_rows` together.
 
         Those declared, or, for :func:`~ampere.core.check_jacobian`, those of *steps* and
-        *central*, without the warning.
+        *central*, with the labels that would be warned about put in *flat* instead.
         """
         steps = self.step if steps is None else steps
         assert steps is not None
@@ -1086,7 +1086,9 @@ class ForeignFunction:
                     raise ForeignDerivativeError(
                         self.not_finite(name, labels[column], value, steps[name])
                     )
-                if warn and still[column].any():
+                if flat is not None:
+                    flat += [labels[column]] if still[column].any() else []
+                elif still[column].any():
                     value = float(values[still[column], element][0])
                     self._unresponsive(name, labels[column], value)
             part = np.moveaxis(slopes[start : start + size], 0, -1)

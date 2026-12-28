@@ -190,6 +190,9 @@ There are two options for when a plain forward difference is not good enough:
     print(check_jacobian(model, {"temperature": 60.0, "scale": 1.2}))
 
 It reports, by parameter, a slope that is zero, one that changes with the step, and a Jacobian that disagrees with the difference.
+Its verdict is on the largest disagreement of any output over the largest slope of any output, so it cannot see a slope that is badly wrong only in outputs that respond far less than the others: in a float32 routine where half the outputs responded 500 times less, theirs were up to 42 per cent wrong and the verdict was "ok, to 0.2 per cent".
+``worst_output`` on each of its ``slopes`` is the largest disagreement of a single output relative to its own slope, and the report mentions it when it is above the tolerance.
+A slope of zero is flagged although it can be right, at a minimum for instance; the message says whether the outputs responded.
 Try a few points, and some near the edges of the prior.
 
 **A step the routine cannot see.**
@@ -203,7 +206,10 @@ On jax the error arrives as a ``JaxRuntimeError`` with a long traceback inside i
 **The step stays inside your prior.**
 A table valid on ``[0, 4]`` under a ``U(0, 4)`` prior can be differentiated up to its edges: where a ``ForeignModel``'s step would cross a bound of the parameter's prior, it is taken the other way.
 Which way depends on the parameter's value and on nothing else, so NUTS stays exact.
-A parameter that is derived, or whose hierarchical prior has bounds that move with its hyperparameters, has no fixed bounds to respect.
+At the value where a forward difference turns, its slope jumps by the step times the second derivative, twice the difference's own error: by 0.24 for ``a**3`` near 4 with a step of 1e-2.
+A central difference next to a bound stays second order, with twice the error it has away from one.
+A parameter that is derived, or whose hierarchical prior has bounds that move with its hyperparameters, has no fixed bounds to respect, also where you gave that prior a ``bijection=`` of your own.
+**An unbounded prior protects nothing**: if the routine is valid only on part of what the prior allows, as a table under a normal prior is, a step can leave its range. Give the parameter a prior that ends where the routine does.
 Nor has a bare ``ForeignFunction`` (``self.FOREIGN``, below), which does not know your priors: it is called at ``value + step``, and the routine's own error stops the run if that is outside its table.
 There, let the table reach one step further than the prior if you can.
 A negative step cures the upper bound and moves the problem to the lower one, and listing the exception in ``failures=`` keeps the run going with a gradient that is NaN within one step of the bound.
@@ -284,6 +290,7 @@ NUTS accepts or refuses each step on the density itself, so a poor slope costs c
 **That holds on two conditions**: the routine is deterministic, and the fit is frozen before the first kept draw.
 Variational inference, ``optimise(method="map")`` and :class:`~ampere.inference.BlackjaxEngine` have no such step and inherit the slope's error.
 ``approximate_jacobian=True`` tells AMPERE that the slope is not exact, and those engines then warn, naming the routine.
+Declaring it, like changing the step or its rule, changes the problem's hash: anything cached for the problem before is not found again, and is computed anew.
 
 We measured fitted slopes with numpyro's NUTS:
 

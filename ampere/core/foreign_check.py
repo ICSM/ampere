@@ -37,13 +37,18 @@ class SlopeCheck:
     value
         Where the slope was taken.
     verdict
-        ``"ok"``; ``"zero"``, no output responds; ``"unstable"``, two steps give two slopes;
-        ``"disagrees"``, the user's Jacobian is not what the differences say; or
-        ``"failed"``, there is no finite slope to judge.
+        ``"ok"``; ``"zero"``, every slope is zero, which may be true; ``"unstable"``, two
+        steps give two slopes; ``"disagrees"``, the user's Jacobian is not what the
+        differences say; or ``"failed"``, there is no finite slope to judge.
     disagreement
         The largest difference between the two slopes of any output, over the largest slope of
         any output. The larger of two such numbers: with the slopes as they are, and with
-        each relative to its own output.
+        each relative to its own output. An output that responds far less than the others can
+        be far out and hardly show here.
+    worst_output
+        The largest difference between the two slopes of any one output, over that output's
+        own slope. It does not enter the verdict, because a slope that passes through zero
+        has a large one and no harm in it.
     unmoved
         How many outputs were left bit-identical by a step that moved others. That is right for
         outputs the parameter does not reach.
@@ -55,6 +60,7 @@ class SlopeCheck:
     value: float
     verdict: str
     disagreement: float
+    worst_output: float
     unmoved: int
     message: str
 
@@ -177,9 +183,11 @@ def check_jacobian(
     stacks = [np.asarray(v, dtype=np.float64)[None] for v in function._select(values)]
     base = function._rows([points], True, stacks)
 
+    flat: list[str] = []
+
     def difference(index: int, sizes: Any, central: bool | None) -> np.ndarray:
         found = function._differences(
-            [index], base, [points], True, stacks, steps=sizes, central=central, warn=False
+            [index], base, [points], True, stacks, steps=sizes, central=central, flat=flat
         )
         return found[0][0]
 
@@ -204,14 +212,16 @@ def check_jacobian(
             pair = None
             message = f"no slope to judge. {error}"
         for element in range(size):
-            label = function._label(name, event, element)[1:-1]
+            quoted = function._label(name, event, element)
+            label = quoted[1:-1]
             at = float(value.reshape(-1)[element])
             if pair is None:
-                slopes.append(SlopeCheck(label, at, "failed", np.nan, 0, message))
+                slopes.append(SlopeCheck(label, at, "failed", np.nan, np.nan, 0, message))
                 continue
             one, two = (slope.reshape(-1, size)[:, element] for slope in pair)
             mine = supplied[index].reshape(-1, size)[:, element] if supplied else None
-            slopes.append(_judge(label, at, base[0].reshape(-1), one, two, mine, tolerance))
+            output, still = base[0].reshape(-1), quoted in flat
+            slopes.append(_judge(label, at, output, one, two, mine, tolerance, still))
     return JacobianCheck(repr(function), tuple(slopes))
 
 
@@ -238,6 +248,13 @@ def _apart(output: np.ndarray, one: np.ndarray, two: np.ndarray) -> float:
     return found
 
 
+def _worst_output(one: np.ndarray, two: np.ndarray) -> float:
+    """See :attr:`SlopeCheck.worst_output`. A slope of rounding's size is left out."""
+    size = np.maximum(np.abs(one), np.abs(two))
+    real = size > 1e-8 * size.max(initial=0.0)
+    return float(np.max(np.abs(one - two)[real] / size[real], initial=0.0))
+
+
 def _per_cent(fraction: float) -> str:
     return f"{100.0 * fraction:.2g} per cent"
 
@@ -250,12 +267,17 @@ def _judge(
     two: np.ndarray,
     mine: np.ndarray | None,
     tolerance: float,
+    still: bool,
 ) -> SlopeCheck:
-    """The verdict on differences *one* and *two*, and on the user's own slope, if any."""
+    """The verdict on differences *one* and *two*, and on the user's own slope, if any.
+
+    *still* where a step left every output bit-identical.
+    """
 
     def verdict(name: str, apart: float, message: str) -> SlopeCheck:
-        return SlopeCheck(label, value, name, apart, unmoved, message)
+        return SlopeCheck(label, value, name, apart, worst, unmoved, message)
 
+    worst = np.nan
     unmoved = max(int(np.sum(slope == 0.0)) for slope in (one, two))
     unmoved = 0 if unmoved == output.size else unmoved
     every = (output, one, two) if mine is None else (output, one, two, mine)
@@ -264,12 +286,20 @@ def _judge(
             "failed", np.nan, "no slope to judge: an output or a slope here is not finite."
         )
     differences = _apart(output, one, two)
+    worst = _worst_output(one if mine is None else mine, two)
     if not any(slope.any() for slope in every[1:]):
         return verdict(
             "zero",
             0.0,
-            "no output responds. Either the routine is flat here, or the step is below its "
-            "working precision (float32 internals, a table, rounded outputs): try a larger one.",
+            "the slope is zero here. "
+            + (
+                "A step left every output bit-identical: either the routine is flat, or the step "
+                "is below its working precision (float32 internals, a table, rounded outputs). "
+                "Try a larger one."
+                if still
+                else "The outputs do respond, by as much on either side, as at a minimum, a "
+                "maximum or a symmetric kink. If it is one, nothing is wrong."
+            ),
         )
     if differences > tolerance:
         moved = (
@@ -294,4 +324,9 @@ def _judge(
             f"approximate, see that it is declared approximate_jacobian=True.",
         )
     apart = differences if mine is None else _apart(output, mine, two)
-    return verdict("ok", apart, f"ok, to {_per_cent(apart)}.")
+    weak = (
+        f" One output's own slope is out by {_per_cent(worst)}: it responds far less than others."
+        if worst > tolerance
+        else ""
+    )
+    return verdict("ok", apart, f"ok, to {_per_cent(apart)}.{weak}")

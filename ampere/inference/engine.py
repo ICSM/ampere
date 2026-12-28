@@ -116,6 +116,7 @@ from __future__ import annotations
 import abc
 import contextlib
 import math
+import os
 import random
 import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -125,7 +126,13 @@ import numpy as np
 
 from ampere.core.dataset import Evaluation, FittingProblem, part_name
 from ampere.core.exceptions import LoweringError
-from ampere.core.foreign import CallNotHeldError, HeldArguments, one_reference_evaluation
+from ampere.core.foreign import (
+    CallNotHeldError,
+    ForeignFunction,
+    HeldArguments,
+    one_reference_evaluation,
+)
+from ampere.core.foreign_model import ForeignModel
 from ampere.core.realisation import (
     log_likelihood_terms_of,
     realise,
@@ -1182,6 +1189,23 @@ def _has_gradient(problem: FittingProblem) -> bool:
     )
 
 
+#: Where ampere's own files are, for a warning to look past.
+_PACKAGE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "")
+
+
+def _never_differentiated(model: object, function: ForeignFunction) -> bool:
+    """Whether *function* is that of a problem's own ``ForeignModel``, all parameters fixed.
+
+    Only of ampere's own classes, and not of one inside another piece: a subclass, or the
+    piece round it, may call the function with a value that varies.
+    """
+    return (
+        isinstance(model, ForeignModel)
+        and type(model).__module__.startswith("ampere.")
+        and any(held is function for held in model._foreign_held_fixed())
+    )
+
+
 def _warn_approximate_jacobian(engine: str, problem: FittingProblem) -> None:
     """Say, once a run, that an engine with no accept step follows an approximate slope (W8.21)."""
     named = [
@@ -1189,6 +1213,7 @@ def _warn_approximate_jacobian(engine: str, problem: FittingProblem) -> None:
         for label, functions in problem.foreign_functions.items()
         for path, function in functions.items()
         if function.approximate_jacobian
+        and not _never_differentiated(problem.models.get(label), function)
     ]
     if named:
         warnings.warn(
@@ -1199,7 +1224,9 @@ def _warn_approximate_jacobian(engine: str, problem: FittingProblem) -> None:
             f"density itself, or a gradient-free engine; or declare an accurate jacobian= "
             f"(ampere.core.check_jacobian compares one with a finite difference).",
             ApproximateJacobianWarning,
-            stacklevel=3,
+            # The user's own line, however many of ampere's frames are above it: Python's
+            # default filter says a warning once per line, and each fit is to say its own.
+            skip_file_prefixes=(_PACKAGE,),
         )
 
 

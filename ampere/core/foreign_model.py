@@ -19,7 +19,14 @@ import numpy as np
 from .exceptions import ContractError, TransformationError
 from .foreign import ForeignFunction, RelativeStep
 from .kernels import ArrayOps
-from .parameter import Derived, HierarchicalPrior, Log, Logit, Parameter
+from .parameter import (
+    Derived,
+    HierarchicalPrior,
+    Log,
+    Logit,
+    Parameter,
+    default_bijection_for,
+)
 from .transform import ChannelRequirements, Model, PortableModel
 
 __all__ = ["ForeignModel", "ForeignOutput"]
@@ -53,8 +60,9 @@ class ForeignOutput:
 def _support(parameter: Parameter) -> tuple[Any, Any] | None:
     """The bounds of *parameter*'s prior, or ``None`` where it has none that stay put.
 
-    A hierarchical prior's are those of its unconstraining bijection, which ampere infers
-    only where they do not follow the hyperparameters. A derived parameter has no prior,
+    A hierarchical prior's are those of the bijection that ampere infers from it, which it
+    does only where they do not follow the hyperparameters: a bijection declared by hand says
+    nothing about that, and is not read. A derived parameter has no prior,
     and its inputs' bounds are not carried through its expression.
     """
     prior = parameter.prior
@@ -62,7 +70,7 @@ def _support(parameter: Parameter) -> tuple[Any, Any] | None:
         return None
     if isinstance(prior, HierarchicalPrior):
         try:
-            bijection = parameter.unconstraining_bijection()
+            bijection = default_bijection_for(prior)
         except ContractError:
             return None
         if isinstance(bijection, Logit):

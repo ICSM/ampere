@@ -17,6 +17,7 @@ from ampere.core import (
     ForeignFunction,
     ForeignModel,
     HierarchicalPrior,
+    Logit,
     Parameter,
     RelativeStep,
     TransformationError,
@@ -132,6 +133,34 @@ class TestTheDifferences:
         np.testing.assert_allclose(found[0], 3.0 * GRID)
         np.testing.assert_allclose(found[1], 2.0 * GRID)
 
+    def test_where_a_relative_step_calls(self) -> None:
+        """Each argument's own value, each point's own value, and the sign as given."""
+        seen: list[tuple[float, float]] = []
+
+        def fn(grid: Any, a: float, b: float) -> Any:
+            seen.append((a, b))
+            return a * b * grid
+
+        steps = {"a": RelativeStep(0.5), "b": RelativeStep(-0.25)}
+        call = ForeignFunction(
+            fn, ["a", "b"], jacobian="finite-difference", step=steps, version="t"
+        )
+        a, b = np.array([2.0, 16.0]), np.array([64.0, 4.0])
+        call.host_jacobian((1, 0, 0), (True, True), None, np.stack([GRID, GRID]), a, b)
+        assert set(seen) == {
+            *((2.0, 64.0), (3.0, 64.0), (2.0, 48.0)),
+            *((16.0, 4.0), (24.0, 4.0), (16.0, 3.0)),
+        }
+
+    def test_one_side_that_does_not_respond_is_not_flat(self) -> None:
+        def corner(grid: Any, a: float) -> Any:
+            return max(a - 1.0, 0.0) * grid
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            found = slope(differenced(corner, 1e-3, "central-difference"), 1.0)
+        np.testing.assert_allclose(found, 0.5 * GRID)
+
     @pytest.mark.parametrize("fraction", [0.0, 1.0, -2.0, math.nan])
     def test_a_fraction_that_is_none_is_refused(self, fraction: float) -> None:
         with pytest.raises(TransformationError, match="fraction"):
@@ -203,6 +232,24 @@ class TestTheBounds:
         assert max(seen) <= 1.01
         np.testing.assert_allclose(found, 2.0 * a * GRID, rtol=1e-2)
 
+    @pytest.mark.parametrize("kind", ["finite-difference", "central-difference"])
+    def test_a_value_just_outside_a_prior_narrower_than_the_step(self, kind: str) -> None:
+        for a in (np.nextafter(1.0, 0.0), np.nextafter(1.01, 2.0)):
+            model, seen = bounded(st.uniform(1.0, 0.01), 0.5, kind)
+            slope(model.foreign, float(a))
+            assert min(seen) >= min(a, 1.0)
+            assert max(seen) <= max(a, 1.01)
+
+    def test_rounding_does_not_carry_a_point_past_a_bound(self) -> None:
+        prior = st.uniform(0.1, 0.7)
+        low, high = prior.support()
+        model, seen = bounded(prior, 0.5, "central-difference")
+        points = np.linspace(low, high, 2001)
+        grids = np.broadcast_to(GRID, (points.size, 3))
+        model.foreign.host_jacobian((1, 0), (True,), None, grids, points)
+        assert min(seen) >= low
+        assert max(seen) <= high
+
     def test_the_slope_depends_on_the_value_alone(self) -> None:
         """Whatever was asked before, and whatever is asked beside it: NUTS needs that."""
         model, _ = bounded(st.uniform(0.0, 4.0))
@@ -258,6 +305,12 @@ class TestTheBounds:
             Parameter("free", st.norm(0.0, 1.0)),
             Parameter("held", value=3.0, fixed=True),
             Parameter("positive", HierarchicalPrior("halfnorm", {"scale": "width"})),
+            Parameter("share", HierarchicalPrior("beta", {"a": "width"}, kwds={"b": 2.0})),
+            Parameter(
+                "moving",
+                HierarchicalPrior("uniform", {"scale": "width"}),
+                bijection=Logit(0.0, 10.0),
+            ),
             Parameter("anywhere", HierarchicalPrior("norm", {"scale": "width"}, kwds={"loc": 0.0})),
             Parameter("twice", Derived("2 * width")),
         ]
@@ -270,7 +323,7 @@ class TestTheBounds:
             version="t",
         )
         ends = {name: tuple(map(float, pair)) for name, pair in model.foreign._bounds.items()}
-        assert ends == {"width": (0.0, 2.0), "positive": (0.0, math.inf)}
+        assert ends == {"width": (0.0, 2.0), "positive": (0.0, math.inf), "share": (0.0, 1.0)}
 
     def test_a_new_prior_brings_its_own_bounds(self) -> None:
         model, seen = bounded(st.uniform(0.0, 4.0))
@@ -331,6 +384,56 @@ class TestCheckJacobian:
         report = check_jacobian(differenced(flat, 1e-3), {"a": 1.0}, grid=GRID)
         assert not report.ok
         assert report.slopes[0].verdict == "zero"
+        assert "bit-identical" in report.slopes[0].message
+
+    @pytest.mark.parametrize("own", [False, True], ids=["differenced", "user"])
+    def test_a_zero_slope_of_outputs_that_respond(self, own: bool) -> None:
+        def dip(grid: Any, a: float) -> Any:
+            return (1.0 + a**2) * grid
+
+        def dip_slope(grid: Any, a: float) -> Any:
+            return {"a": 2.0 * a * grid}
+
+        call = differenced(dip, 1e-3, "central-difference")
+        if own:
+            call = ForeignFunction(dip, ["a"], jacobian=dip_slope)
+        step = 1e-3 if own else None
+        (only,) = check_jacobian(call, {"a": 0.0}, grid=GRID, step=step).slopes
+        assert only.verdict == "zero"
+        assert "The outputs do respond" in only.message
+        assert "bit-identical" not in only.message
+
+    def test_an_output_that_barely_responds(self) -> None:
+        """Its slope is lost in float32, the verdict is about the others, and it is named."""
+        weight = np.array([1.0, 1.0, 2e-3])
+
+        def fn(grid: Any, a: float) -> Any:
+            return (grid * (1.0 + weight * (a - 1.3))).astype(np.float32).astype(np.float64)
+
+        call = ForeignFunction(fn, ["a"], jacobian="finite-difference", step=1e-4, version="t")
+        (only,) = check_jacobian(call, {"a": 1.3}, grid=GRID).slopes
+        assert only.verdict == "ok"
+        assert only.worst_output > 0.05 > only.disagreement
+        assert "One output's own slope" in only.message
+
+    def test_an_output_near_zero_hides_nothing(self) -> None:
+        def fn(grid: Any, a: float) -> Any:
+            return np.array([a - 1.0 + 1e-9, a, a])
+
+        def jacobian(grid: Any, a: float) -> Any:
+            return {"a": np.array([1.0, 1.0, 2.0])}
+
+        call = ForeignFunction(fn, ["a"], jacobian=jacobian, version="t")
+        (only,) = check_jacobian(call, {"a": 1.0}, grid=GRID, step=1e-3).slopes
+        assert only.verdict == "disagrees"
+
+    def test_the_second_step_scales_the_floor_too(self) -> None:
+        def fn(grid: Any, a: float) -> Any:
+            return (a + a**2) * grid
+
+        call = differenced(fn, RelativeStep(1e-3, smallest=0.5))
+        (only,) = check_jacobian(call, {"a": 0.0}, grid=GRID).slopes
+        assert only.verdict == "unstable"
 
     def test_a_flat_check_does_not_use_up_the_warning(self) -> None:
         call = differenced(flat, 1e-3)
