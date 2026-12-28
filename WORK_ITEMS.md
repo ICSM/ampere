@@ -5642,7 +5642,12 @@ the reference within its stated uncertainty, and every reader fault found
 on the way is fixed or filed.
 
 ### W8.37 — A non-uniform FFT path for `EquispacedFourierGP`, and the solver table's GPU column [M; Opus] (drafted 2026-12-28 from Peter's ruling of 2026-12-28 on PR #113)
-**The record's gap:** Peter recalls deciding in an earlier discussion that
+**Ruled 2026-12-28 (Peter): #113 merges when ready, and this item is
+intended to REPLACE the current direct-sum assembly with non-uniform FFTs
+on all backends** (reference, torch, jax). The direct sums survive as the
+tests' oracle, and as a small-N path only if the benchmark shows them
+faster there; where the text below says "kept and selectable", read it
+under this ruling. **The record's gap:** Peter recalls deciding in an earlier discussion that
 `finufft` is the way to implement an EFGP; nothing in the plan, the items
 or the handoff recorded it, W5.6's prototype assembled by direct sums, and
 W8.7's item said only "by FFT". The decision-log row of 2026-12-28 now
