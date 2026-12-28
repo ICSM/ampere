@@ -13,6 +13,7 @@ import sys
 import textwrap
 import warnings
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import astropy.units as u
@@ -20,14 +21,18 @@ import numpy as np
 import pytest
 import scipy.stats as st
 
+import ampere
 from ampere.backends.reference import PowerLaw
 from ampere.core import (
     Dataset,
+    DatasetCollection,
     EquispacedFourierGP,
     FittingProblem,
     GaussianProcessNoise,
+    JointGaussianProcessNoise,
     Likelihood,
     Matern32,
+    RotationCoupling,
     Spectrum,
     _nufft,
     family_named,
@@ -36,6 +41,8 @@ from ampere.core.exceptions import LikelihoodError
 from ampere.core.settings import AmpereAssemblyFallbackWarning
 from ampere.results.provenance import model_hash, provenance_attrs, solver_configs, spec_hashes
 
+#: The tree this process imported ampere from, for the process that must import it too.
+TREE = Path(ampere.__file__).resolve().parents[1]
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="there is no fork on Windows")
 
 
@@ -179,9 +186,14 @@ def test_an_accelerator_without_the_library_warns_and_does_not_refuse() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _problem(assembly: str, size: int) -> FittingProblem:
+def _problem(assembly: str, size: int, masked: int = 0) -> FittingProblem:
     grid = np.linspace(1.0, 9.0, size)
-    data = Spectrum(grid * u.um, grid**-1.0 * u.Jy, uncertainty=np.full(size, 0.1) * u.Jy)
+    data = Spectrum(
+        grid * u.um,
+        grid**-1.0 * u.Jy,
+        uncertainty=np.full(size, 0.1) * u.Jy,
+        mask=np.arange(size) < masked,
+    )
     noise = GaussianProcessNoise(
         Matern32(st.halfnorm(0.0, 0.5), 1.5), EquispacedFourierGP(basis_size=33, assembly=assembly)
     )
@@ -189,6 +201,30 @@ def _problem(assembly: str, size: int) -> FittingProblem:
         PowerLaw(grid * u.um, norm=st.lognorm(0.4, scale=2.0), index=st.norm(-1.2, 0.3)),
         [Dataset(data, label="sed", likelihood=Likelihood(family_named("gaussian")(), noise))],
         seed=20261228,
+    )
+
+
+def _joint_problem(*sigmas: float) -> FittingProblem:
+    """Two channels of 40 samples under one joint process."""
+    grid = np.linspace(1.0, 9.0, 40)
+    labels = ("a", "b")
+    noise = JointGaussianProcessNoise(
+        Matern32(0.5, 1.5),
+        EquispacedFourierGP(basis_size=9),
+        datasets=labels,
+        coupling=RotationCoupling(0.7, -1.0, -2.0),
+    )
+    members = {
+        label: Dataset(
+            Spectrum(grid * u.um, grid**-1.0 * u.Jy, uncertainty=np.full(40, sigma) * u.Jy),
+            label=label,
+            likelihood=Likelihood(family_named("gaussian")()),
+        )
+        for label, sigma in zip(labels, sigmas, strict=True)
+    }
+    return FittingProblem(
+        PowerLaw(grid * u.um, norm=st.lognorm(0.4, scale=2.0), index=st.norm(-1.2, 0.3)),
+        DatasetCollection(members, joint={"pair": noise}),
     )
 
 
@@ -219,6 +255,70 @@ def test_a_large_problem_records_that_it_took_the_transform() -> None:
     assert (config["assembly"], config["assembly_used"]) == ("auto", "nufft")
 
 
+def _rows_solved(monkeypatch: pytest.MonkeyPatch, problem: FittingProblem) -> list[int]:
+    """How many rows each call of the solver is given, over one evaluation."""
+    rows: list[int] = []
+    solve = EquispacedFourierGP.log_marginal_likelihood
+
+    def recorded(self: Any, kernel: Any, points: Any, *rest: Any, **named: Any) -> float:
+        rows.append(int(points.shape[0]))
+        return solve(self, kernel, points, *rest, **named)
+
+    monkeypatch.setattr(EquispacedFourierGP, "log_marginal_likelihood", recorded)
+    assert np.isfinite(problem.log_likelihood(problem.sample_prior(np.random.default_rng(1))))
+    return rows
+
+
+@pytest.mark.parametrize(("masked", "path"), [(5, "nufft"), (6, "direct")])
+def test_the_record_counts_the_samples_a_mask_leaves(
+    monkeypatch: pytest.MonkeyPatch, masked: int, path: str
+) -> None:
+    """65 samples about a threshold of 60: the container's size says "nufft" for both."""
+    monkeypatch.setattr(_nufft, "ASSEMBLY_THRESHOLD", 60)
+    problem = _problem("auto", 65, masked=masked)
+    assert solver_configs(problem)["sed"]["assembly_used"] == path
+    assert _rows_solved(monkeypatch, problem) == [65 - masked]
+
+
+@pytest.mark.parametrize(("threshold", "path"), [(40, "nufft"), (41, "direct")])
+def test_a_joint_group_records_the_rows_of_one_channel(
+    monkeypatch: pytest.MonkeyPatch, threshold: int, path: str
+) -> None:
+    """Two channels of 40 are two solves of 40 rows, and never one of 80."""
+    monkeypatch.setattr(_nufft, "ASSEMBLY_THRESHOLD", threshold)
+    problem = _joint_problem(0.1, 0.1)
+    configs = solver_configs(problem)
+    assert set(configs) == {"pair"}
+    assert configs["pair"]["assembly_used"] == path
+    assert _rows_solved(monkeypatch, problem) == [40, 40]
+
+
+def test_a_joint_group_of_unequal_channels_records_no_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It is scored from the solver's features, and by neither assembly."""
+    problem = _joint_problem(0.1, 0.2)
+    assert solver_configs(problem)["pair"]["assembly"] == "auto"
+    assert "assembly_used" not in solver_configs(problem)["pair"]
+    assert _rows_solved(monkeypatch, problem) == []
+
+
+def test_the_representation_shows_a_chosen_assembly() -> None:
+    assert repr(EquispacedFourierGP(basis_size=9)) == (
+        "EquispacedFourierGP(basis_size=(9,), boundary_factor=2.0, jitter=0.0)"
+    )
+    chosen = EquispacedFourierGP(basis_size=9, assembly="nufft")
+    assert repr(chosen).endswith("jitter=0.0, assembly='nufft')")
+
+
+def test_no_data_is_an_error_of_our_own() -> None:
+    kernel, points, *rest = _call()
+    with pytest.raises(LikelihoodError, match="there are no data"):
+        EquispacedFourierGP(basis_size=9).log_marginal_likelihood(
+            kernel, points[:0], rest[0][:0], rest[1][:0], *rest[2:]
+        )
+
+
 # ---------------------------------------------------------------------------
 # The two hazards
 # ---------------------------------------------------------------------------
@@ -231,7 +331,16 @@ def test_a_coordinate_that_is_not_finite_raises_and_does_not_end_the_process(val
     1e308 is finite and its rescaled value is not.
     """
     script = f"""
+        import sys
+
+        # An editable install's finder comes before every path, and may name another tree.
+        sys.meta_path[:] = [f for f in sys.meta_path if "editable" not in f"{{f!r}}{{type(f)}}"]
+        sys.path.insert(0, {str(TREE)!r})
+
+        import ampere
         import numpy as np
+
+        assert ampere.__file__.startswith({str(TREE)!r}), ampere.__file__
         from ampere.core import EquispacedFourierGP, Matern32
         from ampere.core._nufft import transform_coordinates
         from ampere.core.exceptions import LikelihoodError
