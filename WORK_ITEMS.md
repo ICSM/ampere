@@ -5905,6 +5905,58 @@ reasoning is the horizon memo's §11 and the user-journeys memo's §5–§6.
   **Ruled 2026-10-15: as drafted.**
   **Ruled 2026-10-15: both, W8.0 first.**
 
+
+### W8.38 — `QuasisepGP` under the optimiser: the Hessian on torch and jax [S; Opus] (drafted 2026-12-28 from Peter's rulings of that day; found by the reviews of PR #120)
+Two faults in `optimise(method="map")`, both on master and in the released
+`1.0.0b1` and `1.0.0b2`; values and gradients are right, so fits, NUTS and
+VI are unaffected. **(1) torch: `QuasisepGP`'s Hessian is wrong at every
+signal-to-noise, silently.** N = 300, Matern-3/2, S/N 1: the diagonal by
+`torch.autograd.functional.hessian` is (0.634, 0.154, −0.885) where
+`DenseGP` and finite differences of `QuasisepGP`'s own gradient both give
+(−44.09, −8.12, −569.68) (reproduced on master by the orchestrator;
+`/tmp/claude-1000/review-120b/quasi.py`, a path that does not survive a
+reboot). The cause as read from the code: `_Factor.backward` and
+`_Op.backward` in `ampere/backends/torch/_celerite.py` compute their
+vector-Jacobian products in numpy from detached inputs and are not marked
+`once_differentiable`, so under `create_graph=True` torch drops every
+second-derivative term without an error. `ampere/inference/_optimise.py`'s
+`_torch_hessian` is the only Hessian taken on torch; on an 80-point problem
+the mode is found and the covariance then refused as "a saddle", a false
+diagnosis, and a wrong positive-definite covariance returned on another
+problem is possible though not exhibited. **(2) jax: with the default
+provider the same call raises after the fit** (`NotImplementedError:
+Batching rule for 'celerite2_factor_jvp' not implemented`, from
+`jax.hessian`); `provider="scan"` works and agrees with `DenseGP`.
+
+**Ruled (Peter, 2026-12-28):** fix now; **a finite-difference fall-back, not
+exact second derivatives** (differences of an exact gradient are accurate
+enough for a covariance; exact second derivatives through the recursion are
+a larger piece of work, taken only if a need appears); users of the betas
+are told by **a changelog entry and a known-issues line in the docs**, the
+release page left alone. So: both torch `backward` methods are marked
+`once_differentiable`, so that a second derivative raises instead of being
+wrong; the optimiser's Hessian falls back to finite differences of the
+gradient on torch and on jax wherever the exact one is unavailable, loudly
+(W5.32 (j)'s rule: a package-named warning naming the cause and the way
+out, once per fit) — W8.21 (PR #121, unmerged at drafting) adds
+`HessianFallbackWarning` for the foreign-function fall-back, and this item
+uses the same class, in the same place and style, so that the two merge by
+keeping both. **Not in scope:** exact second derivatives; anything in
+`ampere/legacy`. **Depends:** nothing. **Accept:** on torch and on jax
+(default provider), `optimise(method="map")` with `QuasisepGP` returns a
+covariance agreeing with `DenseGP`'s on the same problem to a stated
+tolerance, at S/N 1, 10² and 10³, with one warning per fit; a direct
+second derivative through the torch factorisation raises by name; the
+finite-difference Hessian's error against `DenseGP`'s exact one measured
+and stated, with the step rule; no other solver's Hessian path changes
+(covariances bit-identical for `DenseGP`, `HilbertSpaceGP`,
+`EquispacedFourierGP` and jax's scan provider before and after); the cost
+in gradient calls per fit stated; a search for any other custom autograd
+function in the backends whose `backward` is not twice differentiable,
+reported (fixed only if it is the same two lines); the changelog entry
+naming the affected releases, and a known-issues line; gates dev, torch
+and jax.
+
 ## Status
 
 | Item | Status |
@@ -6073,3 +6125,4 @@ reasoning is the horizon memo's §11 and the user-journeys memo's §5–§6.
 | pixi lock reformat | merged 2026-12-27 at `bfce8f7` (PR #107): `pixi.lock` as pixi 0.82.0 writes it, no package or version change; dependency changes may now follow |
 | W8.35, W8.36 | **drafted 2026-12-27** from the rulings on PR #98; neither started |
 | W8.37 | **drafted 2026-12-28** from Peter's ruling on PR #113 (a non-uniform FFT path for `EquispacedFourierGP`, chosen automatically for large N; the solver table's GPU column measured with it); not started |
+| W8.38 | **drafted 2026-12-28** from Peter's rulings (torch `QuasisepGP`'s Hessian wrong under `optimise("map")`, jax's default provider raising; a loud finite-difference fall-back; in `1.0.0b1` and `1.0.0b2`); dispatched the same day |
