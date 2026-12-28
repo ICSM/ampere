@@ -1110,23 +1110,37 @@ are all held fixed, no Jacobian is needed and the piece stays differentiable:
   as it does the flag.
   **What is held is a call made inside that evaluation**: on the thread that evaluates
   the density, and on jax in the trace that is made then, whoever compiles or maps
-  the density as a whole. Two kinds of call are made outside it, and nothing can tell
-  there a constant from a value that moves: one from a helper (or a whole density)
-  that the user compiled with `jit` and that was traced before, as composing the
-  problem does, and one from another thread. **Either is refused**, constant or not,
+  the density as a whole. Nothing can tell a constant from a value that moves in a call
+  made outside it, and these are the ways to make one, each with its remedy:
+  (1) from a helper (or a whole density) that the user compiled with `jit` and that was
+  traced before, as composing the problem does: do not compile it; (2) on jax, with no
+  `jit` of the user's, from a function that jax traces once and keeps because it is
+  stored or at module level (one wrapped in `jax.checkpoint`, the body of a `lax.scan` or
+  `lax.map`, a branch of a `lax.cond`): make it inside the evaluation, as a lambda
+  written there is; (3) from another thread, or another process: call on the thread that
+  evaluates; (4) from another fit or evaluation, in another thread, of a problem that
+  shares the function, during that one evaluation: build the engine first. (Engines
+  being built wait for one another, so they do not refuse each other.) "Traced before"
+  makes the order of engines count for a compiled helper that only the native path of a
+  step calls: NUTS and then emcee runs, but emcee first traces the helper unheld, and
+  NUTS is then refused. **Any of them is refused**, constant or not,
   when the realisation or the engine is made: a function accepted on this ground that
   the reference evaluation calls outside the hold raises `LoweringError` from
-  `realise` and `EngineError` from an engine, naming the function, the two causes and
-  the ways out (do not compile the helper; call on the evaluating thread;
-  `fixed_arguments=True`, which checks itself wherever it is called; `capabilities=`).
+  `realise` and `EngineError` from an engine, naming the function, the causes, their
+  remedies and the two that serve for all (`fixed_arguments=True`, which checks itself
+  wherever it is called; `capabilities=`). A call in another process is the exception: it
+  is not seen, so the function counts as not called.
   One that the reference evaluation **does not call at all**, held or not, is warned
-  about by name and accepted, since a model may keep several and use one. (A fit in
-  another thread that calls the same function during that one evaluation is taken for
-  the second kind.) So the
-  gaps that remain are: such a function, if a later evaluation calls it by one of
-  those two ways (a warning was given); a function called directly at the reference
-  and by one of them only at other values (**silent**); and a function that the walk
-  does not see at all, called by one of them (**silent**).
+  about by name and accepted, since a model may keep several and use one. A `lax.cond`
+  branch that is not taken there counts as called if it is traced in that evaluation,
+  and not if jax kept its trace. So the gaps that remain are: a function not called at
+  the reference, if a later evaluation calls it by one of those ways, or if it was called
+  in another process (a warning was given); a function called directly at the reference
+  and by one of them only at other values (**silent**), which on jax needs neither
+  `jit` nor a thread, only a stored or module-level `lax.cond` branch not taken at the
+  reference; and a function that the walk does not see at all, called by one of them
+  (**silent**). A function of the reference backend inside a native piece is held like any
+  other.
   A piece whose calls change in number or order from one
   evaluation to the next (a Python branch on a value, on torch), or one call that a
   loop inside the trace repeats with several constants (`lax.scan`, `lax.map`), is

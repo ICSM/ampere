@@ -45,7 +45,8 @@ Unreleased
   its arguments are held fixed, say ``fixed_arguments=True`` (a
   ``ForeignModel`` works it out, on its own or as a part of another model); a call
   that breaks the promise stops the run, one that cannot be checked (from a helper
-  you compiled yourself, or from another thread) is refused before it starts, and a
+  you compiled yourself, from a function whose trace jax keeps, or from another
+  thread) is refused before it starts, and a
   grid that keeps changing warns. ``VIEngine`` and ``BlackjaxEngine`` now check a
   ``density=`` of yours at the reference values, as ``NUTSEngine`` did.
   Setting ``DIFFERENTIABLE = True`` by hand no longer does. A place that AMPERE
