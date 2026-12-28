@@ -1174,7 +1174,7 @@ def add_pointwise_log_likelihood(
                 rotated = _joint_pointwise_of(problem, group, simulation.predicted, routed)
                 for member, column in rotated.items():
                     if member in variables:
-                        variables[member][chain, draw] = column.reshape(shapes[member])
+                        variables[member][chain, draw] = column
     dims, coords = _observed_axes(problem, labels)
     distinct = sorted(set(decompositions.values()))
     attached = _attach(

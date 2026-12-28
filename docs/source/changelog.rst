@@ -13,7 +13,10 @@ Unreleased
   ``add_pointwise_log_likelihood`` now store their values on the image's own
   two axes (the first three raised, and the last stored a flat row without
   coordinates). The one-dimensional plots and diagnostics still do not draw an
-  image, and now say how to draw one from the stored group.
+  image, and now say how to draw one from the stored group. A pointwise group
+  written for an image before this change is flat: it still loads, but
+  ``arviz.compare`` cannot set it beside one written after it until
+  ``add_pointwise_log_likelihood`` is re-run on the old tree.
 * **The PHOENIX example's emulator was retrained and its flux constant
   corrected.** ``examples/phoenix_star`` and ``examples/star_disc`` now give
   :math:`F_\nu` ten times fainter than before (the old conversion constant was

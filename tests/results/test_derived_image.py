@@ -7,6 +7,8 @@ draws' bytes.
 
 from __future__ import annotations
 
+import re
+import warnings
 from collections.abc import Callable
 from typing import Any
 
@@ -16,17 +18,20 @@ import pytest
 import scipy.stats as st
 
 from ampere.core import (
+    Cube,
     Dataset,
     DatasetCollection,
     FittingProblem,
     GaussianFamily,
     GaussianProcessNoise,
     Image,
+    Instrument,
     Likelihood,
     Matern32,
     Model,
     ModelResult,
     Parameter,
+    Spectrum,
 )
 from ampere.results import (
     DrawRecorder,
@@ -203,34 +208,153 @@ def test_pointwise_log_likelihood_with_a_gp() -> None:
         np.testing.assert_allclose(group["map"].values[0, draw], expected.reshape(SHAPE), rtol=1e-6)
 
 
-@pytest.mark.parametrize(
-    ("read", "group", "variable"),
-    [
-        (plot_posterior_predictive, "posterior_predictive", "map"),
-        (plot_residuals, "residuals", "map"),
-        (residual_whiteness, "residuals", "map"),
-        (plot_gp_localisation, "gp_localisation", "map_mean"),
-        (gp_localisation_score, "gp_localisation", "map_mean"),
-    ],
-)
+# A mixed run: the image beside a spectrum, as a caller told to name one would have.
+WAVE = np.linspace(1.0, 8.0, 8)
+
+
+class RampAndLine(Model):
+    def __init__(self) -> None:
+        self.register_parameter(Parameter("level", st.norm(1.0, 1.0)))
+
+    def evaluate(self, **values: Any) -> ModelResult:
+        level = self.context(values)["level"]
+        return ModelResult(
+            {
+                "sky": Image(X * u.arcsec, Y * u.arcsec, predicted(level) * u.Jy),
+                "line": Spectrum(WAVE * u.um, level * np.ones(8) * u.Jy),
+            }
+        )
+
+
+def mixed(*, gp: bool = False) -> FittingProblem:
+    image = Image(X * u.arcsec, Y * u.arcsec, OBSERVED * u.Jy, uncertainty=SIGMA * u.Jy, mask=MASK)
+    spectrum = Spectrum(
+        WAVE * u.um, (1.0 + 0.1 * np.sin(WAVE)) * u.Jy, uncertainty=np.full(8, 0.1) * u.Jy
+    )
+    datasets = {}
+    for label, data, channel, axes in (
+        ("map", image, "sky", ("x", "y")),
+        ("spec", spectrum, "line", None),
+    ):
+        options: dict[str, Any] = {}
+        if gp:
+            kernel = (
+                Matern32(AMPLITUDE, LENGTH, axes=axes, length_scale_unit=u.arcsec)
+                if axes
+                else Matern32(AMPLITUDE, LENGTH)
+            )
+            options["likelihood"] = Likelihood(GaussianFamily(), GaussianProcessNoise(kernel))
+        instrument = Instrument([], channel=channel, input_kind=type(data))
+        datasets[label] = Dataset(data, instrument, label=label, **options)
+    return FittingProblem(RampAndLine(), DatasetCollection(datasets), seed=20261228)
+
+
+ADDERS = {
+    "posterior_predictive": add_posterior_predictive,
+    "residuals": add_residuals,
+    "gp_localisation": gp_localisation,
+}
+READERS = [
+    (plot_posterior_predictive, "posterior_predictive", "map"),
+    (plot_residuals, "residuals", "map"),
+    (residual_whiteness, "residuals", "map"),
+    (plot_gp_localisation, "gp_localisation", "map_mean"),
+    (gp_localisation_score, "gp_localisation", "map_mean"),
+]
+
+
+def printed_line(message: str) -> str:
+    """The drawing line exactly as the refusal prints it."""
+    found = re.search(r"tree\[.*\.plot\([^()]*\)", message)
+    assert found is not None, message
+    return found.group(0)
+
+
+def refusal_of(read: Callable[..., Any], tree: Any, **keywords: Any) -> str:
+    with pytest.raises(ResultsError) as refusal:
+        read(tree, **keywords)
+    message = str(refusal.value)
+    assert message.startswith("ampere cannot draw")
+    return message
+
+
+@pytest.mark.parametrize(("read", "group", "variable"), READERS)
 def test_a_one_dimensional_reader_refuses_an_image_by_name(
-    read: Callable[[Any], Any], group: str, variable: str
+    read: Callable[..., Any], group: str, variable: str
 ) -> None:
     plt = pytest.importorskip("matplotlib.pyplot")
-    fitting = problem(gp=group == "gp_localisation")
-    tree = run(fitting)
-    add = {
-        "posterior_predictive": add_posterior_predictive,
-        "residuals": add_residuals,
-        "gp_localisation": gp_localisation,
-    }[group]
-    tree = add(tree, fitting)
-    with pytest.raises(ResultsError) as refusal:
-        read(tree)
-    instead = f'tree["{group}"]["{variable}"].median(("chain", "draw")).plot()'
-    assert str(refusal.value).startswith("ampere cannot draw")
-    assert instead in str(refusal.value)
-    # What the message says to do has to work.
-    mesh = tree[group][variable].median(("chain", "draw")).plot()
-    assert mesh.get_array().shape == SHAPE
+    fitting = mixed(gp=group == "gp_localisation")
+    tree = ADDERS[group](run(fitting), fitting)
+    # These two take one dataset, and ask which when a run holds two.
+    single = read in (residual_whiteness, gp_localisation_score)
+    message = refusal_of(read, tree, **({"dataset": "map"} if single else {}))
+    assert ("gp_localisation_caveat()" in message) == (group == "gp_localisation")
+
+    # Following the message, part one: the line, verbatim.
+    line = printed_line(message)
+    assert line.startswith(f'tree["{group}"]["{variable}"]')
+    plt.figure()
+    mesh = eval(line, {"tree": tree})
+    # The image's x runs across and its y up: a sky image the usual way round.
+    assert mesh.axes.get_xlabel().startswith("map_x")
+    assert mesh.axes.get_ylabel().startswith("map_y")
+    median = tree[group][variable].median(("chain", "draw")).values
+    np.testing.assert_allclose(np.ma.filled(mesh.get_array(), np.nan), median.T)
+
+    # Part two: name the one-dimensional dataset, with the keyword it names.
+    if single:
+        assert "with dataset=..." in message
+        read(tree, dataset="spec")
+    else:
+        assert "with datasets=[...]" in message
+        read(tree, datasets=["spec"])
     plt.close("all")
+
+
+def ramp(shape: tuple[int, ...]) -> np.ndarray:
+    """Values that name their own position."""
+    return 1.0 + 0.1 * np.arange(float(np.prod(shape))).reshape(shape)
+
+
+def grid_of(shape: tuple[int, ...], flux: np.ndarray, **options: Any) -> Any:
+    x, y = (np.arange(float(n)) * u.arcsec for n in shape[:2])
+    if len(shape) == 2:
+        return Image(x, y, flux * u.Jy, **options)
+    return Cube(x, y, np.arange(1.0, shape[2] + 1.0) * u.um, flux * u.Jy, **options)
+
+
+class Block(Model):
+    def __init__(self, shape: tuple[int, ...]) -> None:
+        self.shape = shape
+        self.register_parameter(Parameter("level", st.norm(1.0, 1.0)))
+
+    def evaluate(self, **values: Any) -> ModelResult:
+        level = self.context(values)["level"]
+        return ModelResult(grid_of(self.shape, level * ramp(self.shape)))
+
+
+@pytest.mark.parametrize("shape", [(3, 4, 2), (1, 4), (4, 1)], ids=["cube", "1x4", "4x1"])
+def test_the_printed_line_draws_other_grids(shape: tuple[int, ...]) -> None:
+    plt = pytest.importorskip("matplotlib.pyplot")
+    data = grid_of(shape, 2.0 * ramp(shape), uncertainty=np.full(shape, 0.1) * u.Jy)
+    fitting = FittingProblem(
+        Block(shape), DatasetCollection({"map": Dataset(data, label="map")}), seed=1
+    )
+    tree = add_residuals(run(fitting, [1.0]), fitting, standardised=False)
+    plt.figure()
+    drawn = eval(printed_line(refusal_of(plot_residuals, tree)), {"tree": tree})
+    if len(shape) == 3:
+        assert drawn.axes.get_xlabel().startswith("map_x")
+        np.testing.assert_allclose(drawn.get_array(), ramp(shape)[:, :, 0].T)
+    else:
+        (curve,) = drawn  # one row of pixels is a line, not a map
+        np.testing.assert_allclose(curve.get_ydata(), ramp(shape).ravel())
+    plt.close("all")
+
+
+def test_no_warning_sends_a_gp_image_to_a_plot_that_refuses_it() -> None:
+    fitting = problem(gp=True)
+    tree = add_residuals(run(fitting), fitting)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        refusal_of(plot_residuals, tree)
