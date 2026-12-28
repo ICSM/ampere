@@ -748,11 +748,16 @@ class TestEquispacedFourierGP:
             (reference, *shared, reference.resolve(None)),
         )
 
-    @pytest.mark.parametrize("axes", [1, 2, 3])
-    def test_every_quantity_agrees_with_the_reference_solver(self, axes: int) -> None:
+    @pytest.mark.parametrize(
+        ("axes", "jitter"), [(1, 0.0), (2, 0.0), (3, 0.0), (1, 0.05), (2, 0.05)]
+    )
+    def test_every_quantity_agrees_with_the_reference_solver(
+        self, axes: int, jitter: float
+    ) -> None:
+        """A jitter as large as the noise, so that dropping it cannot pass."""
         counts, native, reference = self._case(axes)
-        solver = EquispacedFourierGP(basis_size=counts)
-        core = CoreEquispacedFourierGP(basis_size=counts)
+        solver = EquispacedFourierGP(basis_size=counts, jitter=jitter)
+        core = CoreEquispacedFourierGP(basis_size=counts, jitter=jitter)
         assert solver.log_marginal_likelihood(*native) == pytest.approx(
             core.log_marginal_likelihood(*reference), abs=1e-9
         )
