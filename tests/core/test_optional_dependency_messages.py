@@ -1,6 +1,4 @@
 """The message of every ``OptionalDependencyError`` the package raises, verbatim (**W8.34**).
-    'sbi.torch': 'simulation-based inference with SBIEngine requires the optional dependency \'torch\', which is not installed.\nInstall ampere\'s "sbi" extra: pip install "ampere-astro[sbi]"',
-    'sbi.inference': 'simulation-based inference with SBIEngine requires the optional dependency \'sbi.inference\', which is not installed.\nInstall ampere\'s "sbi" extra: pip install "ampere-astro[sbi]"',
 
 Recorded on the code as it stood before W8.34 added ``install_command``, so that
 the addition is shown, not asserted, to leave every existing message
@@ -125,6 +123,8 @@ EXPECTED: dict[str, str] = {
     "emission.netcdf": "reading or writing a run as netCDF (any of h5netcdf+h5py or netCDF4 will do; arviz itself does not require one). h5netcdf is a base dependency of ampere, so this environment is incomplete requires the optional dependency 'h5netcdf', which is not installed.\nInstall it with: pip install h5netcdf",
     "parameter.paramax": "lowering a ParameterSet to a paramax pytree (ampere.backends.jax's job, not ampere.core's — see docs/design/contracts/parameters.md) requires the optional dependency 'paramax', which is not installed.\nInstall ampere's \"jax\" extra: pip install \"ampere-astro[jax]\"",
     "sbi": 'simulation-based inference with SBIEngine requires the optional dependency \'sbi\', which is not installed.\nInstall ampere\'s "sbi" extra: pip install "ampere-astro[sbi]"',
+    "sbi.torch": 'simulation-based inference with SBIEngine requires the optional dependency \'torch\', which is not installed.\nInstall ampere\'s "sbi" extra: pip install "ampere-astro[sbi]"',
+    "sbi.inference": 'simulation-based inference with SBIEngine requires the optional dependency \'sbi.inference\', which is not installed.\nInstall ampere\'s "sbi" extra: pip install "ampere-astro[sbi]"',
     "zeus": 'running the zeus ensemble slice sampler (ampere.inference.ZeusEngine) requires the optional dependency \'zeus\', which is not installed.\nInstall ampere\'s "zeus" extra: pip install "ampere-astro[zeus]"',
     "nautilus": 'running the nautilus nested sampler (ampere.inference.NautilusEngine) requires the optional dependency \'nautilus\', which is not installed.\nInstall ampere\'s "nautilus" extra: pip install "ampere-astro[nautilus]"',
     "ultranest": 'running the ultranest nested sampler (ampere.inference.UltranestEngine) requires the optional dependency \'ultranest\', which is not installed.\nInstall ampere\'s "ultranest" extra: pip install "ampere-astro[ultranest]"',
