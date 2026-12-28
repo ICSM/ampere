@@ -10,13 +10,16 @@ constructor plus ``device=``.
 from __future__ import annotations
 
 import dataclasses
+import math
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, ClassVar
 
-from .exceptions import TransformationError
-from .foreign import ForeignFunction
+import numpy as np
+
+from .exceptions import ContractError, TransformationError
+from .foreign import ForeignFunction, RelativeStep
 from .kernels import ArrayOps
-from .parameter import Derived, Parameter
+from .parameter import Derived, HierarchicalPrior, Log, Logit, Parameter
 from .transform import ChannelRequirements, Model, PortableModel
 
 __all__ = ["ForeignModel", "ForeignOutput"]
@@ -47,6 +50,33 @@ class ForeignOutput:
     fixed_grid: bool = False
 
 
+def _support(parameter: Parameter) -> tuple[Any, Any] | None:
+    """The bounds of *parameter*'s prior, or ``None`` where it has none that stay put.
+
+    A hierarchical prior's are those of its unconstraining bijection, which ampere infers
+    only where they do not follow the hyperparameters. A derived parameter has no prior,
+    and its inputs' bounds are not carried through its expression.
+    """
+    prior = parameter.prior
+    if prior is None or isinstance(prior, Derived):
+        return None
+    if isinstance(prior, HierarchicalPrior):
+        try:
+            bijection = parameter.unconstraining_bijection()
+        except ContractError:
+            return None
+        if isinstance(bijection, Logit):
+            return bijection.lower, bijection.upper
+        return (bijection.lower, math.inf) if isinstance(bijection, Log) else None
+    support = getattr(prior, "support", None)
+    if support is None:  # not a distribution that can say
+        return None
+    low, high = (np.asarray(bound, dtype=np.float64) for bound in support())
+    if not (np.isfinite(low).any() or np.isfinite(high).any()):
+        return None
+    return low, high
+
+
 class ForeignModel(PortableModel):
     """A spectral model whose arithmetic is a host callable (W8.0).
 
@@ -62,8 +92,14 @@ class ForeignModel(PortableModel):
     parameters
         The model's :class:`~ampere.core.Parameter` declarations. Their names
         are the callable's keywords.
-    jacobian, step, vectorised, failures, version
-        As on :class:`~ampere.core.foreign.ForeignFunction`.
+    jacobian, step, vectorised, failures, version, approximate_jacobian
+        As on :class:`~ampere.core.foreign.ForeignFunction`, but that **a finite
+        difference stays inside the parameter's prior** (W8.21). A step that would cross
+        a bound of its support is taken the other way, by a rule that depends on the value
+        alone, so a table valid only on the prior's range can be differentiated up to its
+        edges. The bounds are those of the priors declared here, also where the problem
+        ties the parameter or puts a population over it. A hierarchical prior's are used
+        where they do not follow its hyperparameters, and a derived parameter has none.
 
     Notes
     -----
@@ -98,10 +134,11 @@ class ForeignModel(PortableModel):
         output: ForeignOutput | Any,
         parameters: Sequence[Parameter],
         jacobian: str | Callable[..., Mapping[str, Any]] | None = None,
-        step: float | Mapping[str, float] | None = None,
+        step: float | RelativeStep | Mapping[str, float | RelativeStep] | None = None,
         vectorised: bool = False,
         failures: Sequence[type[Exception]] = (),
         version: str | None = None,
+        approximate_jacobian: bool = False,
     ) -> None:
         declared = output if isinstance(output, ForeignOutput) else ForeignOutput(output)
         super().__init__(declared.wavelength, channels=declared.channels)
@@ -121,12 +158,29 @@ class ForeignModel(PortableModel):
             vectorised=vectorised,
             failures=failures,
             version=version,
+            approximate_jacobian=approximate_jacobian,
         )
+        self._read_bounds()
         native = self.foreign.BACKEND != "reference"
         differentiable = self.foreign.DIFFERENTIABLE or (
             native and bool(self._foreign_held_fixed())
         )
         object.__setattr__(self, "DIFFERENTIABLE", differentiable)
+
+    def _read_bounds(self) -> None:
+        """Tell :attr:`foreign` where each argument's prior ends, for its finite differences."""
+        declared = {
+            name: _support(self.parameters[name])
+            for name in self.foreign.arguments
+            if name in self.parameters
+        }
+        self.foreign._bounds = {name: ends for name, ends in declared.items() if ends is not None}
+
+    def promote_buffer(self, name: str, **kwargs: Any) -> Parameter:
+        """As on every model; an argument that was demoted may come back with another prior."""
+        parameter = super().promote_buffer(name, **kwargs)
+        self._read_bounds()
+        return parameter
 
     def _foreign_held_fixed(self) -> tuple[ForeignFunction, ...]:
         """:attr:`foreign`, where no free parameter reaches it (W8.20).
