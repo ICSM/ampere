@@ -137,6 +137,7 @@ from ampere.results.exceptions import ResultsError
 from ampere.results.optimum import aligned
 
 from .exceptions import (
+    ApproximateJacobianWarning,
     DefaultStartWarning,
     EngineError,
     EnsembleSizeWarning,
@@ -1179,6 +1180,27 @@ def _has_gradient(problem: FittingProblem) -> bool:
     return problem.differentiable and (
         problem.capabilities_given or not problem.underivable_functions
     )
+
+
+def _warn_approximate_jacobian(engine: str, problem: FittingProblem) -> None:
+    """Say, once a run, that an engine with no accept step follows an approximate slope (W8.21)."""
+    named = [
+        f"{label}.{path} = {function!r}"
+        for label, functions in problem.foreign_functions.items()
+        for path, function in functions.items()
+        if function.approximate_jacobian
+    ]
+    if named:
+        warnings.warn(
+            f"ampere: {engine} follows the gradient with no accept step to correct it, and the "
+            f"Jacobian declared for {'; '.join(named)} is approximate "
+            f"(approximate_jacobian=True). The answer inherits that slope's error, and nothing "
+            f"in the run will show it. Use NUTSEngine, which accepts or refuses each step on the "
+            f"density itself, or a gradient-free engine; or declare an accurate jacobian= "
+            f"(ampere.core.check_jacobian compares one with a finite difference).",
+            ApproximateJacobianWarning,
+            stacklevel=3,
+        )
 
 
 def _native_point(problem: FittingProblem, point: np.ndarray) -> Any:

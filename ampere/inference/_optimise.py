@@ -98,10 +98,11 @@ from ampere.results import Optimum, StartSummary, hash_of, provenance_attrs
 from .engine import (
     _has_gradient,
     _non_differentiable_parts,
+    _warn_approximate_jacobian,
     draw_prior_positions,
     unconstrained_jacobian_correction,
 )
-from .exceptions import BoundSaturationWarning, EngineError
+from .exceptions import BoundSaturationWarning, EngineError, HessianFallbackWarning
 
 __all__ = [
     "OPTIMISE_METHODS",
@@ -856,6 +857,7 @@ def _map_route(problem: FittingProblem, positions: np.ndarray, options: dict[str
             f"optimise('map') needs steps >= 1 and a positive learning_rate, got {steps} and "
             f"{learning_rate}."
         )
+    _warn_approximate_jacobian("optimise('map')", problem)
     realised = realise(problem)
     if problem.backend == "torch":
         fit, hessian = _torch_fit, _torch_hessian
@@ -890,10 +892,19 @@ def _map_route(problem: FittingProblem, positions: np.ndarray, options: dict[str
     # of the numpy-path term (module docstring: the term is cheap and smooth).
     try:
         density_curvature = hessian(realised, mode)
-    except ForeignDerivativeError:
+    except ForeignDerivativeError as error:
         # A foreign function's declared Jacobian is itself a host call, so the
         # density has a gradient and no autodiff Hessian (W8.0): the scipy
         # route's finite differences, on the same density.
+        warnings.warn(
+            f"ampere: optimise('map') has no exact Hessian for its covariance, and took finite "
+            f"differences of the density instead: {error} The mode is not affected. If the "
+            f"routine is noisy or computes in float32, those widths can be wrong: take them from "
+            f"a sampler (NUTSEngine, EmceeEngine), or write the routine in the backend's own "
+            f"arithmetic, which has a Hessian.",
+            HessianFallbackWarning,
+            stacklevel=3,  # optimise()'s caller
+        )
         density_curvature = finite_difference_hessian(
             lambda u: float(problem.log_prob_unconstrained(u)), mode
         )
