@@ -1084,10 +1084,13 @@ def test_two_direct_holdings_whose_names_read_the_same_are_both_kept() -> None:
     """W8.0 kept one of them, so the other could be swapped and no hash moved."""
     clashing = Body({"b": routine(double)})
     clashing.__dict__["held.b"] = routine(triple)
-    for model in (Body({"1": routine(double), 1: routine(triple)}), clashing):
+    # The walk records the shared one at its shortest path, so only the other is at the clash.
+    shared = Body({"a.routine": (kept := routine(double)), "a": Helper(routine(triple))})
+    shared.line = kept
+    for model in (Body({"1": routine(double), 1: routine(triple)}), clashing, shared):
         found = model_foreign_functions(model)
         assert {function.fn for function in found.values()} == {double, triple}
-        assert len(found) == 2
+        assert len(found) == (3 if model is shared else 2)
 
 
 def test_a_record_makes_each_walk_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1111,7 +1114,7 @@ def test_a_model_s_attribute_that_will_not_say_its_class_is_not_reported() -> No
     """The walk looks into it all the same; only a mapping's items are then unread."""
     held = type("A", (Helper,), {})(routine())
     model = Body(held)  # which asks for the class itself, of what is assigned
-    type(held).__class__ = property(refuse)  # type: ignore[assignment]
+    type(held).__getattribute__ = refuse  # type: ignore[method-assign,assignment]
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert list(model_foreign_functions(model)) == ["held.routine"]
