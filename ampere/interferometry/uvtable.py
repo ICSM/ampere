@@ -164,7 +164,8 @@ def read_uvtable(
     ``# frequency = 230 GHz`` (a unit is required), from *wavelength*, or from a
     ``wavelength`` or ``freq`` column (``.npz``: a ``wavelength`` key in metres or a
     ``frequency`` key in hertz, scalar or per row; a wavelength outside 100 nm to
-    100 m, or a frequency outside 3 MHz to 3000 THz, is refused). One source is required, and
+    100 m, or a frequency outside 3 MHz to 3000 THz, is refused; one over 0.1 m is warned
+    about, in case it is in millimetres). One source is required, and
     two that disagree are refused. A header statement with no unit, or one that is
     not a single number (a list, a range, ``230,538``), is refused unless *wavelength*
     is given, when it is ignored with a warning. Only the observing wavelength or
@@ -188,16 +189,19 @@ def read_uvtable(
     gives the uncertainties; beside a weight or sigma column it is the third
     baseline coordinate and is skipped; anywhere else, as in ``u v w Re Im``, the
     file is refused. *columns* overrides the names and may use ``"skip"``. ``Re``,
-    ``Im`` are in jansky unless the column line gives another flux unit.
+    ``Im`` are in jansky unless the column line gives another flux unit. Units on a
+    line of their own (``# m m Jy Jy``, ``# units: ...``) are not read, with a warning.
 
     **``.npz``** archives hold ``u``, ``v``, either a complex ``V`` or ``Re`` and ``Im``
     (jansky), and one of ``weights`` (``weight``, ``wgt``, ``wt``) or ``sigma``
     (``uncertainty``), in any case; an archive with more than one of these is refused. A
     ``w`` beside one of them is the third baseline coordinate and is not used; on
     its own it is read as the weights with a warning, and refused if any of it is
-    negative. Every array but ``V`` must be real. Other keys are not loaded and
-    nothing is unpickled: ``frank``'s ``units`` dict is therefore not read, and its
-    archives need *uv_unit*.
+    negative. Every array but ``V`` must be real. ``Re``/``Im`` beside a ``V`` that they
+    do not agree with are not used, with a warning, and neither is a ``flag`` or
+    ``flags`` array, with a warning when it flags samples that have weight. Other keys
+    are not loaded and nothing is unpickled: ``frank``'s ``units`` dict is therefore
+    not read, and its archives need *uv_unit*.
 
     **Before trusting a new file**, check the units of ``u`` and ``v``, the sign,
     the weights against the scatter of the data (CASA's are inverse variances
@@ -467,6 +471,29 @@ _TEXT_BOUNDS = {
 }
 
 
+#: The flag arrays of an ``.npz`` archive, which are looked at only to warn (W8.35).
+_NPZ_FLAGS = ("flag", "flags")
+
+#: What a header line of bare units may hold, in lower case.
+_UNIT_WORDS = frozenset(
+    {"m", "cm", "mm", "um", "µm", "μm", "km"}
+    | {name.lower() for name in _WAVELENGTH_UNITS}
+    | {"jy", "mjy", "ujy", "µjy", "μjy"}
+    | {"jy^-2", "jy-2", "jy**-2", "1/jy^2", "1/jy2", "1/jy**2"}
+    | {"hz", "khz", "mhz", "ghz", "s", "-", "none", "dimensionless"}
+)
+
+
+def _is_units_line(comment: str) -> bool:
+    """Whether a comment line states units without naming the columns they belong to."""
+    if re.match(r"units?\s*[:=]", comment, re.IGNORECASE):
+        return True
+    body = re.sub(r"^units?\b", "", comment, flags=re.IGNORECASE)
+    tokens = re.sub(r"[\[\]()]", " ", body).replace(",", " ").replace(";", " ").lower().split()
+    named = [t for t in tokens if t not in ("-", "none", "dimensionless", "s")]
+    return len(tokens) >= 2 and bool(named) and all(t in _UNIT_WORDS for t in tokens)
+
+
 def _gives_uncertainty(name: str) -> bool:
     """Whether an array of this name is the weights or the sigmas (``w`` may be neither)."""
     return _COLUMN_NAMES.get(name.lower()) in ("weight", "sigma")
@@ -498,6 +525,14 @@ def _read_npz(file: Path) -> _Table:
                 for name in present
                 if name in _NPZ_KEYS or _gives_uncertainty(name)
             }
+            flags: dict[str, np.ndarray | None] = {}
+            for name in present:
+                if name.lower() not in _NPZ_FLAGS:
+                    continue
+                try:
+                    flags[name] = np.asarray(archive[name])
+                except (ValueError, OSError, EOFError, zlib.error, zipfile.BadZipFile):
+                    flags[name] = None  # not applied either way: warned about below
     except UVTableError:
         raise
     except (ValueError, OSError, EOFError, zlib.error, zipfile.BadZipFile) as exc:
@@ -526,6 +561,7 @@ def _read_npz(file: Path) -> _Table:
                 f"give Re and Im."
             )
         wanted["re"], wanted["im"] = vis.real, vis.imag
+        _check_parts(file, vis, pick("Re", "re"), pick("Im", "im"))
     else:
         wanted["re"], wanted["im"] = pick("Re", "re"), pick("Im", "im")
     missing = [name for name, value in wanted.items() if value is None]
@@ -567,8 +603,75 @@ def _read_npz(file: Path) -> _Table:
                 f"or one per row ({n})."
             )
         _check_plausible(f"{file.name}'s {name} array", column, _NPZ_BOUNDS[name])
+        if name == "wavelength":
+            _warn_long_wavelength(file, column)
         table.columns[name] = np.broadcast_to(column.reshape(-1), (n,)).copy()
+    if flags:
+        _warn_flags(file, flags, table.columns[uncertainty])
     return table
+
+
+def _check_parts(
+    file: Path, vis: np.ndarray, re_: np.ndarray | None, im: np.ndarray | None
+) -> None:
+    """Warn that ``Re``/``Im`` beside ``V`` say something else, and are not used."""
+    finite = np.abs(vis[np.isfinite(vis)])
+    tolerance = 1e-6 * float(finite.max()) if finite.size else 0.0
+    differing = [
+        name
+        for name, given, part in (("Re", re_, vis.real), ("Im", im, vis.imag))
+        if given is not None
+        and not (
+            given.shape == part.shape
+            and given.dtype.kind in "biuf"
+            and np.allclose(given, part, rtol=1e-6, atol=tolerance, equal_nan=True)
+        )
+    ]
+    if differing:
+        warnings.warn(
+            f"ampere.interferometry.read_uvtable: {file.name} holds V and "
+            f"{' and '.join(differing)} that do not agree with it. V is used. Save the archive with the one you mean: V, "
+            f"or Re and Im.",
+            UserWarning,
+            stacklevel=4,
+        )
+
+
+def _warn_long_wavelength(file: Path, wavelength: np.ndarray) -> None:
+    """Warn of a wavelength that is more likely millimetres than the metres it is read as."""
+    longest = _TEXT_BOUNDS["wavelength"][1]
+    usable = wavelength[np.isfinite(wavelength)]
+    if (usable > longest).any():
+        warnings.warn(
+            f"ampere.interferometry.read_uvtable: {file.name}'s wavelength array reaches "
+            f"{usable.max():g} and is read in metres. If it is in millimetres or another unit, "
+            f"every u and v given in metres is wrong: save the wavelength in metres, or a "
+            f"frequency array in hertz.",
+            UserWarning,
+            stacklevel=4,
+        )
+
+
+def _warn_flags(
+    file: Path, flags: Mapping[str, np.ndarray | None], uncertainty: np.ndarray
+) -> None:
+    """Warn that a flag array is not applied, when it flags a sample that is read as data."""
+    for name, flag in flags.items():
+        if flag is None or flag.dtype.kind not in "biu" or flag.shape != uncertainty.shape:
+            what = "cannot be matched to the samples"
+        else:
+            # A weight or sigma of zero or less already masks its sample.
+            count = int(((flag != 0) & (uncertainty > 0)).sum())
+            if not count:
+                continue
+            what = f"flags {count} sample(s) that have positive weights or sigmas"
+        warnings.warn(
+            f"ampere.interferometry.read_uvtable: {file.name}'s {name} array is not read, and "
+            f"{what}; they are used as data. Set the weights of the flagged samples to zero, or "
+            f"leave them out of the arrays.",
+            UserWarning,
+            stacklevel=4,
+        )
 
 
 def _check_plausible(
@@ -769,6 +872,14 @@ def _read_text(file: Path, columns: Sequence[str] | None) -> _Table:
             rows.append(stripped.replace(",", " "))
             continue
         comment = stripped.lstrip("#! \t")
+        if _is_units_line(comment):
+            warnings.warn(
+                f"ampere.interferometry.read_uvtable: {file.name}'s header line {stripped!r} "
+                f"states units on its own, and is not read. State each unit beside its column's "
+                f"name, as in '# u[m] v[m] Re[Jy] Im[Jy] weight', or pass uv_unit=.",
+                UserWarning,
+                stacklevel=3,
+            )
         for match in _HEADER_SPECTRAL.finditer(comment):
             before = re.split(r"[,;|]", comment[: match.start()])[-1]
             if _HEADER_QUALIFIER.fullmatch(before) is None:

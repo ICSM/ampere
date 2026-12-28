@@ -620,11 +620,18 @@ The prediction side is the same as above:
   (``# u[m] v[m] Re Im weight freq[GHz]``), which works beside ``columns=`` too. A
   column without one is read in hertz or metres, and the file is refused when a
   frequency is outside 3 MHz to 3000 THz or a wavelength outside 100 nm to 0.1 m
-  (``.npz`` arrays, which cannot state a unit, are refused beyond 100 m).
+  (``.npz`` arrays, which cannot state a unit, are refused beyond 100 m, and a
+  wavelength beyond 0.1 m is warned about, in case it is in millimetres). Units on a
+  header line of their own (``# m m Jy Jy``, ``# units: ...``) are not read, and are
+  warned about.
   A UVFITS frequency is in hertz unless its ``CUNIT`` card says kHz, MHz, GHz or
   THz, and is refused outside 3 MHz to 3000 THz.
   Frequencies are taken as written: no correction of the velocity frame is
   applied.
+* **What an** ``.npz`` **holds beside what is read.** ``Re``/``Im`` that do not agree with
+  a ``V`` are not used, and neither is a ``flag`` or ``flags`` array; each is warned about
+  (the flags only if they mark samples that have weight). Set the weights of flagged
+  samples to zero.
 * **A column or array called** ``w`` may be the weights or the third baseline
   coordinate. Beside a ``weight`` or ``sigma`` it is the coordinate and is not used.
   With neither, it is the weights in a text table that has it after ``Re`` and

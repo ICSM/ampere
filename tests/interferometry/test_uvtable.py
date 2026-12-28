@@ -303,6 +303,99 @@ class TestNpz:
         check(read_uvtable(path, uv_unit=u.m))
 
 
+class TestNotReadSilently:
+    """W8.35: what an archive or a header says that the reader does not use is warned about."""
+
+    @staticmethod
+    def archive(tmp_path: Path, **extra: Any) -> Path:
+        table = columns()
+        arrays = {
+            "u": table["u"],
+            "v": table["v"],
+            "V": table["re"] + 1j * table["im"],
+            "weights": table["weight"],
+            "wavelength": WAVE,
+            **extra,
+        }
+        path = tmp_path / "v.npz"
+        np.savez(path, **arrays)
+        return path
+
+    @staticmethod
+    def quiet(path: Path) -> VisibilitySet:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            return read_uvtable(path, uv_unit="lambda", convention="ampere")
+
+    @pytest.mark.parametrize("wavelength", [1.3, np.r_[WAVE, np.full(N - 1, 0.21)]])
+    def test_a_long_wavelength_in_an_npz(self, tmp_path: Path, wavelength: Any) -> None:
+        path = self.archive(tmp_path, wavelength=wavelength)
+        with pytest.warns(UserWarning, match=r"ampere\.interferometry.*millimetres.*frequency"):
+            data = read_uvtable(path, uv_unit="lambda", convention="ampere")
+        np.testing.assert_allclose(data.spectral_axis.values, np.broadcast_to(wavelength, N) * 1e6)
+
+    def test_parts_that_agree_with_v_are_quiet(self, tmp_path: Path) -> None:
+        table = columns()
+        check(self.quiet(self.archive(tmp_path, Re=table["re"].astype(np.float32), Im=table["im"])))
+
+    @pytest.mark.parametrize(
+        ("extra", "named"),
+        [
+            ({"Re": 2.0 * columns()["re"]}, "Re"),
+            ({"im": -columns()["im"]}, "Im"),
+            ({"Re": columns()["re"][:3]}, "Re"),
+        ],
+    )
+    def test_parts_that_disagree_with_v(
+        self, tmp_path: Path, extra: dict[str, np.ndarray], named: str
+    ) -> None:
+        path = self.archive(tmp_path, **extra)
+        with pytest.warns(UserWarning, match=rf"holds V and {named} that do not agree.*V is used"):
+            check(read_uvtable(path, uv_unit="lambda", convention="ampere"))
+
+    @pytest.mark.parametrize("key", ["flag", "FLAGS"])
+    def test_a_flag_array(self, tmp_path: Path, key: str) -> None:
+        flag = np.arange(N) < 3
+        path = self.archive(tmp_path, **{key: flag})
+        with pytest.warns(UserWarning, match=rf"{key} array is not read, and flags 3 sample"):
+            data = read_uvtable(path, uv_unit="lambda", convention="ampere")
+        assert not data.mask.any()
+
+    @pytest.mark.parametrize("flag", [np.ones(3, dtype=bool), np.array([None] * N)])
+    def test_a_flag_array_that_cannot_be_matched(self, tmp_path: Path, flag: np.ndarray) -> None:
+        path = self.archive(tmp_path, flag=flag)
+        with pytest.warns(UserWarning, match="cannot be matched"):
+            check(read_uvtable(path, uv_unit="lambda", convention="ampere"))
+
+    def test_a_flag_array_that_changes_nothing_is_quiet(self, tmp_path: Path) -> None:
+        check(self.quiet(self.archive(tmp_path, flag=np.zeros(N, dtype=bool))))
+        weight = np.where(np.arange(N) < 3, 0.0, columns()["weight"])
+        data = self.quiet(self.archive(tmp_path, weights=weight, flag=np.arange(N) < 3))
+        assert data.mask.sum() == 3
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "# m m Jy Jy",
+            "# [lambda], [lambda], [mJy], [mJy], [Jy^-2]",
+            "! units: metres throughout",
+            "# Unit = mJy",
+        ],
+    )
+    def test_a_line_of_units(self, tmp_path: Path, line: str) -> None:
+        header = f"# u v Re Im weight\n{line}\n"
+        path = write_text(tmp_path / "v.txt", columns(), header)
+        with pytest.warns(UserWarning, match=r"states units on its own, and is not read"):
+            check(read_uvtable(path, uv_unit="lambda", wavelength=WAVE * u.m, convention="ampere"))
+
+    def test_prose_is_not_a_line_of_units(self, tmp_path: Path) -> None:
+        header = "# u[lambda] v[lambda] Re Im weight\n# 12 m array, uv in s\n# Jy\n# - -\n"
+        path = write_text(tmp_path / "v.txt", columns(), header)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            check(read_uvtable(path, wavelength=WAVE * u.m, convention="ampere"))
+
+
 class TestThirdCoordinate:
     """``w`` is the weights in one file and the third baseline coordinate in another."""
 
