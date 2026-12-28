@@ -430,6 +430,7 @@ def coordinate_of(
     variable: str,
     *,
     coordinate: str | Callable[[dict[str, Axis]], tuple[np.ndarray, str]] | None = None,
+    group: str,
 ) -> tuple[str, np.ndarray]:
     """The coordinate axis a dataset variable is plotted against.
 
@@ -456,9 +457,12 @@ def coordinate_of(
     spatial = [name for name in data.dims if name not in ("chain", "draw")]
     if len(spatial) != 1:
         raise ResultsError(
-            f"dataset {variable!r} is indexed by {spatial}, and the 1-D diagnostics of "
-            f"diagnostics.md families B and C need exactly one ordered coordinate axis. "
-            f"Gridded kinds are out of scope here (DEVELOPMENT_PLAN.md §4.4)."
+            f"ampere cannot draw {variable!r} here: it is indexed by {spatial}, and the 1-D "
+            f"diagnostics of diagnostics.md families B and C need exactly one ordered "
+            f"coordinate axis. Gridded kinds are out of scope here (DEVELOPMENT_PLAN.md §4.4). "
+            f"Draw the image from the stored group instead, for example "
+            f'tree["{group}"]["{variable}"].median(("chain", "draw")).plot(), and pass '
+            f"datasets= to draw any one-dimensional datasets beside it."
         )
     name = str(spatial[0])
     if not name.endswith("_index"):
