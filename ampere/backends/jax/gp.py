@@ -990,9 +990,9 @@ class QuasisepGP(GPSolver):
     composition time. Coordinates need not arrive sorted — a Gaussian density
     is invariant under a simultaneous permutation of residuals, variances and
     coordinates — so this solver sorts internally and undoes the permutation
-    on the way out. The sort is ``jnp.argsort`` rather than numpy's, because
-    on the traced path the coordinates may be a traced array; where they are a
-    constant, XLA folds it away.
+    on the way out. The sort is numpy's where the coordinates are concrete,
+    which in ampere they always are, and ``jnp.argsort`` only where a caller
+    hands the solver a traced array (:meth:`_sorted` says why).
 
     What is O(N) and what is not, stated plainly, as the core's is:
 
@@ -1027,6 +1027,11 @@ class QuasisepGP(GPSolver):
 
     Notes
     -----
+    **``dataclasses.replace`` does not carry ``device`` or ``provider`` over.**
+    Both are ``InitVar``\ s, so a copy made with it takes the defaults (the
+    CPU, ``"auto"``) whatever the original was built with; pass both again,
+    ``dataclasses.replace(solver, jitter=..., device=..., provider=...)``.
+
     **No float32 opt-out here.** ``celerite2.jax`` coerces every input to
     float64 in its own ``_as_tensor`` and registers its custom calls for
     float64 only, and the scan provider is float64 by the same policy, so
