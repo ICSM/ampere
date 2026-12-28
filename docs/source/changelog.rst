@@ -111,6 +111,9 @@ Unreleased
   latent draws alike: a likelihood with its gradient is 1.6 to 6 times faster on a CPU.
   A batch of parameter vectors on one axis is better served by
   ``assembly="direct"``, as :doc:`solvers` explains.
+  On jax, its gradient and Hessian were wrong, with no error, for data with a
+  signal-to-noise ratio of about 10 000 or more; anyone who fitted such data with the
+  development version should fit it again. The value was not affected.
   This makes ``finufft`` a dependency of the base install, and ``jax-finufft`` one of
   the ``jax`` extra except on Windows.
 

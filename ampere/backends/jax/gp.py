@@ -204,6 +204,7 @@ from ampere.core.kernels import (
 )
 from ampere.core.likelihood import attach_fixed_covariance, fixed_covariance_of
 
+from . import _definite
 from ._config import BACKEND, require_x64
 from ._device import DEVICE, device_flag, place_on, resolve_device
 from ._nufft import JaxTransforms, transform_library
@@ -2011,6 +2012,7 @@ class _FourierSolve(NamedTuple):
     sums: SumsOverData
     root: jax.Array
     diagonal: jax.Array
+    capacitance: jax.Array
     lower: jax.Array
 
 
@@ -2124,8 +2126,9 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         diagonal = ops.scalar(variance) + self.jitter**2
         normal = sums.normal_matrix(1.0 / diagonal)
         capacitance = jnp.eye(grid.size) + normal * root[:, None] * root[None, :]
-        lower = jnp.linalg.cholesky(self.place(capacitance))
-        return _FourierSolve(grid, layout, ops, points, sums, root, diagonal, lower)
+        capacitance = self.place(capacitance)
+        lower = _definite.factor(capacitance)
+        return _FourierSolve(grid, layout, ops, points, sums, root, diagonal, capacitance, lower)
 
     def _projected(self, solve: _FourierSolve, residuals: jax.Array) -> jax.Array:
         r"""``Psi^T D^-1 r``, always ``(m, k)``, in the solve's dtype."""
@@ -2192,11 +2195,14 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         return solve.ops.scalar(residual)
 
     def _value(self, solve: _FourierSolve, residuals: jax.Array) -> jax.Array:
-        whitened = jsl.solve_triangular(solve.lower, self._projected(solve, residuals), lower=True)
+        # Not through the factor's own derivative: see ``_definite``.
+        explained = _definite.quadratic_form(
+            solve.capacitance, solve.lower, self._projected(solve, residuals)
+        )
         divisor = solve.diagonal if jnp.ndim(residuals) == 1 else solve.diagonal[:, None]
-        quadratic = jnp.sum(residuals * residuals / divisor) - jnp.sum(whitened * whitened)
-        log_determinant = jnp.sum(jnp.log(solve.diagonal)) + 2.0 * jnp.sum(
-            jnp.log(jnp.diag(solve.lower))
+        quadratic = jnp.sum(residuals * residuals / divisor) - explained
+        log_determinant = jnp.sum(jnp.log(solve.diagonal)) + _definite.log_determinant(
+            solve.capacitance, solve.lower
         )
         return jnp.asarray(
             -0.5 * (quadratic + _columns(residuals) * log_determinant + residuals.size * _LOG_2PI),

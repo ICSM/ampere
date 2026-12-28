@@ -34,6 +34,8 @@ class Native:
     value: Callable[..., float]
     gradient: Callable[..., np.ndarray] | None = None
     hessian: Callable[..., np.ndarray] | None = None
+    #: The gradient again, by the forward mode alone, where the backend has a public one.
+    forward: Callable[..., np.ndarray] | None = None
     #: ``(solver, data, thetas)``: values and gradients of a stack under ``vmap``.
     batch: Callable[..., tuple[np.ndarray, np.ndarray]] | None = None
 
@@ -84,6 +86,7 @@ def _jax() -> Native:
         lambda s, d, t: float(density(s, d)(jnp.asarray(t))),
         lambda s, d, t: np.asarray(jax.jit(jax.grad(density(s, d)))(jnp.asarray(t))),
         lambda s, d, t: np.asarray(jax.jit(jax.hessian(density(s, d)))(jnp.asarray(t))),
+        lambda s, d, t: np.asarray(jax.jacfwd(density(s, d))(jnp.asarray(t))),
         batch,
     )
 
@@ -123,6 +126,7 @@ def _torch() -> Native:
         lambda s, d, t: torch.autograd.functional.hessian(
             density(s, d), torch.as_tensor(t)
         ).numpy(),
+        lambda s, d, t: torch.func.jacfwd(density(s, d))(torch.as_tensor(t)).numpy(),
         batch,
     )
 
@@ -178,28 +182,93 @@ def test_the_gradient_and_the_hessian_agree(differentiable: Native, axes: int) -
         )
 
 
-@pytest.mark.parametrize("axes", [1, 2])
-def test_a_high_signal_to_noise_ratio_costs_digits_and_not_the_answer(
-    native: Native, axes: int
-) -> None:
-    """A thousand to one, where every precision is a million.
+@dataclasses.dataclass(frozen=True)
+class Truth:
+    """log p at :data:`THETA` with its derivatives, computed in 50 digits."""
 
-    The transform's error is relative to the sum of the precisions, so this is
-    where its tolerance shows. The two direct implementations differ from one
-    another by 1e-6 of a nat here already.
+    counts: tuple[int, ...]
+    size: int
+    width: float
+    value: float
+    gradient: tuple[float, ...]
+    hessian: tuple[tuple[float, ...], ...]
+
+
+# At a signal-to-noise ratio of 1e4. The recipe: mpmath at mp.dps = 50, from the
+# doubles _truth_data returns. The complex form of the same grid model,
+# M = I + W^1/2 F^H D^-1 F W^1/2 with W the spectral weights of a Matern-3/2 kernel
+# written out in mpmath and F's columns powers of exp(-i h (x - c)); then
+# r'D^-1 r - |L^-1 b|^2 + log|M| + log|D| + N log(2 pi), over minus two, with L from
+# mpmath.cholesky; central differences at a step of 1e-10, whose own error is 1e-20.
+TRUTHS = {
+    1: Truth(
+        (33,),
+        1500,
+        10.0,
+        11425.658867321237146,
+        (-10.09091121009233, 10.192448896782045, 45.76589158069475),
+        (
+            (-58.695321597002895, 17.43947298519453, 0.33298702434216204),
+            (17.43947298519453, -14.28298593198991, 0.27415398496230103),
+            (0.33298702434216204, 0.27415398496230103, -3087.812235452438),
+        ),
+    ),
+    2: Truth(
+        (13, 11),
+        600,
+        2.0,
+        4031.968656360021317981,
+        (-112.7018429420823, 91.1654263843704, 31.845725723320722),
+        (
+            (16.051739542724423, 73.61010877630298, -2.3571096650919765),
+            (73.61010877630298, -110.37472579101377, 1.2015063314633703),
+            (-2.3571096650919765, 1.2015063314633703, -1063.4287058363955),
+        ),
+    ),
+}
+
+
+def _truth_data(axes: int) -> tuple[np.ndarray, ...]:
+    truth = TRUTHS[axes]
+    rng = np.random.default_rng(11 + truth.size)
+    points = rng.uniform(0.0, truth.width, (truth.size, axes))
+    points = np.sort(points, axis=0) if axes == 1 else points
+    sigma = 1e-4 * rng.uniform(0.6, 1.5, truth.size)
+    noise = sigma * rng.normal(size=truth.size)
+    return points, np.sin(1.3 * points.sum(axis=1)) + noise, sigma
+
+
+@pytest.mark.parametrize("assembly", ["direct", "nufft"])
+@pytest.mark.parametrize("axes", [1, 2])
+def test_a_high_signal_to_noise_ratio_against_the_truth(
+    native: Native, axes: int, assembly: str
+) -> None:
+    """Ten thousand to one: the value and **every** derivative against 50 digits.
+
+    jax's gradient and Hessian had no correct digit here until W8.37, on either
+    path, in either mode, with the value right to 1e-4. Two paths of one backend
+    compared at a thousand to one could not see it.
     """
-    direct, transform = _pair(native, axes)
-    data = _data(axes, noise=1e-3, size=1500)
-    assert native.value(transform, data, THETA) == pytest.approx(
-        native.value(direct, data, THETA), abs=1e-3
-    )
-    for derivative in (native.gradient, native.hessian):
+    truth, data = TRUTHS[axes], _truth_data(axes)
+    solver = native.solver(basis_size=truth.counts, assembly=assembly)
+    assert native.value(solver, data, THETA) == pytest.approx(truth.value, abs=2e-3)
+    gradient, hessian = np.array(truth.gradient), np.array(truth.hessian)
+    for derivative in (native.gradient, native.forward):
         if derivative is not None:
-            expected = derivative(direct, data, THETA)
-            assert derivative(transform, data, THETA) == pytest.approx(
-                expected, abs=1e-3 * np.abs(expected).max()
+            assert derivative(solver, data, THETA) == pytest.approx(
+                gradient, abs=2e-4 * np.abs(gradient).max()
             )
-    points, residual, sigma = data
+    if native.hessian is not None:
+        assert native.hessian(solver, data, THETA) == pytest.approx(
+            hessian, abs=1e-4 * np.abs(hessian).max()
+        )
+
+
+@pytest.mark.parametrize("axes", [1, 2])
+def test_a_high_signal_to_noise_ratio_leaves_the_conditionals(native: Native, axes: int) -> None:
+    """A thousand to one, where every precision is a million, and the paths still agree."""
+    direct, transform = _pair(native, axes)
+    points, residual, sigma = _data(axes, noise=1e-3, size=1500)
     call = (native.kernel(1.0, 1.0), points, residual, sigma**2, _arguments(THETA))
     # Against leave-one-out terms that run to hundreds here.
     assert transform.conditional_loo(*call) == pytest.approx(
