@@ -32,7 +32,8 @@ Unreleased
   its arguments are held fixed, say ``fixed_arguments=True`` (a
   ``ForeignModel`` works it out, on its own or as a part of another model); a call
   that breaks the promise stops the run, and a grid that keeps changing warns.
-  Setting ``DIFFERENTIABLE = True`` by hand no longer does.
+  Setting ``DIFFERENTIABLE = True`` by hand no longer does. A place that AMPERE
+  could not look into is named in a warning when the problem is composed.
 * **Photometry has a front door,** ``ampere.photometry``.
   :func:`~ampere.photometry.read_photometry` reads a table of fluxes (CSV,
   VOTable or astropy ``Table``), or VizieR's photometry for a target, into a

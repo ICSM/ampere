@@ -211,6 +211,7 @@ If you forget it nothing goes wrong: when the problem is composed, AMPERE looks 
 
 **When the routine's arguments are all held fixed** no Jacobian is needed.
 A ``ForeignModel`` whose parameters are all fixed works that out for itself.
+If it is a part of another model, NUTS and VI also check that the outer model always passes it the same values, and stop, naming the argument, if it does not; emcee, dynesty and the other gradient-free engines do not need this and do not check it.
 Anywhere else, say so where you wrap the routine::
 
     self.opacity = self.FOREIGN(grain_opacity, ["log_size"], fixed_arguments=True)
@@ -242,7 +243,8 @@ A hash of a wrapper cannot see the compiled library behind it, so say which vers
 The record says where, as ``instrument.gain.helper.routine`` under the dataset's label.
 What is *not* found is a ``ForeignFunction`` that you build afresh inside a method, reach through another module's function, get from a mapping that makes its values on request, or attach to an array or a tensor, and a routine that you call without wrapping it.
 Swapping one of those changes the fit and no hash, and ``version=`` does not help there.
-If AMPERE meets an object that it cannot look into, it says so in a warning and carries on.
+When you compose the problem AMPERE warns, naming the place, about an object that it cannot look into, about a dictionary whose keys are objects of your own class (it then cannot record which key goes with which routine), and about a routine that belongs to another piece and is reached only through an object that points back to this one, such as a project that lists all your steps.
+It cannot warn about the cases in the list above, because nothing shows it that something was missed.
 Hold the wrapped routine on the piece that calls it, wrapped once for each place that uses it; if you cannot, register a number that you change with the routine, ``self.register_buffer("routine_version", 2.0)``, which the hashes do include.
 
 

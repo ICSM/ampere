@@ -1097,8 +1097,19 @@ are all held fixed, no Jacobian is needed and the piece stays differentiable:
   so it has a gradient, an empty one, when none of them is free (a derived
   parameter is free if anything it is computed from is). That holds for one that is
   a part of another piece too. There its parameters are not the problem's, and the
-  piece round it decides what it is called with, so composing the problem also
-  holds its function to the first call's arguments, by the check below.
+  piece round it decides what it is called with, so its calls are held to what they
+  were given at first, **only while a gradient is asked for**: by the realisation that
+  a gradient engine (or `realise`) makes, or by the engine for a density of the
+  caller's own. The first evaluation, at the reference values, is what they are held
+  to; a call is known by its order in the evaluation, so one background may serve two
+  models, or one model twice, with a constant each, and a call mapped over a stack of
+  constants may pass any of them. A call that moves raises `TransformationError`
+  naming the argument, by the comparison below. Nothing is kept on the function, so
+  another problem cannot loosen the check, and `log_prob`, a gradient-free engine and
+  a simulation are not subject to it. A `capabilities=` given by hand turns it off,
+  as it does the flag. A piece whose calls change in number or order from one
+  evaluation to the next (a Python branch on a value, on torch) may be refused
+  although each passes a constant.
 - **Elsewhere the author declares it**, `ForeignFunction(fn, [...],
   fixed_arguments=True)`, since which value reaches an argument is that piece's
   own code. The declaration is checked as the fit runs: the first call's
@@ -1121,7 +1132,7 @@ are all held fixed, no Jacobian is needed and the piece stays differentiable:
   the grid with a fitted parameter and cuts it (`detach`, `stop_gradient`, a numpy
   copy) gets a density that is right and a gradient that is **silently wrong**. A
   function with fixed arguments called on more than 64 different grids therefore
-  warns, once; a short run, or a pool that pickles the function per task, may stay
+  warns, once (a grid equal to the last one is not looked at again); a short run, or a pool that pickles the function per task, may stay
   below that. Such a parameter belongs among the arguments, with a `jacobian=`.
 
 **What provenance sees** (*amended W8.20*). `ampere_foreign_callables` and the
@@ -1130,13 +1141,25 @@ component and path (`"sed"`, `"instrument.gain.helper.routine"`), with its
 argument names. `tests/core/test_foreign_walk.py` pins both columns of the table.
 
 **The walk runs none of the user's code.** It tests types with `type()`, reads
-attributes, slots and containers through Python's own descriptors, and calls no
-`__getattr__`, property, iterator or `__str__`, because any of these can raise, or
-load a file (the one thing it does ask is the hash of a `ChainMap`'s keys, to know
-which layer wins), and the record is taken when the sampling is already done. So it opens
-only containers that keep their items the way Python's own do. An object that
-still cannot be read is left out, never raised for, with one warning that names
-where it is and the numeric-buffer remedy.
+attributes, slots and containers through Python's own descriptors, tells classes and
+objects apart by identity, and calls no `__getattr__`, property, iterator, `__str__`,
+`__hash__` or `__eq__`, because any of these can raise, or load a file, and the record
+is taken when the sampling is already done. So it opens only containers that keep
+their items the way Python's own do. **The exception is a mapping that a model holds
+itself**, one of the user's own class included: W8.0 read it by its own `items` and
+`str` of its keys, and is followed there so that those hashes stand (a library's
+mapping, such as an open `.npz`, is not read; where the user's code raises, the
+mapping is reported and left out).
+
+**It warns when the problem is composed, on every backend**, naming the place, once for
+each of three things. (a) *An object that it could not read*, which includes one whose
+class puts something else over `__dict__`; what is beside that object, or on its class, is
+still read. (b) *A mapping with a function under a key that has no text another process
+would share*, an object of the user's own class: the function is recorded, and which
+key it goes with is not, so exchanging two of them moves no hash. (c) *A function of
+another piece that was left out* because the way to it leads back to this one (below),
+unless the problem records that function elsewhere. The table's other "no" rows are
+silent: nothing there tells the walk that anything was missed.
 
 **Each object is recorded once**, a function included: by its least private, then
 shortest, then alphabetically first path, whatever order a set or a mapping gives.
@@ -1147,16 +1170,19 @@ lists, tuples and mappings that are, which are each named, as W8.0 named them.
 
 **What a class offers is what attribute lookup finds**: a default that a subclass or
 the instance replaced does not count, and a method that was overridden counts only
-if the one over it calls it. **Another piece's functions are not a piece's own**: from
+if the one over it calls it, by `super()` or by the base's name. The one over it is
+read through its decorators: `__wrapped__`, the closure of the function a decorator
+returned, and what a `partialmethod`, a `cached_property` or a wrapper object keeps.
+Where it is compiled and cannot be read, the base's version counts. **Another piece's functions are not a piece's own**: from
 an attribute of a class the walk does not enter other instances of that class (a
 registry), and from an object that leads back to the piece it does not enter the
 other pieces there (a project that lists its steps).
 
 | Held by the piece, or by anything it holds | Seen |
 |---|---|
-| an attribute; a slot, a dataclass or named-tuple field; a class attribute | yes, the one that attribute lookup finds |
+| an attribute, of a `threading.local` or a subclass of `str` or `int` too; a slot, a dataclass or named-tuple field; a class attribute | yes, the one that attribute lookup finds; of a `threading.local` subclass **no**, with a warning |
 | an item of a list, tuple, deque, set or object array, at any depth | yes; in a set, members are told apart by their content |
-| a value or a key of a `dict`, any subclass of it, `UserDict`, `ChainMap` or `MappingProxyType`, or of a view of one | yes; a key with no text of its own by its position |
+| a value or a key of a `dict`, any subclass of it, `UserDict`, `ChainMap` or `MappingProxyType`, or of a view of one | yes; the key is named by its text (text, numbers, enumeration members, dates, paths, units, classes, ranges, and tuples and frozen sets of these), and one with none by its class |
 | a helper object, or a helper's helper, in a cycle or not | yes |
 | a closure, a default argument, a method (a special one such as `__getitem__` too) defined where the function was | yes |
 | a `functools.partial`, a bound method's object (`table.get` too), a `functools.wraps` or `lru_cache` wrapper | yes |
@@ -1166,11 +1192,11 @@ other pieces there (a project that lists its steps).
 | a value made on request by a mapping or sequence class of the user's or a library's (an open `.npz`, an HDF5 group) | **no**; the attributes of such an object are looked into |
 | an attribute of an array or tensor, or of an `xarray` or `pandas` object (`attrs`); a field of a structured array | **no** |
 | an attribute of a metaclass; a class's attribute that is an instance of that class | **no** |
-| another piece, held by an object that also leads back to this one | **no** |
+| another piece, held by an object that also leads back to this one | **no**, with a warning if there is a function in it |
 | which of two places shares one function or helper object, except directly on a model | **no**: it is recorded at the first; wrap the routine once for each |
 | a module global reached through another function, or through a module's attribute | **no** |
 | one built inside a method at each call | **no** |
-| behind a weak reference, in a generator or an iterator, or inside a compiled object | **no** |
+| behind a weak reference, in a generator or an iterator, or inside a compiled object (`operator.methodcaller`, a `ContextVar`) | **no** |
 | a host routine called with no `ForeignFunction` round it | **no** |
 
 Swapping a routine the walk does not see changes the density and moves no hash,
