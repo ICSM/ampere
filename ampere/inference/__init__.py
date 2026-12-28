@@ -295,6 +295,7 @@ from .exceptions import (
     DefaultStartWarning,
     EngineError,
     EnsembleSizeWarning,
+    HessianFallbackWarning,
     SampleBudgetWarning,
     SamplingFailureWarning,
 )
@@ -331,6 +332,7 @@ __all__ = [
     "Engine",
     "EngineError",
     "EnsembleSizeWarning",
+    "HessianFallbackWarning",
     "NUTSEngine",
     "NautilusEngine",
     "NumpyroEngine",

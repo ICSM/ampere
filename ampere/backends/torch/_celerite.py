@@ -82,6 +82,8 @@ from typing import Any
 import numpy as np
 import torch
 
+from ampere.core.exceptions import CapabilityError
+
 __all__ = [
     "LinAlgError",
     "factor",
@@ -136,6 +138,47 @@ def _like(array: np.ndarray, reference: torch.Tensor) -> torch.Tensor:
     return torch.as_tensor(array, dtype=reference.dtype, device=reference.device)
 
 
+class _FirstDerivativeOnly(torch.autograd.Function):
+    """The identity on its first *count* tensors, refusing to be differentiated.
+
+    Every ``backward`` below computes its products in compiled code, so under
+    ``create_graph=True`` its results carry no graph and torch would take every
+    second derivative through them as **zero, without an error** (W8.38).
+    :func:`torch.autograd.function.once_differentiable` does not prevent that: it
+    hangs its refusal on a fresh leaf, and torch visits only the nodes between
+    the output and the inputs asked for, so ``torch.autograd.functional.hessian``
+    never reaches it. The results are therefore passed through this node
+    together with everything they depend on, the original inputs and the
+    cotangents, which puts the refusal on the path.
+    """
+
+    @staticmethod
+    def forward(  # pyrefly: ignore[bad-override]
+        ctx: Any, name: str, count: int, *tensors: torch.Tensor
+    ) -> tuple[torch.Tensor, ...]:
+        ctx.operation = name
+        return tuple(tensor.clone() for tensor in tensors[:count])
+
+    @staticmethod
+    def backward(ctx: Any, *cotangents: Any) -> Any:  # pyrefly: ignore[bad-override]
+        raise CapabilityError(
+            f"QuasisepGP on torch has a first derivative and no second: its O(N) recursions are "
+            f"celerite2's compiled kernels, and the reverse pass of {ctx.operation!r} cannot "
+            f"itself be differentiated. Where an exact Hessian is needed, use DenseGP (or the "
+            f"approximate HilbertSpaceGP and EquispacedFourierGP); otherwise take finite "
+            f"differences of the gradient, which is exact."
+        )
+
+
+def _first_derivative_only(
+    name: str, gradients: tuple[torch.Tensor, ...], *sources: torch.Tensor
+) -> tuple[torch.Tensor, ...]:
+    """*gradients*, made to refuse a derivative with respect to any of *sources*."""
+    if not torch.is_grad_enabled():  # an ordinary backward pass: no graph is being built
+        return gradients
+    return _FirstDerivativeOnly.apply(name, len(gradients), *gradients, *sources)
+
+
 class _Factor(torch.autograd.Function):
     """``factor(t, c, a, U, V) -> (d, W)``: the LDLᵀ of ``K + diag(a)``."""
 
@@ -172,6 +215,7 @@ class _Factor(torch.autograd.Function):
             nan = np.full(size, np.nan, dtype=np.float64)
             return _like(nan, t), _like(np.full((size, rank), np.nan), t)
         ctx.celerite = (points, decay, diagonal, left, right, d, W, S)
+        ctx.save_for_backward(t, c, a, U, V)
         return _like(d, t), _like(W, t)
 
     @staticmethod
@@ -201,13 +245,14 @@ class _Factor(torch.autograd.Function):
             np.empty((size, rank), dtype=np.float64),
             np.empty((size, rank), dtype=np.float64),
         )
-        return (
+        gradients = (
             _like(bt, bd),
             _like(bc, bd),
             _like(ba, bd),
             _like(bU, bd),
             _like(bV, bd),
         )
+        return _first_derivative_only("factor", gradients, *ctx.saved_tensors, bd, bW)
 
 
 def _five_argument_op(name: str) -> type[torch.autograd.Function]:
@@ -245,6 +290,7 @@ def _five_argument_op(name: str) -> type[torch.autograd.Function]:
                 np.empty((size, rank, columns), dtype=np.float64),
             )
             ctx.celerite = (points, decay, left, right, target, Z, F)
+            ctx.save_for_backward(t, c, U, V, Y)
             return _like(Z, t)
 
         @staticmethod
@@ -270,7 +316,14 @@ def _five_argument_op(name: str) -> type[torch.autograd.Function]:
                 np.empty((size, rank), dtype=np.float64),
                 np.empty((size, columns), dtype=np.float64),
             )
-            return (_like(bt, bZ), _like(bc, bZ), _like(bU, bZ), _like(bV, bZ), _like(bY, bZ))
+            gradients = (
+                _like(bt, bZ),
+                _like(bc, bZ),
+                _like(bU, bZ),
+                _like(bV, bZ),
+                _like(bY, bZ),
+            )
+            return _first_derivative_only(name, gradients, *ctx.saved_tensors, bZ)
 
     _Op.__name__ = f"_{name.title().replace('_', '')}"
     return _Op

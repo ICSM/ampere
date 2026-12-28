@@ -63,7 +63,10 @@ The routes
     torch and jax: a gradient MAP through :func:`ampere.core.realise` —
     ``torch.optim.LBFGS`` (Adam as the fallback) or
     ``jax.scipy.optimize.minimize(method="BFGS")`` (``optax.adam`` as the
-    fallback) — with an autodiff Hessian.
+    fallback) — with an autodiff Hessian, or, where a piece has a first
+    derivative and no second (``QuasisepGP`` on torch and, by default, on jax),
+    central differences of the gradient and a
+    :class:`~ampere.inference.HessianFallbackWarning` (W8.38).
 ``"vi"``
     torch and jax: :class:`~ampere.inference.VIEngine`'s fitted ``laplace``
     guide, its mean as the point and its covariance as the covariance.
@@ -85,6 +88,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import warnings
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -92,11 +96,12 @@ from typing import Any
 import numpy as np
 
 from ampere.core.dataset import LIKELIHOOD_COMPONENT, FittingProblem
-from ampere.core.foreign import ForeignDerivativeError
+from ampere.core.exceptions import CapabilityError
+from ampere.core.foreign import ForeignDerivativeError, foreign_callables
 from ampere.results import Optimum, StartSummary, hash_of, provenance_attrs
 
 from .engine import draw_prior_positions, unconstrained_jacobian_correction
-from .exceptions import BoundSaturationWarning, EngineError
+from .exceptions import BoundSaturationWarning, EngineError, HessianFallbackWarning
 
 __all__ = [
     "OPTIMISE_METHODS",
@@ -105,6 +110,7 @@ __all__ = [
     "constrained_objective",
     "covariance_from_hessian",
     "finite_difference_hessian",
+    "gradient_difference_hessian",
     "optimise",
     "saturated_bounds",
     "warm_start_gp",
@@ -171,6 +177,20 @@ CONSTRAINED, UNCONSTRAINED = "constrained", "unconstrained"
 #: indistinguishable from zero at finite-difference precision, and a
 #: covariance built from it would be a confident ball around a flat direction.
 _EIGENVALUE_FLOOR = 1e-8
+
+#: The first step of :func:`gradient_difference_hessian`, times ``max(1, |u_i|)``:
+#: the cube root of the machine precision, which balances a central difference's
+#: truncation error against the gradient's rounding.
+_GRADIENT_STEP = float(np.finfo(float).eps) ** (1.0 / 3.0)
+
+#: A step outside this range of a coordinate's own curvature scale is taken
+#: again, at :data:`_REDONE_STEP` of the scale, at most :data:`_STEP_ROUNDS` times.
+_STEP_RANGE = (1e-6, 1e-2)
+_REDONE_STEP = 1e-3
+_STEP_ROUNDS = 3
+
+#: Where ampere's own files are, for a warning to look past.
+_PACKAGE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "")
 
 
 # ---------------------------------------------------------------------------
@@ -501,6 +521,47 @@ def finite_difference_hessian(
             ) / (4.0 * step[i] * step[j])
             hessian[i, j] = hessian[j, i] = value
     return hessian
+
+
+def gradient_difference_hessian(
+    gradient: Callable[[np.ndarray], np.ndarray], point: np.ndarray
+) -> tuple[np.ndarray, int]:
+    """``(Hessian, gradient calls)`` at *point*, by central differences of *gradient*.
+
+    For a density with an exact gradient and no second derivative (W8.38). Each
+    row is ``(g(u + h e_i) - g(u - h e_i)) / 2h`` with
+    ``h = eps^(1/3) max(1, |u_i|)``, and the matrix is symmetrised: ``2 k`` calls
+    for ``k`` parameters. A coordinate whose curvature scale ``1/sqrt(|H_ii|)``
+    turns out to be under a hundred steps, or over a million, was differenced
+    across its width or into rounding, and its row is taken again at a
+    thousandth of that scale (two more calls each time).
+    """
+    x = np.asarray(point, dtype=float).reshape(-1)
+    n = x.size
+    step = _GRADIENT_STEP * np.maximum(1.0, np.abs(x))
+    rows = np.empty((n, n))
+    calls = 0
+    wanted = np.ones(n, dtype=bool)
+    for _ in range(1 + _STEP_ROUNDS):
+        for i in np.flatnonzero(wanted):
+            up, down = x.copy(), x.copy()
+            up[i] += step[i]
+            down[i] -= step[i]
+            difference = np.asarray(gradient(up), float) - np.asarray(gradient(down), float)
+            rows[i] = difference / (up[i] - down[i])
+            calls += 2
+        curvature = np.abs(np.diag(rows))
+        usable = np.isfinite(curvature) & (curvature > 0)
+        scale = 1.0 / np.sqrt(np.where(usable, curvature, 1.0))
+        low, high = _STEP_RANGE
+        wanted = usable & ((step < low * scale) | (step > high * scale))
+        # A step below the coordinate's own rounding would difference nothing.
+        redone = np.maximum(_REDONE_STEP * scale, 1e3 * np.spacing(np.abs(x)))
+        wanted &= redone != step
+        if not wanted.any():
+            break
+        step = np.where(wanted, redone, step)
+    return 0.5 * (rows + rows.T), calls
 
 
 def covariance_from_hessian(hessian: Any) -> tuple[np.ndarray | None, str | None]:
@@ -853,9 +914,9 @@ def _map_route(problem: FittingProblem, positions: np.ndarray, options: dict[str
         )
     realised = realise(problem)
     if problem.backend == "torch":
-        fit, hessian = _torch_fit, _torch_hessian
+        fit, hessian, gradient = _torch_fit, _torch_hessian, _torch_gradient
     elif problem.backend == "jax":
-        fit, hessian = _jax_fit, _jax_hessian
+        fit, hessian, gradient = _jax_fit, _jax_hessian, _jax_gradient
     else:  # a third registered realisation: the scipy route is the honest answer
         raise EngineError(
             f"optimise('map') knows how to drive the torch and jax realisations; this problem's "
@@ -892,6 +953,11 @@ def _map_route(problem: FittingProblem, positions: np.ndarray, options: dict[str
         density_curvature = finite_difference_hessian(
             lambda u: float(problem.log_prob_unconstrained(u)), mode
         )
+    except Exception as error:
+        if not _lacks_second_derivative(error):
+            raise
+        density_curvature, calls = _fallback_hessian(problem, gradient(realised), mode, error)
+        evaluations += calls
     curvature = -(
         density_curvature - finite_difference_hessian(lambda u: jacobian_term(problem, u), mode)
     )
@@ -907,6 +973,57 @@ def _map_route(problem: FittingProblem, positions: np.ndarray, options: dict[str
         evaluations=evaluations,
         starts=tuple(summaries),
     )
+
+
+def _lacks_second_derivative(error: Exception) -> bool:
+    """Whether *error* says that a density with a gradient has no exact Hessian.
+
+    By what the backends raise, not by a list of solvers: ampere's own
+    :class:`~ampere.core.exceptions.CapabilityError` and jax's missing rules are
+    both ``NotImplementedError``; the other two are what jax says of a
+    ``custom_vjp`` under forward mode and torch of a ``once_differentiable``
+    function, in a user's own native piece.
+    """
+    if isinstance(error, NotImplementedError):
+        return True
+    text = str(error)
+    return (isinstance(error, TypeError) and "custom_vjp" in text) or (
+        isinstance(error, RuntimeError) and "differentiate twice" in text
+    )
+
+
+def _fallback_hessian(
+    problem: FittingProblem,
+    gradient: Callable[[np.ndarray], np.ndarray],
+    mode: np.ndarray,
+    error: Exception,
+) -> tuple[np.ndarray, int]:
+    """``(Hessian of the density, gradient calls)`` by finite differences, and a warning (W8.38).
+
+    Of the gradient, which is exact, unless a foreign function is in the
+    problem: its slope may itself be a finite difference, which is not to be
+    differenced again, so the density is differenced as it is for a
+    :class:`~ampere.core.foreign.ForeignDerivativeError`.
+    """
+    owners = (*problem.models.values(), *problem.datasets.capability_parts)
+    if any(foreign_callables(owner) for owner in owners):
+        hessian, calls = (
+            finite_difference_hessian(lambda u: float(problem.log_prob_unconstrained(u)), mode),
+            0,
+        )
+        used = "finite differences of the density (a foreign function's slope is not differenced)"
+    else:
+        hessian, calls = gradient_difference_hessian(gradient, mode)
+        used = f"central differences of the gradient ({calls} gradient calls)"
+    warnings.warn(
+        f"ampere: optimise('map') has no exact Hessian for its covariance, and took {used} "
+        f"instead. The mode is not affected. The cause: {error}",
+        HessianFallbackWarning,
+        # The user's own line: Python's default filter says a warning once per
+        # line, and each fit is to say its own.
+        skip_file_prefixes=(_PACKAGE,),
+    )
+    return hessian, calls
 
 
 def _torch_fit(
@@ -1042,6 +1159,18 @@ def _torch_hessian(realised: Any, mode: np.ndarray) -> np.ndarray:
     return np.asarray(hessian.detach().cpu().numpy(), dtype=float)
 
 
+def _torch_gradient(realised: Any) -> Callable[[np.ndarray], np.ndarray]:
+    """The realised density's reverse-mode gradient, numpy in and out."""
+    import torch  # pyrefly: ignore[missing-import]
+
+    def gradient(u: np.ndarray) -> np.ndarray:
+        point = torch.tensor(u, dtype=torch.float64, requires_grad=True)
+        (slope,) = torch.autograd.grad(realised.log_prob_unconstrained(point), point)
+        return np.asarray(slope.detach().cpu().numpy(), dtype=float)
+
+    return gradient
+
+
 def _jax_objective(problem: FittingProblem, realised: Any) -> Callable[[Any], Any]:
     """The negated objective as a jax function, the Jacobian term by callback.
 
@@ -1139,7 +1268,24 @@ def _jax_hessian(realised: Any, mode: np.ndarray) -> np.ndarray:
     import jax.numpy as jnp  # pyrefly: ignore[missing-import]
 
     point = jnp.asarray(np.asarray(mode, dtype=float), dtype=jnp.float64)
-    return np.asarray(jax.hessian(realised.log_prob_unconstrained)(point), dtype=float)
+    try:
+        return np.asarray(jax.hessian(realised.log_prob_unconstrained)(point), dtype=float)
+    except NotImplementedError as error:
+        if "celerite2" not in str(error):
+            raise
+        raise CapabilityError(
+            f"QuasisepGP's celerite2 provider on jax (the default on a CPU) has a first derivative "
+            f"and no second ({error}). QuasisepGP(provider='scan') has an exact Hessian."
+        ) from error
+
+
+def _jax_gradient(realised: Any) -> Callable[[np.ndarray], np.ndarray]:
+    """The realised density's reverse-mode gradient, compiled once, numpy in and out."""
+    import jax  # pyrefly: ignore[missing-import]
+    import jax.numpy as jnp  # pyrefly: ignore[missing-import]
+
+    slope = jax.jit(jax.grad(realised.log_prob_unconstrained))
+    return lambda u: np.asarray(slope(jnp.asarray(u, dtype=jnp.float64)), dtype=float)
 
 
 #: The ``"vi"`` route's options and their defaults (``VIEngine.run``'s own).
