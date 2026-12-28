@@ -1,8 +1,12 @@
 """The message of every ``OptionalDependencyError`` the package raises, verbatim (**W8.34**).
+    'sbi.torch': 'simulation-based inference with SBIEngine requires the optional dependency \'torch\', which is not installed.\nInstall ampere\'s "sbi" extra: pip install "ampere-astro[sbi]"',
+    'sbi.inference': 'simulation-based inference with SBIEngine requires the optional dependency \'sbi.inference\', which is not installed.\nInstall ampere\'s "sbi" extra: pip install "ampere-astro[sbi]"',
 
 Recorded on the code as it stood before W8.34 added ``install_command``, so that
 the addition is shown, not asserted, to leave every existing message
-byte-identical. Each row drives the call site itself, with the import it
+byte-identical. There are 16 constructor calls, in ``ampere`` and
+``examples``, and a row per route that reaches one. Each row drives the call
+site itself, with the import it
 guards made to fail, rather than a copy of its arguments. The exception is
 ``numpyro``'s: ``NumpyroEngine._require`` is given the arguments
 ``__init__`` gives it, because reaching them through the constructor needs a
@@ -18,6 +22,7 @@ from __future__ import annotations
 import copy
 import pickle
 import sys
+import types
 from collections.abc import Callable
 
 import pytest
@@ -57,6 +62,23 @@ def _netcdf_read_failure() -> None:
     raise emission._netcdf_dependency_error(ValueError("no netCDF engine is installed"))
 
 
+def _sbi_without(blocked: str) -> Callable[[], object]:
+    """``_require_sbi`` with *blocked* failing and the imports before it stubbed."""
+
+    def call() -> object:
+        with pytest.MonkeyPatch.context() as patch:
+            sbi = types.ModuleType("sbi")
+            sbi.__path__ = []
+            inference = types.ModuleType("sbi.inference")
+            sbi.inference = inference  # pyrefly: ignore[missing-attribute]
+            patch.setitem(sys.modules, "sbi", sbi)
+            patch.setitem(sys.modules, "sbi.inference", inference)
+            patch.setitem(sys.modules, blocked, None)
+            return _require_sbi()
+
+    return call
+
+
 def _numpyro_nested(module: str, package: str | None) -> Callable[[], object]:
     return lambda: NumpyroEngine._require(
         module, None, package=package, note=_NESTED_NOTE, command=_NESTED_COMMAND
@@ -76,6 +98,8 @@ SITES: dict[str, tuple[str | None, Callable[[], object]]] = {
     "emission.netcdf": (None, _netcdf_read_failure),
     "parameter.paramax": (None, lambda: ParameterSet.as_paramax(None)),  # pyrefly: ignore
     "sbi": ("sbi", _require_sbi),
+    "sbi.torch": (None, _sbi_without("torch")),
+    "sbi.inference": (None, _sbi_without("sbi.inference")),
     "zeus": ("zeus", _require_zeus),
     "nautilus": ("nautilus", NautilusEngine._require),
     "ultranest": ("ultranest", UltranestEngine._require),
@@ -138,6 +162,12 @@ def test_nested_carries_its_command(name: str, monkeypatch: pytest.MonkeyPatch) 
 
 def test_no_command_is_none() -> None:
     assert OptionalDependencyError("zeus", extra="zeus").install_command is None
+
+
+@pytest.mark.parametrize("extra", [None, "jax"])
+def test_an_empty_command_is_no_command(extra: str | None) -> None:
+    error = OptionalDependencyError("jaxns", extra=extra, install_command="")
+    assert str(error) == str(OptionalDependencyError("jaxns", extra=extra))
 
 
 def test_an_extra_and_a_command_are_both_printed() -> None:

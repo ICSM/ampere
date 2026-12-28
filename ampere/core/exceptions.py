@@ -439,7 +439,7 @@ class OptionalDependencyError(AmpereError, ImportError):
         message = f"{subject} requires the optional dependency {package!r}, which is not installed."
         if extra is not None:
             message += f'\nInstall ampere\'s "{extra}" extra: pip install "ampere-astro[{extra}]"'
-            if install_command is not None:
+            if install_command:
                 message += f"\nOr install it with: {install_command}"
         else:
             message += f"\nInstall it with: {install_command or f'pip install {package}'}"
