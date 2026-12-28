@@ -1110,6 +1110,13 @@ def test_a_record_makes_each_walk_once(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(walked) == 2 * before
 
 
+def test_a_walk_kept_is_not_given_for_another_object_of_the_same_name() -> None:
+    with foreign.walking_once():
+        for fn in (double, triple):
+            found = model_foreign_functions(Body(Helper(routine(fn))))
+            assert [function.fn for function in found.values()] == [fn]
+
+
 def test_a_model_s_attribute_that_will_not_say_its_class_is_not_reported() -> None:
     """The walk looks into it all the same; only a mapping's items are then unread."""
     held = type("A", (Helper,), {})(routine())

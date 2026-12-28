@@ -31,8 +31,10 @@ from ampere.core import (
     RotationCoupling,
     Spectrum,
     TransformationError,
+    foreign,
     realise,
 )
+from ampere.core import ForeignModel as CoreForeignModel
 from ampere.inference import (
     BlackjaxEngine,
     EmceeEngine,
@@ -699,19 +701,143 @@ class TestAForeignModelInsideAnother:
         with pytest.raises(EngineError, match="disagrees with the problem"):
             engine(target, density=lambda y: lowered(y) + 1.0)
 
-    def test_one_the_walk_cannot_see_is_refused_in_words_of_its_own(self, native: Native) -> None:
+    @pytest.mark.parametrize("supplied", [False, True])
+    def test_one_the_walk_cannot_see_is_refused_in_words_of_its_own(
+        self, native: Native, supplied: bool
+    ) -> None:
         routines = {"level": native.module.ForeignFunction(level, ["value"])}
 
         def background(model: Any, grid: Any, norm: Any) -> Any:
             return BLIND["level"](grid, {"value": native.cut(norm)})
 
         BLIND.update(routines)
-        target = problem(native, model=summed(native, background))
+        model = summed(native, background)
+        del model.background
+        target = problem(native, model=model)
         assert target.differentiable is True, "the walk does not see it"
-        density = NUTSEngine(target).density
-        with pytest.raises(native.raised, match="was not found in any of its pieces") as caught:
+        assert target.foreign_functions == {}
+        own = native.module.lower_problem(target).log_prob_unconstrained if supplied else None
+        for engine in (NUTSEngine, VIEngine):
+            density = engine(target, density=own).density
+            with pytest.raises(native.raised, match="was not found in any of its pieces") as caught:
+                density(native.asarray(np.ones(1)))
+            assert "belongs to a ForeignModel" not in str(caught.value)
+
+    def test_engines_built_at_the_same_time_do_not_refuse_each_other(self, native: Native) -> None:
+        target = problem(native, model=composite(native, FIXED))
+        own = native.module.lower_problem(target).log_prob_unconstrained
+        with concurrent.futures.ThreadPoolExecutor(4) as workers:
+            built = list(workers.map(lambda _: NUTSEngine(target), range(40)))
+            built += workers.map(lambda _: NUTSEngine(target, density=own), range(8))
+        assert len(built) == 48
+        assert foreign._WATCHES == []
+
+    def test_no_watch_outlives_a_refusal(self, native: Native) -> None:
+        with pytest.raises(EngineError, match="cannot be checked"):
+            NUTSEngine(problem(native, model=elsewhere(native, moving=True)))
+        assert foreign._WATCHES == []
+
+    @pytest.mark.parametrize("moving", [False, True])
+    def test_a_reference_model_inside_a_native_piece_is_held(
+        self, native: Native, moving: bool
+    ) -> None:
+        """Its calls run in numpy, and the native piece converts what they return."""
+        if moving and native.name == "jax":
+            pytest.skip("a traced value cannot be converted to numpy")
+        inner = CoreForeignModel(level, output=GRID, parameters=[FIXED])
+
+        def background(model: Any, grid: Any, norm: Any) -> Any:
+            value = float(native.cut(norm)) if moving else 0.5
+            return native.asarray(np.asarray(model.background.foreign(GRID, {"value": value})))
+
+        model = summed(native, background)
+        model.background = inner
+        if not moving:
+            short_runs(problem(native, model=model))
+            return
+        density = NUTSEngine(problem(native, model=model)).density
+        with pytest.raises(TransformationError, match="belongs to a ForeignModel"):
             density(native.asarray(np.ones(1)))
-        assert "belongs to a ForeignModel" not in str(caught.value)
+
+    def test_one_with_a_derivative_may_be_called_from_anywhere(self, native: Native) -> None:
+        model = elsewhere(native, moving=False)
+        model.background = native.module.ForeignModel(
+            level, output=GRID, parameters=[FIXED], **SLOPE
+        )
+        target = problem(native, model=model)
+        assert target.functions_held_fixed == {}
+        NUTSEngine(target)
+
+    @pytest.mark.parametrize("engine", [NUTSEngine, VIEngine, BlackjaxEngine])
+    def test_a_supplied_density_is_given_the_backend_s_own_array(
+        self, native: Native, engine: Any
+    ) -> None:
+        if engine is BlackjaxEngine:
+            pytest.importorskip("blackjax")
+            if native.name != "jax":
+                pytest.skip("blackjax is a jax library")
+        target = problem(native, native.module.CalibrationScale(FREE, label="gain"))
+        lowered = native.module.lower_problem(target).log_prob_unconstrained
+        kinds = []
+
+        def density(y: Any) -> Any:
+            kinds.append(type(y))
+            return lowered(y)
+
+        engine(target, density=density)
+        assert kinds == [type(native.asarray(np.zeros(2)))]
+
+    @pytest.mark.parametrize("kind", ["checkpoint", "scan"])
+    def test_a_trace_that_jax_keeps_is_refused_and_a_fresh_one_runs(
+        self, native: Native, kind: str
+    ) -> None:
+        """The user compiled nothing, so the refusal has to name this cause too."""
+        if native.name != "jax":
+            pytest.skip("torch keeps no trace")
+        import jax
+
+        def made(model: Any) -> Any:
+            def call(grid: Any) -> Any:
+                return model.background.foreign(grid, {"value": 0.2})
+
+            if kind == "checkpoint":
+                return jax.checkpoint(call)
+            zeros, steps = native.asarray(np.zeros(4)), native.asarray(np.arange(3))
+            body = lambda total, _: (total + call(native.asarray(GRID)), 0.0)  # noqa: E731
+            return lambda grid: jax.lax.scan(body, zeros, steps)[0]
+
+        kept: list[Any] = []
+
+        def stored(model: Any, grid: Any, norm: Any) -> Any:
+            if not kept:
+                kept.append(made(model))
+            return kept[0](grid)
+
+        with pytest.raises(EngineError, match="cannot be checked") as caught:
+            NUTSEngine(problem(native, model=summed(native, stored)))
+        assert f"jax.{kind}" in str(caught.value).replace("lax.", "jax.")
+        short_runs(problem(native, model=summed(native, lambda m, grid, _: made(m)(grid))))
+
+    def test_a_branch_not_taken_at_the_reference(self, native: Native) -> None:
+        """Traced in the evaluation it counts as called; one jax kept does not, and is named."""
+        if native.name != "jax":
+            pytest.skip("torch runs one branch and traces neither")
+        import jax
+
+        def background(model: Any, grid: Any, norm: Any, on: Any = None) -> Any:
+            fresh = lambda g: model.background.foreign(g, {"value": 0.5})  # noqa: E731
+            return jax.lax.cond(norm > 1.02, on or fresh, lambda g: 0 * g, grid)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            NUTSEngine(problem(native, model=summed(native, background)))
+
+        def on(grid: Any) -> Any:
+            return model.background.foreign(grid, {"value": 0.5})
+
+        model = summed(native, functools.partial(background, on=on))
+        with pytest.warns(UserWarning, match=r"another process.* lax\.cond that is stored"):
+            NUTSEngine(problem(native, model=model))
 
     @pytest.mark.parametrize("fixed", [True, False])
     def test_a_derived_parameter_varies_if_what_it_is_made_of_does(

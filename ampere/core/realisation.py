@@ -53,7 +53,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 
 from .exceptions import LoweringError, ParameterError
-from .foreign import CallNotHeldError, HeldArguments
+from .foreign import CallNotHeldError, HeldArguments, one_reference_evaluation
 
 if TYPE_CHECKING:
     from .dataset import FittingProblem
@@ -443,6 +443,7 @@ def realise(problem: FittingProblem, *, gradient: bool = True) -> Realisation:
     return realised
 
 
+@one_reference_evaluation()
 def _check_agrees_at_reference(problem: FittingProblem, realised: Realisation) -> None:
     """The cheapest necessary condition that the realisation is *this* problem's."""
     reference = problem.unconstrain(problem.reference_values)

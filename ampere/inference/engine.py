@@ -125,7 +125,7 @@ import numpy as np
 
 from ampere.core.dataset import Evaluation, FittingProblem, part_name
 from ampere.core.exceptions import LoweringError
-from ampere.core.foreign import CallNotHeldError, HeldArguments
+from ampere.core.foreign import CallNotHeldError, HeldArguments, one_reference_evaluation
 from ampere.core.realisation import (
     log_likelihood_terms_of,
     realise,
@@ -1181,6 +1181,20 @@ def _has_gradient(problem: FittingProblem) -> bool:
     )
 
 
+def _native_point(problem: FittingProblem, point: np.ndarray) -> Any:
+    """*point* as the array that a run on *problem*'s backend passes to a density."""
+    if problem.backend == "torch":
+        import torch  # pyrefly: ignore[missing-import]
+
+        return torch.as_tensor(point, dtype=torch.float64)
+    if problem.backend == "jax":
+        import jax  # pyrefly: ignore[missing-import]
+
+        return jax.numpy.asarray(point)
+    return point
+
+
+@one_reference_evaluation()
 def _supplied_density(
     engine: str, problem: FittingProblem, density: Callable[[Any], Any]
 ) -> Callable[[Any], Any]:
@@ -1193,20 +1207,22 @@ def _supplied_density(
     posterior of something else entirely, and one point costs nothing.
 
     **The hold** is what a realised density has (W8.20): see
-    :class:`ampere.core.foreign.HeldArguments`. There is none where the problem has no
-    foreign function, or was given its ``capabilities=`` by hand.
+    :class:`ampere.core.foreign.HeldArguments`. It is there although the problem
+    shows no foreign function, since the walk may not see one, and not where the problem
+    was given its ``capabilities=`` by hand.
     """
     held: HeldArguments | None = None
-    if problem.gradient_on_trust and problem.foreign_functions:
+    if problem.gradient_on_trust:
         held = HeldArguments(problem.functions_held_fixed)
         density = held.hold(density)
     reference = problem.unconstrain(problem.reference_values)
     expected = problem.log_prob_unconstrained(reference)
+    point = _native_point(problem, reference)
 
     def evaluate() -> float:
         # ``float()``, not ``float(np.asarray(...))``: a CUDA tensor has no
         # ``__array__`` (W6.18, as in ampere.core.realisation's self-check).
-        return float(density(reference))
+        return float(density(point))
 
     try:
         got = evaluate() if held is None else held.at_reference(evaluate)

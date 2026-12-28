@@ -66,6 +66,7 @@ __all__ = [
     "functions_held_fixed",
     "held_foreign_functions",
     "model_foreign_functions",
+    "one_reference_evaluation",
     "underivable_functions",
     "walking_once",
     "warn_walk",
@@ -261,7 +262,7 @@ class HeldArguments:
             if p not in loose and not watch.has(f, held=True)
         }
         if idle:
-            warnings.warn(_never_called(idle), UserWarning, stacklevel=4)
+            warnings.warn(_never_called(idle), UserWarning, stacklevel=5)
         return result
 
     def hold(self, density: Callable[..., Any]) -> Callable[..., Any]:
@@ -291,6 +292,18 @@ class _Watch:
 #: The watches under way: empty but for the moment when an engine is built. Shared by every
 #: thread, because the calls looked for are the ones that this thread's mark does not reach.
 _WATCHES: list[_Watch] = []
+_AT_REFERENCE = threading.RLock()
+
+
+@contextlib.contextmanager
+def one_reference_evaluation() -> Iterator[None]:
+    """Compare a density with the contract path, one engine at a time.
+
+    The contract path holds nothing, so another engine being built on the same problem
+    would take its calls for ones that cannot be held.
+    """
+    with _AT_REFERENCE:
+        yield
 
 
 def _listed(functions: Mapping[str, ForeignFunction]) -> str:
@@ -303,14 +316,18 @@ def _call_not_held(functions: Mapping[str, ForeignFunction]) -> str:
         f"and was accepted because it belongs to a ForeignModel whose parameters are all held "
         f"fixed, on condition that the piece round it always passes it the same values. But it "
         f"was called from outside the evaluation that the gradient is taken of, so a value that "
-        f"varies would lose its derivative and nothing would say so. The two known causes are a "
-        f"helper (or a whole density) that was compiled with jit before the fit, which keeps the "
-        f"trace it was given then, and a call from another thread. Do not compile the helper "
-        f"yourself, since the whole density is compiled anyway; call the routine on the thread "
-        f"that evaluates the density; or hold a ForeignFunction with fixed_arguments=True in "
-        f"place of the ForeignModel, which checks itself wherever it is called. If you are sure "
-        f"that nothing varies, pass capabilities= to the FittingProblem, which turns this check "
-        f"off."
+        f"varies would lose its derivative and nothing would say so. The known causes are: (1) a "
+        f"helper, or a whole density, that was compiled with jit before the fit and keeps the "
+        f"trace it was given then: do not compile it yourself, since the whole density is "
+        f"compiled anyway; (2) on jax, with no jit of yours, a function that jax traces once and "
+        f"keeps (one wrapped in jax.checkpoint, the body of a lax.scan or lax.map, a branch of a "
+        f"lax.cond) because it is stored or at module level: make it inside the evaluation, as a "
+        f"lambda written there is; (3) a call from another thread: call the routine on the thread "
+        f"that evaluates the density; (4) another fit or evaluation that was using the same "
+        f"function in another thread just then: build this engine before starting it. In any of "
+        f"them you may instead hold a ForeignFunction with fixed_arguments=True in place of the "
+        f"ForeignModel, which checks itself wherever it is called. If you are sure that nothing "
+        f"varies, pass capabilities= to the FittingProblem, which turns this check off."
     )
 
 
@@ -319,10 +336,11 @@ def _never_called(functions: Mapping[str, ForeignFunction]) -> str:
         f"ampere: {_listed(functions)} was not called when the density was evaluated at the "
         f"problem's reference values. It has no derivative, and was accepted because it belongs "
         f"to a ForeignModel whose parameters are all held fixed. If a later evaluation calls it "
-        f"directly, its arguments are held to that first call. If one calls it from another "
-        f"thread or through a helper compiled with jit, nothing checks them, and a value that "
-        f"varies would make the gradient silently wrong. If this fit never calls it, nothing is "
-        f"wrong."
+        f"directly, its arguments are held to that first call. Nothing checks a call from another "
+        f"thread or another process (which is not seen here even if it was made), through a "
+        f"helper compiled with jit or, on jax, in a branch of a lax.cond that is stored or at "
+        f"module level: a value that varies there would make the gradient silently wrong. If "
+        f"this fit never calls it, nothing is wrong."
     )
 
 
@@ -591,7 +609,9 @@ class ForeignFunction:
         """The output on *grid*, reading :attr:`arguments` out of *values*."""
         arrays = [np.asarray(value) for value in self._select(values)]
         points = np.asarray(grid, dtype=np.float64)
-        return self.host_values((points.ndim, *(a.ndim for a in arrays)), points, *arrays)
+        ranks = (points.ndim, *(a.ndim for a in arrays))
+        # Held like any other: a native piece may convert what this one returns.
+        return self.host_values(ranks, points, *arrays, crossing=self.crossing(arrays))
 
     def _select(self, values: Mapping[str, Any]) -> list[Any]:
         missing = [name for name in self.arguments if name not in values]
