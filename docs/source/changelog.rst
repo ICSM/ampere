@@ -101,6 +101,12 @@ Unreleased
   included; for any other file ``convention=`` states the sign, and leaving it out
   warns. Units of ``u`` and ``v`` that the file does not state are asked for, never
   guessed. See :doc:`interferometry`.
+* **A second reduced-rank Gaussian-process solver on every backend.**
+  ``EquispacedFourierGP``, until now a numpy prototype, runs on torch and jax with
+  gradients and batches, on a CPU or an accelerator. It approximates the same
+  kernels as ``HilbertSpaceGP`` without storing a basis function per sample, so it
+  reaches larger images; :doc:`solvers` says which solver suits which data, and on
+  what device.
 
 1.0.0b2 — the second beta
 -------------------------

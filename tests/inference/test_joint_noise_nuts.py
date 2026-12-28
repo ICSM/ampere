@@ -41,6 +41,7 @@ from ampere.core import (
     RotationCoupling,
     negotiate,
 )
+from ampere.core import Matern32 as CoreMatern32
 from ampere.inference import NUTSEngine
 
 #: Epochs. Few, because a NUTS chain is run per backend here and the claim is
@@ -79,6 +80,11 @@ SIGMA_SPREAD = float(np.log(2.0))
 #: so the factor is three; see the parity row for what that buys.
 BASIS_SIZE = 48
 BOUNDARY_FACTOR = 3.0
+
+#: The solvers that serve the reduced-rank route, each with its members per axis
+#: at one frequency reach: the Fourier grid is symmetric about zero, so it has one
+#: more.
+REDUCED_RANK_SOLVERS = {"HilbertSpaceGP": BASIS_SIZE, "EquispacedFourierGP": BASIS_SIZE + 1}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -134,8 +140,30 @@ def channel_sigmas() -> np.ndarray:
     return SIGMA * np.exp(rng.uniform(-SIGMA_SPREAD, SIGMA_SPREAD, size=(2, EPOCHS.size)))
 
 
+def _noiseless(kit: Kit) -> dict[str, np.ndarray]:
+    """The injected orbit as each channel's instrument sees it, in numpy."""
+    instruments = {
+        name: Instrument([kit.module.EpochSample(EPOCHS)], channel=name, label=f"astrom_{name}")
+        for name in ("ra", "dec")
+    }
+    truth = kit.module.ReflexOrbit(EPOCHS, **ORBIT)
+    evaluated = truth.compile_for(negotiate(list(instruments.values()))).evaluate()
+    as_numpy = getattr(kit.module, "to_numpy", np.asarray)
+    return {
+        name: np.asarray(as_numpy(instrument(evaluated).values), dtype=float).ravel()
+        for name, instrument in instruments.items()
+    }
+
+
 def build_problem(
-    kit: Kit, *, fitted: bool = True, heteroscedastic: bool = False, dense: bool = False
+    kit: Kit,
+    *,
+    fitted: bool = True,
+    heteroscedastic: bool = False,
+    dense: bool = False,
+    solver: str = "HilbertSpaceGP",
+    jitter: float = 0.0,
+    second_channel: float = 1.0,
 ) -> FittingProblem:
     """One reflex orbit, two channels, one joint noise group over both.
 
@@ -146,19 +174,18 @@ def build_problem(
 
     ``heteroscedastic=True`` is W5.24's case: each channel carries its own
     sigma per epoch (:func:`channel_sigmas`), the white noise is drawn at
-    those, and the group binds ``HilbertSpaceGP`` so it takes the
-    reduced-rank route -- the NUTS-friendly one, with a ``T*m`` whitened
-    block rather than the ``O((TN)^3)`` dense solve. ``dense=True`` binds
-    ``DenseGP`` instead, which is the exact dense route.
+    those, and the group binds *solver*, one of :data:`REDUCED_RANK_SOLVERS`
+    with *jitter*, so it takes the reduced-rank route -- the NUTS-friendly one,
+    with a ``T*m`` whitened block rather than the ``O((TN)^3)`` dense solve.
+    ``dense=True`` binds ``DenseGP`` instead, which is the exact dense route.
+    *second_channel* scales the second channel's sigmas, to set the two far apart.
     """
     module = kit.module
     instruments = {
         name: Instrument([module.EpochSample(EPOCHS)], channel=name, label=f"astrom_{name}")
         for name in ("ra", "dec")
     }
-    truth = module.ReflexOrbit(EPOCHS, **ORBIT)
-    compiled = truth.compile_for(negotiate(list(instruments.values())))
-    evaluated = compiled.evaluate()
+    orbit = _noiseless(kit)
 
     # The injected data: the orbit, plus a draw from B (x) K_x, plus white
     # noise. Drawn here in numpy from the materialised Kronecker covariance, so
@@ -180,15 +207,11 @@ def build_problem(
     rng = np.random.default_rng(SEED)
     systematic = rng.multivariate_normal(np.zeros(stacked.shape[0]), stacked).reshape(2, -1)
 
-    sigmas = channel_sigmas() if heteroscedastic else np.full((2, EPOCHS.size), SIGMA)
+    scale = np.array([[1.0], [second_channel]])
+    sigmas = channel_sigmas() * scale if heteroscedastic else np.full((2, EPOCHS.size), SIGMA)
     observed = {}
     for index, name in enumerate(("ra", "dec")):
-        noiseless = np.asarray(
-            kit.module.to_numpy(instruments[name](evaluated).values)
-            if hasattr(kit.module, "to_numpy")
-            else instruments[name](evaluated).values,
-            dtype=float,
-        ).ravel()
+        noiseless = orbit[name]
         observed[name] = observed_channel(
             module,
             noiseless + systematic[index] + rng.normal(0.0, sigmas[index], noiseless.shape),
@@ -217,7 +240,11 @@ def build_problem(
         ),
         module.DenseGP()
         if dense
-        else module.HilbertSpaceGP(basis_size=BASIS_SIZE, boundary_factor=BOUNDARY_FACTOR)
+        else getattr(module, solver)(
+            basis_size=REDUCED_RANK_SOLVERS[solver],
+            boundary_factor=BOUNDARY_FACTOR,
+            **({"jitter": jitter} if jitter else {}),
+        )
         if heteroscedastic
         else module.QuasisepGP(),
         datasets=("ra", "dec"),
@@ -292,17 +319,24 @@ def _truth() -> dict[str, float]:
 class TestTheReducedRankRouteIsDifferentiable:
     """W5.24: unequal per-channel sigmas, through the reduced-rank route natively."""
 
-    def test_the_lowered_group_takes_the_reduced_rank_route(self, kit: Kit) -> None:
-        problem = build_problem(kit, heteroscedastic=True)
+    @pytest.mark.parametrize("solver", REDUCED_RANK_SOLVERS)
+    def test_the_lowered_group_takes_the_reduced_rank_route(self, kit: Kit, solver: str) -> None:
+        problem = build_problem(kit, heteroscedastic=True, solver=solver)
         lowered = kit.module.lower_problem(problem)
         (group,) = lowered._joint
         assert group.route == "reduced_rank"
         noise = problem.datasets.joint["astrom"]
-        assert noise.latent_size(EPOCHS.size, "reduced_rank") == 2 * BASIS_SIZE
+        assert noise.latent_size(EPOCHS.size, "reduced_rank") == 2 * REDUCED_RANK_SOLVERS[solver]
+        assert noise.solver.NAME == solver
 
-    @pytest.mark.parametrize("dense", [False, True], ids=["reduced_rank", "dense"])
-    def test_the_lowered_density_agrees_with_the_contract_path(self, kit: Kit, dense: bool) -> None:
-        problem = build_problem(kit, heteroscedastic=True, dense=dense)
+    @pytest.mark.parametrize("solver", [*REDUCED_RANK_SOLVERS, "DenseGP"])
+    def test_the_lowered_density_agrees_with_the_contract_path(self, kit: Kit, solver: str) -> None:
+        dense = solver == "DenseGP"
+        problem = (
+            build_problem(kit, heteroscedastic=True, dense=True)
+            if dense
+            else build_problem(kit, heteroscedastic=True, solver=solver)
+        )
         lowered = kit.module.lower_problem(problem)
         (group,) = lowered._joint
         assert group.route == ("dense" if dense else "reduced_rank")
@@ -311,8 +345,53 @@ class TestTheReducedRankRouteIsDifferentiable:
         native = float(np.asarray(lowered.log_likelihood(vector)))
         assert native == pytest.approx(problem.log_likelihood(theta), abs=1e-7)
 
-    def test_the_gradient_reaches_every_coupling_parameter_and_the_kernel(self, kit: Kit) -> None:
-        problem = build_problem(kit, heteroscedastic=True)
+    @pytest.mark.parametrize("jitter", [0.0, 0.01])
+    def test_the_lowered_fourier_group_is_the_dense_kronecker_density(
+        self, kit: Kit, jitter: float
+    ) -> None:
+        """Against ``B (x) K_m + D`` built here, the channels' variances 49 times apart.
+
+        The two paths of the row above share the solver, so an error in it would
+        pass there. ``K_m`` is rebuilt from complex exponentials on the grid the
+        solver declares, and the density is a dense Gaussian's.
+        """
+        problem = build_problem(
+            kit,
+            heteroscedastic=True,
+            solver="EquispacedFourierGP",
+            jitter=jitter,
+            second_channel=7.0,
+        )
+        lowered = kit.module.lower_problem(problem)
+        (group,) = lowered._joint
+        assert group.route == "reduced_rank"
+        count = REDUCED_RANK_SOLVERS["EquispacedFourierGP"]
+        half_extent = 0.5 * np.ptp(EPOCHS)
+        spacing = np.pi / (BOUNDARY_FACTOR * half_extent)
+        frequencies = spacing * np.arange(-(count // 2), count // 2 + 1)
+        kernel = CoreMatern32(1.0, LENGTH_SCALE)
+        density = kernel.spectral_density(np.abs(frequencies), kernel.resolve(None), dimensions=1)
+        waves = np.exp(1j * np.subtract.outer(EPOCHS, EPOCHS)[..., None] * frequencies)
+        low_rank = (waves @ (np.asarray(density) * spacing / (2.0 * np.pi))).real
+        matrix = np.asarray(RotationCoupling(0.0, 0.0, 0.0).matrix(COUPLING), dtype=float)
+        variances = (channel_sigmas() * np.array([[1.0], [7.0]])) ** 2 + jitter**2
+        covariance = np.kron(matrix, low_rank) + np.diag(variances.ravel())
+        residual = np.concatenate(
+            [
+                np.asarray(problem.datasets[name].observed.values, dtype=float).ravel() - noiseless
+                for name, noiseless in _noiseless(kit).items()
+            ]
+        )
+        truth = st.multivariate_normal(np.zeros(residual.size), covariance).logpdf(residual)
+        vector = problem.parameters.pack(problem.parameters.complete(_truth()))
+        native = float(np.asarray(lowered.log_likelihood(vector)))
+        assert native == pytest.approx(truth, abs=1e-7)
+
+    @pytest.mark.parametrize("solver", REDUCED_RANK_SOLVERS)
+    def test_the_gradient_reaches_every_coupling_parameter_and_the_kernel(
+        self, kit: Kit, solver: str
+    ) -> None:
+        problem = build_problem(kit, heteroscedastic=True, solver=solver)
         lowered = kit.module.lower_problem(problem)
         theta = {
             **_truth(),

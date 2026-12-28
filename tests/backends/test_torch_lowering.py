@@ -55,6 +55,7 @@ import astropy.units as u
 from ampere.backends.torch import (
     BACKEND,
     DenseGP,
+    EquispacedFourierGP,
     FractionalModelGPNoise,
     FractionalModelNoise,
     GaussianProcessNoise,
@@ -1209,6 +1210,12 @@ class TestBatchingAndPrecision:
         [
             ("dense-gp", lambda: GaussianProcessNoise(Matern32(st.halfnorm(0.0, 0.5), 2.0))),
             ("fractional", lambda: FractionalModelNoise(f=st.halfnorm(0.0, 0.2))),
+            (
+                "equispaced-fourier-gp",
+                lambda: GaussianProcessNoise(
+                    Matern32(st.halfnorm(0.0, 0.5), 2.0), EquispacedFourierGP(basis_size=17)
+                ),
+            ),
         ],
     )
     def test_the_batched_density_survives_the_richer_noise_models(

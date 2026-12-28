@@ -10,7 +10,9 @@
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
-#SBATCH --time=00:30:00
+# W8.7: the solver table's cells (tests/gpu/test_solver_table.py) take most of this;
+# the smoke rows alone needed minutes.
+#SBATCH --time=02:30:00
 #SBATCH --output=ampere-gpu-rows-%j.log
 set -euo pipefail
 

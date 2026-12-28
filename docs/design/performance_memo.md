@@ -873,6 +873,204 @@ across rounds on this shared machine, and the medians of three moved
 resolved above the noise; the celerite2 provider's values and gradients are
 bit-identical to the wrapper's, which is the property ruling 2 asked for.
 
+## 10. The solver-by-device table (W8.7)
+
+*W8.7, 2026-12-27, Opus. The item: every GP solver at 10³ to 10⁶ points, value
+and gradient, single and `vmap` of 32, on the CPU and on an accelerator, so that
+`docs/source/solvers.rst` can say which solver suits which data shape and device
+from measurements.* **The CPU column is measured below. The GPU column is
+pending the cluster run (§10.3); no GPU number appears here until then.**
+
+### 10.1 What is timed
+
+`tests/scaling/solver_table.py`; its docstring is the definition. The native log
+marginal likelihood of a Matérn-3/2 kernel, and its value with the gradient, in
+three parameters: amplitude, length scale and **a noise scale**. The last matters:
+with the uncertainties fixed, a reduced-rank solver's sums over the data are the
+same for every member of a batch, and the table would report that special case as
+the method's speed. Two shapes, each held at a fixed extent while N grows: a
+**spectrum** eight length scales long (`HilbertSpaceGP` m = 64,
+`EquispacedFourierGP` m = 65) and a square **image** four length scales across
+(24² = 576 and 25² = 625). Each cell runs in a process of its own, so its peak
+memory (`ru_maxrss`, the interpreter and libraries included) is its own.
+
+**Machine and versions.** §1's machine (12 cores visible, 13 GB, WSL2), CPU,
+float64; jax 0.11.1, torch 2.13.0+cpu. **The timings are indicative only**: other
+agents' sampling runs and tests shared the machine throughout (one-minute load
+3.8 to 9.6 at the start of each cell). Each figure is the best of five
+repeats, three at 10⁶; compilation is excluded and has its own column.
+
+**What was dropped, and why.** No cell was allowed more than 3 GB of resident
+memory, because the machine is shared; one that passed it was stopped and reads
+"> 3 GB". `DenseGP` is not attempted above 10⁴ (one covariance is 80 GB at 10⁵),
+and its 10⁴ cells passed the limit too. "Not batchable" is the solver's own
+declaration: celerite2 has no `vmap` rule, nor has torch's `HilbertSpaceGP`. All
+the dropped sizes belong to the cluster run.
+
+**The solvers compute one number.** In every cell the exact solvers agree, across
+both backends, to 1e-6 nats or better, and the approximate ones differ from them by
+the truncated basis: on the spectrum by 2.3 nats (`HilbertSpaceGP`) and 2.2
+(`EquispacedFourierGP`) at 10³, 19.4 and 19.0 at 10⁴, 74.2 and 73.7 at 10⁵, and
+213 (`EquispacedFourierGP`) at 10⁶; on the image by 6.0 and 6.8 at 1 024. **That
+error grows with N**, at first in proportion. At a fixed basis these cells
+measure speed, and a fit at 10⁵ points of this process would need a finer basis,
+which costs more than the table says.
+
+### 10.2 The CPU column
+
+Milliseconds unless marked "s".
+
+**jax, spectrum** (jitted; one OpenBLAS thread, see below)
+
+| N | solver | value | value + gradient | value × 32 | value + gradient × 32 | compile (s) | peak RSS, one / 32 (MB) |
+|---|---|---|---|---|---|---|---|
+| 10³ | `DenseGP` | 16.5 | 157 | > 3 GB | > 3 GB | 0.7 | 555 / — |
+| 10³ | `QuasisepGP` (celerite2) | 0.20 | 0.39 | not batchable | not batchable | 0.7 | 378 / — |
+| 10³ | `QuasisepGP` (scan) | 0.73 | 2.6 | 2.4 | 18.9 | 2.0 | 430 / 504 |
+| 10³ | `HilbertSpaceGP` | 2.6 | 5.4 | 40.6 | 99.6 | 0.9 | 409 / 635 |
+| 10³ | `EquispacedFourierGP` | 3.1 | 3.3 | 3.2 | 11.4 | 1.4 | 413 / 456 |
+| 10⁴ | `DenseGP` | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — | — / — |
+| 10⁴ | `QuasisepGP` (celerite2) | 1.7 | 4.2 | not batchable | not batchable | 0.7 | 380 / — |
+| 10⁴ | `QuasisepGP` (scan) | 12.6 | 27.8 | 33.1 | 235 | 1.9 | 444 / 777 |
+| 10⁴ | `HilbertSpaceGP` | 9.4 | 22.6 | 402 | 647 | 0.8 | 463 / 1779 |
+| 10⁴ | `EquispacedFourierGP` | 6.7 | 8.6 | 9.6 | 20.4 | 1.0 | 446 / 591 |
+| 10⁵ | `QuasisepGP` (celerite2) | 8.1 | 26.3 | not batchable | not batchable | 0.9 | 441 / — |
+| 10⁵ | `QuasisepGP` (scan) | 796 | 203 | > 3 GB | > 3 GB | 1.3 | 565 / — |
+| 10⁵ | `HilbertSpaceGP` | 125 | 253 | > 3 GB | > 3 GB | 1.0 | 865 / — |
+| 10⁵ | `EquispacedFourierGP` | 129 | 129 | 189 | 273 | 1.3 | 595 / 1247 |
+| 10⁶ | `QuasisepGP` (celerite2) | 106 | 300 | not batchable | not batchable | 1.1 | 796 / — |
+| 10⁶ | `QuasisepGP` (scan) | 73.8 s | 1.99 s | > 3 GB | > 3 GB | 3.1 | 1445 / — |
+| 10⁶ | `HilbertSpaceGP` | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — | — / — |
+| 10⁶ | `EquispacedFourierGP` | 1.30 s | 1.38 s | > 3 GB | > 3 GB | 1.7 | 2259 / — |
+
+**jax, image**
+
+| N | solver | value | value + gradient | value × 32 | value + gradient × 32 | compile (s) | peak RSS, one / 32 (MB) |
+|---|---|---|---|---|---|---|---|
+| 1 024 | `DenseGP` | 24.0 | 184 | > 3 GB | > 3 GB | 0.7 | 568 / — |
+| 1 024 | `HilbertSpaceGP` | 16.3 | 56.3 | 455 | 1.65 s | 0.7 | 512 / 2458 |
+| 1 024 | `EquispacedFourierGP` | 5.7 | 28.4 | 334 | 1.56 s | 1.3 | 489 / 1875 |
+| 10 000 | `DenseGP` | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — | — / — |
+| 10 000 | `HilbertSpaceGP` | 141 | 332 | > 3 GB | > 3 GB | 0.5 | 763 / — |
+| 10 000 | `EquispacedFourierGP` | 8.2 | 41.0 | 313 | 1.45 s | 1.0 | 535 / 2276 |
+| 99 856 | `HilbertSpaceGP` | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — | — / — |
+| 99 856 | `EquispacedFourierGP` | 80.4 | 161 | > 3 GB | > 3 GB | 1.0 | 796 / — |
+| 1 000 000 | `HilbertSpaceGP` | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — | — / — |
+| 1 000 000 | `EquispacedFourierGP` | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — | — / — |
+
+**torch, spectrum** (eager; the default thread count)
+
+| N | solver | value | value + gradient | value × 32 | value + gradient × 32 | peak RSS, one / 32 (MB) |
+|---|---|---|---|---|---|---|
+| 10³ | `DenseGP` | 26.5 | 129 | 912 | 6.26 s | 446 / 2591 |
+| 10³ | `QuasisepGP` (celerite2) | 0.83 | 1.8 | not batchable | not batchable | 325 / — |
+| 10³ | `HilbertSpaceGP` | 2.0 | 3.9 | not batchable | not batchable | 333 / — |
+| 10³ | `EquispacedFourierGP` | 2.1 | 5.2 | 8.2 | 21.9 | 329 / 347 |
+| 10⁴ | `DenseGP` | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — / — |
+| 10⁴ | `QuasisepGP` (celerite2) | 3.3 | 4.8 | not batchable | not batchable | 329 / — |
+| 10⁴ | `HilbertSpaceGP` | 6.4 | 42.7 | not batchable | not batchable | 385 / — |
+| 10⁴ | `EquispacedFourierGP` | 11.1 | 15.8 | 15.7 | 30.9 | 344 / 372 |
+| 10⁵ | `QuasisepGP` (celerite2) | 18.1 | 36.4 | not batchable | not batchable | 361 / — |
+| 10⁵ | `HilbertSpaceGP` | 153 | 511 | not batchable | not batchable | 744 / — |
+| 10⁵ | `EquispacedFourierGP` | 108 | 140 | 294 | 514 | 485 / 684 |
+| 10⁶ | `QuasisepGP` (celerite2) | 167 | 290 | not batchable | not batchable | 661 / — |
+| 10⁶ | `HilbertSpaceGP` | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — / — |
+| 10⁶ | `EquispacedFourierGP` | 789 | 1.11 s | > 3 GB | > 3 GB | 1869 / — |
+
+**torch, image**
+
+| N | solver | value | value + gradient | value × 32 | value + gradient × 32 | peak RSS, one / 32 (MB) |
+|---|---|---|---|---|---|---|
+| 1 024 | `DenseGP` | 49.0 | 206 | 1.06 s | 5.20 s | 452 / 2716 |
+| 1 024 | `HilbertSpaceGP` | 21.9 | 88.8 | not batchable | not batchable | 394 / — |
+| 1 024 | `EquispacedFourierGP` | 11.8 | 50.8 | 456 | 1.80 s | 383 / 1196 |
+| 10 000 | `DenseGP` | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — / — |
+| 10 000 | `HilbertSpaceGP` | 108 | 468 | not batchable | not batchable | 723 / — |
+| 10 000 | `EquispacedFourierGP` | 16.7 | 47.3 | 601 | 2.41 s | 390 / 1193 |
+| 99 856 | `HilbertSpaceGP` | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — / — |
+| 99 856 | `EquispacedFourierGP` | 145 | 262 | 2.17 s | 8.76 s | 506 / 1970 |
+| 1 000 000 | `HilbertSpaceGP` | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — / — |
+| 1 000 000 | `EquispacedFourierGP` | 2.32 s | 3.67 s | > 3 GB | > 3 GB | 1611 / — |
+
+What the CPU column says:
+
+1. **On one ordered axis `QuasisepGP` on celerite2 is the fastest at every size
+   and exact.** The reduced-rank solvers are for what it cannot do.
+2. **For a batch of parameter vectors on one axis, `EquispacedFourierGP` is the
+   fastest from 10³ points up**: 20 ms for 32 gradients at 10⁴ points against
+   235 ms for the scan and about 130 ms for 32 calls of celerite2 in turn. The
+   products over the data are shared by the batch and only the m × m algebra is
+   repeated.
+3. **On an image `EquispacedFourierGP` is faster than `HilbertSpaceGP` in every
+   cell where both ran**: by 1.7 to 17 times for one evaluation, more at 10⁴
+   pixels than at 10³, and by 1.1 to 1.4 times for jax's batch at 10³. It reaches
+   10⁵ pixels where `HilbertSpaceGP` passes 3 GB.
+4. **A batch buys nothing on the CPU for an image**: at m = 625 the cost is 32
+   Cholesky factorisations, and the 32 gradients at once take 1.0 to 1.7 times as
+   long as 32 in turn.
+
+**Threads.** jaxlib calls scipy's OpenBLAS, whose default thread count slows the
+small triangular solves of a gradient badly. The harness therefore sets
+`OPENBLAS_NUM_THREADS=1` for its jax CPU cells unless the variable is set. The
+value with its gradient, measured both ways:
+
+| N | solver | one, all threads | one, 1 thread | × 32, all threads | × 32, 1 thread |
+|---|---|---|---|---|---|
+| spectrum, 10³ | `DenseGP` | 396 | 157 | > 3 GB | > 3 GB |
+| spectrum, 10³ | `QuasisepGP` (celerite2) | 0.38 | 0.39 | not batchable | not batchable |
+| spectrum, 10³ | `QuasisepGP` (scan) | 2.4 | 2.6 | 17.7 | 18.9 |
+| spectrum, 10³ | `HilbertSpaceGP` | 29.8 | 5.4 | 407 | 99.6 |
+| spectrum, 10³ | `EquispacedFourierGP` | 10.1 | 3.3 | 355 | 11.4 |
+| spectrum, 10⁴ | `QuasisepGP` (celerite2) | 3.1 | 4.2 | not batchable | not batchable |
+| spectrum, 10⁴ | `QuasisepGP` (scan) | 21.8 | 27.8 | 210 | 235 |
+| spectrum, 10⁴ | `HilbertSpaceGP` | 53.6 | 22.6 | 804 | 647 |
+| spectrum, 10⁴ | `EquispacedFourierGP` | 29.7 | 8.6 | 368 | 20.4 |
+| spectrum, 10⁵ | `QuasisepGP` (celerite2) | 28.5 | 26.3 | not batchable | not batchable |
+| spectrum, 10⁵ | `QuasisepGP` (scan) | 189 | 203 | > 3 GB | > 3 GB |
+| spectrum, 10⁵ | `HilbertSpaceGP` | 275 | 253 | > 3 GB | > 3 GB |
+| spectrum, 10⁵ | `EquispacedFourierGP` | 123 | 129 | 624 | 273 |
+| spectrum, 10⁶ | `QuasisepGP` (celerite2) | 397 | 300 | not batchable | not batchable |
+| spectrum, 10⁶ | `QuasisepGP` (scan) | 3.39 s | 1.99 s | > 3 GB | > 3 GB |
+| spectrum, 10⁶ | `EquispacedFourierGP` | 1.66 s | 1.38 s | > 3 GB | > 3 GB |
+| image, 10³ | `DenseGP` | 444 | 184 | > 3 GB | > 3 GB |
+| image, 10³ | `HilbertSpaceGP` | 108 | 56.3 | 1.52 s | 1.65 s |
+| image, 10³ | `EquispacedFourierGP` | 79.0 | 28.4 | 1.23 s | 1.56 s |
+| image, 10⁴ | `HilbertSpaceGP` | 630 | 332 | > 3 GB | > 3 GB |
+| image, 10⁴ | `EquispacedFourierGP` | 97.7 | 41.0 | 1.65 s | 1.45 s |
+| image, 10⁵ | `EquispacedFourierGP` | 291 | 161 | > 3 GB | > 3 GB |
+
+A fit on the jax CPU backend with a reduced-rank solver is worth starting with
+`OPENBLAS_NUM_THREADS=1`.
+
+**One defect of another solver, seen here and not fixed.** jax's
+`QuasisepGP(provider="scan")` is linear in N for the value with its gradient,
+which is what §9 measured, but on the CPU the **value alone** grows as N²: 0.8 s
+at 10⁵ and 74 s at 10⁶, against 0.2 s and 2.0 s with the gradient. The cause was
+not looked for. It does not touch `provider="auto"`, which picks celerite2 on the
+CPU.
+
+### 10.3 The GPU column: pending the cluster run
+
+**Not measured.** This machine has no usable accelerator. The rows are
+`tests/gpu/test_solver_table.py`, one per cell, which skip without one and print
+both backends' tables at the end of the job's log. With the branch or tag pushed,
+from a checkout that has `scripts/cluster/config.yaml`:
+
+```sh
+scripts/cluster/run.sh submit <tag-or-commit>
+scripts/cluster/run.sh fetch <tag-or-commit>
+```
+
+The job runs the whole of `tests/gpu`, these rows included; its time limit is now
+two and a half hours. There is no torch `QuasisepGP` row, because it is CPU-only,
+and no batched torch `HilbertSpaceGP`. When the log is back, paste its two tables
+here and write the accelerator paragraph of `docs/source/solvers.rst` §4.
+
+| Device | jax | torch |
+|---|---|---|
+| CPU | §10.2 | §10.2 |
+| GPU | **pending the cluster run** | **pending the cluster run** |
+
 ## Appendix A. The harness
 
 The profiling loop, run as `pixi run -e <env> python prof.py <load> <backend>
