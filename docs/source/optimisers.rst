@@ -85,7 +85,8 @@ below).
 jax) as the fallback — a quasi-Newton step from a prior draw can leap into a
 saturated bijection, so the fallback walks into the bulk with Adam and
 finishes with the quasi-Newton method again. The covariance is an autodiff
-Hessian. It finds the same mode as the scipy route to ``1e-3`` in every
+Hessian, except where a piece of the density has a first derivative and no
+second (see "When the covariance comes from differences" below). It finds the same mode as the scipy route to ``1e-3`` in every
 unconstrained coordinate (a conformance row says so on every backend with a
 realisation), and on the reference backend it refuses by name:
 
@@ -245,3 +246,33 @@ Bayesian optimisation is deliberately not offered. Its surrogate assumes a
 high-dimensional standard-normal latent and a locally linear objective, which
 a posterior of ten to fifty curved, often multimodal parameters does not
 supply; an expensive simulator is the SBI layer's case first.
+
+When the covariance comes from differences
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:class:`~ampere.core.QuasisepGP` on torch, and on jax with its default provider
+on a CPU, runs celerite2's compiled recursions, which have an exact gradient and
+no second derivative. ``method="map"`` then takes the Hessian by central
+differences of that gradient, two gradient calls per free parameter, and issues
+one :class:`~ampere.inference.HessianFallbackWarning` per fit. The mode is not
+affected. The standard deviations and correlations agreed with
+:class:`~ampere.core.DenseGP`'s exact ones to a few parts in a million at
+signal-to-noise ratios of 1, 100 and 1000 with 2, 5 and 12 parameters. For an exact
+Hessian use ``DenseGP``, or ``QuasisepGP(provider="scan")`` on jax. With a
+:class:`~ampere.core.ForeignFunction` in the problem the density is differenced
+instead of the gradient, because a foreign function's own slope may already be a
+finite difference.
+
+Known issues in the betas
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* **1.0.0b1 and 1.0.0b2: do not use the covariance of** ``optimise(method="map")``
+  **with** ``QuasisepGP`` **on torch.** The Hessian lacked every second-derivative
+  term that passes through the solver, at every signal-to-noise ratio and
+  without an error. In the cases tried the covariance was refused as "a saddle", a
+  false diagnosis; a wrong covariance could also be returned. On jax with the
+  default provider the same call raised ``NotImplementedError`` after the fit.
+  The mode, the density and its gradient are right, so NUTS and the ensemble
+  samplers are unaffected. ``VIEngine(guide="laplace")`` and
+  ``optimise(method="vi")``, which take the same Hessian, are affected in the
+  same way; the other guides are not. Upgrade, or use ``DenseGP``.
