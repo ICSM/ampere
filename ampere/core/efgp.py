@@ -307,6 +307,11 @@ def fourier_grid(
             f"EquispacedFourierGP's boundary_factor must be finite and > 0, got "
             f"{boundary_factor!r}."
         )
+    if block.shape[0] == 0:
+        raise LikelihoodError(
+            "the equispaced Fourier grid is spaced by the extent of the data, "
+            "and there are no data."
+        )
     lower = np.min(block, axis=0)
     upper = np.max(block, axis=0)
     centre = 0.5 * (lower + upper)
@@ -1039,6 +1044,13 @@ class EquispacedFourierGP(GPSolver):
             raise LikelihoodError(
                 f"EquispacedFourierGP's jitter must be finite and >= 0, got {self.jitter!r}."
             )
+
+    def __repr__(self) -> str:
+        """The fields, and ``assembly`` where it was chosen: an InitVar is not a field."""
+        shown = {field.name: getattr(self, field.name) for field in dataclasses.fields(self)}
+        if self.assembly != "auto":
+            shown["assembly"] = self.assembly
+        return f"{type(self).__name__}({', '.join(f'{k}={v!r}' for k, v in shown.items())})"
 
     @property
     def counts(self) -> tuple[int, ...]:

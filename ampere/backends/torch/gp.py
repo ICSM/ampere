@@ -2120,7 +2120,7 @@ class _FourierSolve(NamedTuple):
     info: torch.Tensor
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, repr=False)
 class EquispacedFourierGP(_CoreEquispacedFourierGP):
     r"""Approximate ``O(N 2^d m + m³)`` on an equispaced Fourier grid, in torch.
 

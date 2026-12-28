@@ -253,15 +253,31 @@ def test_a_high_signal_to_noise_ratio_against_the_truth(
     solver = native.solver(basis_size=truth.counts, assembly=assembly)
     assert native.value(solver, data, THETA) == pytest.approx(truth.value, abs=2e-3)
     gradient, hessian = np.array(truth.gradient), np.array(truth.hessian)
-    for derivative in (native.gradient, native.forward):
-        if derivative is not None:
-            assert derivative(solver, data, THETA) == pytest.approx(
-                gradient, abs=2e-4 * np.abs(gradient).max()
-            )
+    if native.gradient is not None:
+        assert native.gradient(solver, data, THETA) == pytest.approx(
+            gradient, abs=2e-4 * np.abs(gradient).max()
+        )
     if native.hessian is not None:
         assert native.hessian(solver, data, THETA) == pytest.approx(
             hessian, abs=1e-4 * np.abs(hessian).max()
         )
+
+
+@pytest.mark.parametrize("assembly", ["direct", "nufft"])
+@pytest.mark.parametrize("axes", [1, 2])
+def test_the_forward_mode_against_the_truth(
+    differentiable: Native, axes: int, assembly: str, request: pytest.FixtureRequest
+) -> None:
+    """The gradient by ``jacfwd``. ampere itself takes torch's by the reverse mode only."""
+    if differentiable.name == "torch":
+        reason = "torch's forward rule for cholesky and solve_triangular has jax's old fault"
+        request.applymarker(pytest.mark.xfail(strict=True, raises=AssertionError, reason=reason))
+    truth, data = TRUTHS[axes], _truth_data(axes)
+    solver = differentiable.solver(basis_size=truth.counts, assembly=assembly)
+    gradient = np.array(truth.gradient)
+    assert differentiable.forward(solver, data, THETA) == pytest.approx(
+        gradient, abs=2e-4 * np.abs(gradient).max()
+    )
 
 
 @pytest.mark.parametrize("axes", [1, 2])
@@ -421,3 +437,104 @@ class TestTorchWrapper:
             torch.func.vmap(lambda points: _Type1.apply(points, strengths, (5,), 1))(
                 torch.zeros(3, 1, 4, dtype=torch.float64)
             )
+
+
+def test_a_variance_the_transform_returns_below_zero_is_clipped(
+    native: Native, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It is a sum of squares, but the transform knows it to a tolerance only.
+
+    No data set tried here went below zero by itself (signal-to-noise ratios up to 1e6,
+    with and without a gap), so the last step is pushed there.
+    """
+    from ampere.core import efgp
+
+    def lowered(evaluate: Callable[..., Any]) -> Callable[..., Any]:
+        return lambda *arguments: evaluate(*arguments) - 10.0
+
+    if native.name == "reference":
+        monkeypatch.setattr(efgp, "real_type2", lowered(efgp.real_type2))
+    elif native.name == "torch":
+        from ampere.backends.torch._nufft import TorchTransforms as Transforms
+    else:
+        from ampere.backends.jax._nufft import JaxTransforms as Transforms
+    if native.name != "reference":
+        monkeypatch.setattr(Transforms, "evaluate", lowered(Transforms.evaluate))
+    points, residual, sigma = _data(1)
+    solver = native.solver(basis_size=COUNTS[1], assembly="nufft")
+    call = (native.kernel(1.0, 1.0), points, residual, sigma**2, _arguments(THETA))
+    found = solver.condition(*call)
+    assert np.all(np.asarray(found.mean) < -5.0)  # the push reached the solver
+    assert np.array_equal(np.asarray(found.variance), np.zeros(len(points)))
+
+
+def test_the_representation_shows_a_chosen_assembly(native: Native) -> None:
+    assert "assembly" not in repr(native.solver(basis_size=9))
+    assert repr(native.solver(basis_size=9, assembly="direct")) == (
+        "EquispacedFourierGP(basis_size=(9,), boundary_factor=2.0, jitter=0.0, assembly='direct')"
+    )
+
+
+def test_the_threads_are_set_in_one_place(native: Native, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every backend reads ``ampere.core._nufft.THREADS`` when it calls, not at import."""
+    from ampere.core import _nufft
+
+    asked: list[int] = []
+    if native.name == "jax":
+        import jax_finufft as module
+
+        name = "nufft1"
+    else:
+        import finufft as module
+
+        name = "nufft1d1"
+    original = getattr(module, name)
+
+    def recorded(*arguments: Any, **options: Any) -> Any:
+        asked.append(options["opts"].nthreads if "opts" in options else options["nthreads"])
+        return original(*arguments, **options)
+
+    monkeypatch.setattr(module, name, recorded)
+    monkeypatch.setattr(_nufft, "THREADS", 2)
+    native.value(native.solver(basis_size=COUNTS[1], assembly="nufft"), _data(1), THETA)
+    assert asked and set(asked) == {2}
+
+
+class TestTheTorchWrapperRefusesWhatItWouldGetWrong:
+    """Its private surface: the solver passes none of these."""
+
+    @pytest.fixture
+    def call(self) -> tuple[Any, ...]:
+        torch = pytest.importorskip("torch")
+        points = torch.linspace(-2.0, 2.0, 20, dtype=torch.float64)[None, :]
+        return torch, points, torch.ones(20, dtype=torch.complex128)
+
+    def test_a_precision_that_is_not_double(self, call: tuple[Any, ...]) -> None:
+        from ampere.backends.torch._nufft import _Type1, _Type2
+        from ampere.core.exceptions import LikelihoodError
+
+        torch, points, strengths = call
+        with pytest.raises(LikelihoodError, match=r"points in torch.float64.*float32"):
+            _Type1.apply(points.float(), strengths, (5,), 1)
+        with pytest.raises(LikelihoodError, match=r"strengths in torch.complex128.*float64"):
+            _Type1.apply(points, strengths.real.clone().requires_grad_(), (5,), 1)
+        with pytest.raises(LikelihoodError, match=r"modes in torch.complex128.*complex64"):
+            _Type2.apply(points, torch.ones(5, dtype=torch.complex64), (5,), 1)
+
+    def test_a_derivative_in_the_points(self, call: tuple[Any, ...]) -> None:
+        from ampere.backends.torch._nufft import _Type1
+        from ampere.core.exceptions import LikelihoodError
+
+        torch, points, strengths = call
+
+        def density(where: Any) -> Any:
+            return _Type1.apply(where, strengths, (5,), 1).abs().sum()
+
+        leaf = points.clone().requires_grad_()
+        for attempt in (
+            lambda: torch.func.grad(density)(points),
+            lambda: torch.func.jvp(density, (points,), (points,)),
+            lambda: torch.autograd.grad(density(leaf), leaf),
+        ):
+            with pytest.raises(LikelihoodError, match="not differentiable in its points"):
+                attempt()

@@ -19,7 +19,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from ampere.core._nufft import THREADS, TRANSFORM_TOLERANCE, TransformLibrary, installed
+from ampere.core import _nufft as _core
+from ampere.core._nufft import TRANSFORM_TOLERANCE, TransformLibrary, installed
 
 __all__ = ["JaxTransforms", "transform_library"]
 
@@ -86,4 +87,4 @@ class JaxTransforms:
 def _options() -> Any:
     from jax_finufft.options import Opts
 
-    return Opts(nthreads=THREADS)
+    return Opts(nthreads=_core.THREADS)

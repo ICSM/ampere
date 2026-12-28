@@ -1672,7 +1672,10 @@ over the data are taken, and what its per-sample quantities cost.
   `L`: until W8.37 the jax twin's gradient and Hessian had no correct digit at 10⁴, on
   either path, with a value right to 1e-4. Its two scalars now carry implicit rules
   (`ampere.backends.jax._definite`), and `tests/backends/test_fourier_assembly.py`
-  checks every backend's gradient and Hessian against 50-digit numbers.
+  checks every backend's gradient and Hessian against 50-digit numbers. **torch's
+  forward mode still has the fault** (`torch.func.jacfwd`, and `torch.func.hessian`,
+  which uses it): at 10⁴ they were 9 to 61 % and 2 to 12 % out. Its reverse mode, which
+  is all ampere uses (`torch.autograd.functional.hessian` in the optimisers), is right.
 * **The libraries.** `finufft` for the reference path and torch, a base dependency;
   `jax-finufft` for jax, in the `jax` extra except on Windows, where it has no wheel;
   `cufinufft` for torch on a CUDA device, looked for and never required. The torch

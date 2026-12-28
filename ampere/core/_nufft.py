@@ -86,7 +86,8 @@ DIRECT_TABLE_LIMIT: int = 500_000_000
 #: How many bytes of complex output one type-2 call may hold in numpy.
 _OUTPUT_BUDGET: int = 256 * 1024 * 1024
 
-#: The threads of every CPU transform; the module docstring says why it is one.
+#: The threads of every CPU transform; the module docstring says why it is one. Every
+#: backend reads it here, at each call (jax: at each trace).
 THREADS: int = 1
 
 

@@ -58,6 +58,15 @@ def _execute(
     kind: int, points: torch.Tensor, block: torch.Tensor, shape: tuple[int, ...], sign: int
 ) -> torch.Tensor:
     """One type-*kind* transform of *block*'s trailing axes, outside autograd."""
+    for name, given, needed in (
+        ("points", points, torch.float64),
+        ("strengths" if kind == 1 else "modes", block, torch.complex128),
+    ):
+        if given.dtype != needed:
+            raise LikelihoodError(
+                f"a non-uniform FFT here takes its {name} in {needed}, and was given "
+                f"{given.dtype}: convert them first."
+            )
     if points.device.type == "cpu":
         coordinates = np.ascontiguousarray(points.detach().numpy())
         values = block.detach().resolve_conj().resolve_neg().numpy()
@@ -93,6 +102,15 @@ class _Transform(torch.autograd.Function):
         ctx.save_for_backward(inputs[0])
         ctx.save_for_forward(inputs[0])
         ctx.shape, ctx.sign = inputs[2], inputs[3]
+        # So that a tangent of the points is None, not zeros, where they have none.
+        ctx.set_materialize_grads(False)
+
+    @staticmethod
+    def _fixed_points(moved: bool) -> None:
+        if moved:
+            raise LikelihoodError(
+                "a non-uniform FFT here is not differentiable in its points: they are data."
+            )
 
     @staticmethod
     def _batched(function: Any, in_dims: Any, arguments: tuple[Any, ...]) -> tuple[Any, int]:
@@ -114,11 +132,15 @@ class _Type1(_Transform):
 
     @staticmethod
     def backward(ctx: Any, *grads: Any) -> Any:
+        _Transform._fixed_points(ctx.needs_input_grad[0])
+        if grads[0] is None:
+            return None, None, None, None
         (points,) = ctx.saved_tensors
         return None, _Type2.apply(points, grads[0], ctx.shape, -ctx.sign), None, None
 
     @staticmethod
     def jvp(ctx: Any, *tangents: Any) -> Any:
+        _Transform._fixed_points(tangents[0] is not None)
         (points,) = ctx.saved_tensors
         return _Type1.apply(points, tangents[1], ctx.shape, ctx.sign)
 
@@ -137,11 +159,15 @@ class _Type2(_Transform):
 
     @staticmethod
     def backward(ctx: Any, *grads: Any) -> Any:
+        _Transform._fixed_points(ctx.needs_input_grad[0])
+        if grads[0] is None:
+            return None, None, None, None
         (points,) = ctx.saved_tensors
         return None, _Type1.apply(points, grads[0], ctx.shape, -ctx.sign), None, None
 
     @staticmethod
     def jvp(ctx: Any, *tangents: Any) -> Any:
+        _Transform._fixed_points(tangents[0] is not None)
         (points,) = ctx.saved_tensors
         return _Type2.apply(points, tangents[1], ctx.shape, ctx.sign)
 
