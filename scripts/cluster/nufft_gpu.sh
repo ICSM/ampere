@@ -44,7 +44,11 @@ if command -v nvcc >/dev/null 2>&1; then
   # 80 is the A100's compute capability; the login node has no GPU to ask.
   CMAKE_ARGS="-DJAX_FINUFFT_USE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=80" \
     install --no-binary jax-finufft "jax-finufft==$version"
-  ls "$AMPERE_NUFFT"/jax_finufft/jax_finufft_gpu*.so
+  built="$(ls "$AMPERE_NUFFT"/jax_finufft/jax_finufft_gpu*.so)"
+  # The job loads only config.yaml's `modules`. A CUDA library listed here that the
+  # jax wheels do not bring has to be made visible to it by naming its module there.
+  echo "nufft_gpu: built $built, which needs"
+  ldd "$built" | grep -iE 'cuda|cufft|nvidia|not found' || echo "  no shared CUDA library"
 else
   echo "nufft_gpu: no nvcc, so jax-finufft is NOT built and jax's transform rows will skip." >&2
   echo "  Name a CUDA 12 toolkit module (and a compiler) in config.yaml's nufft_modules." >&2
