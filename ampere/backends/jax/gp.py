@@ -2013,6 +2013,9 @@ class _FourierSolve(NamedTuple):
     root: jax.Array
     diagonal: jax.Array
     capacitance: jax.Array
+    #: The factor of ``capacitance``, **as a constant**: it carries no derivative. Only the
+    #: likelihood is differentiable, through ``_definite``'s rules. A derivative taken through
+    #: a solve with this field, as the conditionals make, would silently lack its part.
     lower: jax.Array
 
 
@@ -2127,7 +2130,7 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         normal = sums.normal_matrix(1.0 / diagonal)
         capacitance = jnp.eye(grid.size) + normal * root[:, None] * root[None, :]
         capacitance = self.place(capacitance)
-        lower = _definite.factor(capacitance)
+        lower = _definite.factor(capacitance)  # a constant: see _FourierSolve.lower
         return _FourierSolve(grid, layout, ops, points, sums, root, diagonal, capacitance, lower)
 
     def _projected(self, solve: _FourierSolve, residuals: jax.Array) -> jax.Array:

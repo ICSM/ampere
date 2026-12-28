@@ -279,7 +279,7 @@ this project, and the 10 000 will be set again when they are.
 
 **At a very high signal-to-noise ratio** both assemblies lose digits.
 The quadratic term is a difference of two numbers that each grow with the square of
-the ratio, and their digits cancel. Against a 45-digit calculation, over 12 000 points
+the ratio, and their digits cancel. Against a 50-digit calculation, over 12 000 points
 in one dimension with a grid of 33, the log-likelihood was wrong by:
 
 .. list-table::
@@ -304,10 +304,10 @@ in one dimension with a grid of 33, the log-likelihood was wrong by:
 Neither is good to 0.01 nats at 100 000 and above, so ``assembly="direct"`` is not a
 way out there; :class:`~ampere.core.DenseGP`, on data small enough for it, does not
 take this difference. The gradient is good to a few parts in 100 000 at 10 000 and to a
-few in 1000 at 100 000, and at 1 000 000 it may have no correct digit. If you differentiate a torch problem
-yourself at 10 000 or above, use the reverse mode (``torch.autograd``,
-``torch.func.grad``): ``torch.func.jacfwd`` and ``torch.func.hessian`` are wrong there,
-without an error.
+few in 1000 at 100 000, and at 1 000 000 it may have no correct digit.
+If you differentiate a torch problem yourself at 10 000 or above, use the reverse mode
+(``torch.autograd``, ``torch.func.grad``): ``torch.func.jacfwd`` and
+``torch.func.hessian`` are wrong there, without an error.
 
 **Each transform uses one CPU thread**, whatever ``OMP_NUM_THREADS`` says, so a
 sampler's pool of worker processes neither oversubscribes the machine nor hangs.

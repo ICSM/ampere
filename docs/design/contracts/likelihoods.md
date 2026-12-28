@@ -1661,7 +1661,7 @@ over the data are taken, and what its per-sample quantities cost.
 * **A high signal-to-noise ratio costs digits on both paths.** The quadratic form is
   `rᵀD⁻¹r − bᵀM⁻¹b`, two numbers of order `Σ r²/D` whose difference is of order N, so
   the relative error of either sum, whether rounding or the transform's tolerance, is
-  multiplied by the square of the ratio. Against a 45-digit truth at N = 12 000 and
+  multiplied by the square of the ratio. Against a 50-digit truth at N = 12 000 and
   m = 33 (three backends): at 10³ the direct sums are 6e-6 to 2e-5 nats out and the
   transform 2e-5; at 10⁴ 0.001 to 0.003 and 0.001; at 10⁵ 0.02 to 0.04 and 0.12 to
   0.15; at 10⁶ 7 to 36 and 5 to 7. **Neither is good to 0.01 nats from 10⁵ up**, and
@@ -1675,7 +1675,9 @@ over the data are taken, and what its per-sample quantities cost.
   checks every backend's gradient and Hessian against 50-digit numbers. **torch's
   forward mode still has the fault** (`torch.func.jacfwd`, and `torch.func.hessian`,
   which uses it): at 10⁴ they were 9 to 61 % and 2 to 12 % out. Its reverse mode, which
-  is all ampere uses (`torch.autograd.functional.hessian` in the optimisers), is right.
+  is all ampere uses (`torch.autograd.functional.hessian` in the optimisers), gave a gradient within
+  5e-5 of the truth there; the worst case was the length scale's in two axes with unequal
+  noise, where jax's is now 2e-8 out.
 * **The libraries.** `finufft` for the reference path and torch, a base dependency;
   `jax-finufft` for jax, in the `jax` extra except on Windows, where it has no wheel;
   `cufinufft` for torch on a CUDA device, looked for and never required. The torch

@@ -22,6 +22,12 @@ the product ``dA A^-1`` is not balanced, and lost the Hessian's digits when it w
 formed. Both solves are :func:`jax.lax.custom_linear_solve`, so what they are the
 solution of is known to jax, and derivatives of every order are right.
 
+**What a caller must give:** a *matrix* that is real, positive-definite, and full and
+symmetric as a function of its inputs, so that its tangents are symmetric too. None of
+it is checked. With a tangent that is not symmetric the second derivatives are wrong;
+one triangle of a matrix is silently symmetrised; a complex Hermitian matrix gives a
+wrong quadratic form.
+
 *lower* is the factor of *matrix*, from :func:`factor`. It carries no derivative of
 its own; the derivative is taken through *matrix*.
 """
@@ -39,7 +45,10 @@ type _Pair = tuple[jax.Array, jax.Array]
 
 
 def factor(matrix: jax.Array) -> jax.Array:
-    """The lower Cholesky factor, as a constant. **NaN** where *matrix* is not definite."""
+    """The lower Cholesky factor, as a constant. **NaN** where *matrix* is not definite.
+
+    *matrix* is real, full and symmetric, as the module docstring says.
+    """
     return jnp.linalg.cholesky(jax.lax.stop_gradient(matrix))
 
 
@@ -80,7 +89,7 @@ def _inverse_jvp(primals: _Pair, tangents: _Pair) -> _Pair:
 
 @jax.custom_jvp
 def quadratic_form(matrix: jax.Array, lower: jax.Array, right: jax.Array) -> jax.Array:
-    """``tr(B^T A^-1 B)`` for an ``(m, k)`` block."""
+    """``tr(B^T A^-1 B)`` for an ``(m, k)`` block; *matrix* and its tangents symmetric."""
     del matrix
     whitened = jsl.solve_triangular(lower, right, lower=True)
     return jnp.sum(whitened * whitened)
@@ -95,7 +104,7 @@ def _quadratic_form_jvp(primals: _Triple, tangents: _Triple) -> _Pair:
 
 @jax.custom_jvp
 def log_determinant(matrix: jax.Array, lower: jax.Array) -> jax.Array:
-    """``log|A|``."""
+    """``log|A|``; *matrix* and its tangents symmetric."""
     del matrix
     return 2.0 * jnp.sum(jnp.log(jnp.diag(lower)))
 
