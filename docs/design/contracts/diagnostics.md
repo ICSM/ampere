@@ -849,7 +849,9 @@ posteriors with a tail of 0.01 or less:*
 
 *The mismatch is a few to some tens of per cent of the excess, but the reference
 narrows as the square root of the draws, so more draws make it worse and no
-level repairs it. The logic of a verdict is built behind a private switch
+level repairs it. W8.17's two networks show the same: their excesses are about a
+million times and three times `excess_expected`, and both tails are the smallest
+possible, though p calls the second `ok`. The logic of a verdict is built behind a private switch
 (`_EXCESS_VERDICT`), which is off pending the owner's reading of the measured
 table; its word is not chosen. What a reader should do meanwhile is compare the
 excess with `excess_expected` as a ratio, and look at the tail second. Further:*

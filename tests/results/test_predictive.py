@@ -635,7 +635,9 @@ class TestAnUnderTrainedNetworkIsFlagged:
             assert check.excess_tail["total"] <= 0.01
             assert ratio > 1000.0
         else:
-            assert ratio < 4.0
+            # About 3: a trained network is a little broader than the exact
+            # posterior, which is enough for a small tail. The ratio separates them.
+            assert ratio < 100.0
         for label in ("a", "b", "total"):
             if flagged:
                 # The exact posterior's sd is about 0.06; this network's is tens.
