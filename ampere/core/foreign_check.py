@@ -66,7 +66,7 @@ class JacobianCheck:
     ``print`` it for a table. :attr:`ok` is ``True`` where every slope passed.
     """
 
-    function: str
+    target: str
     slopes: tuple[SlopeCheck, ...]
 
     @property
@@ -80,7 +80,7 @@ class JacobianCheck:
         return tuple(slope for slope in self.slopes if slope.verdict != "ok")
 
     def __str__(self) -> str:
-        lines = [f"Jacobian check of {self.function}"]
+        lines = [f"Jacobian check of {self.target}"]
         lines += [f"  {s.parameter} at {s.value:.6g}: {s.message}" for s in self.slopes]
         return "\n".join(lines)
 
