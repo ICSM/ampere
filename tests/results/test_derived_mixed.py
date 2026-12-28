@@ -108,7 +108,7 @@ def problem(real: str = "sed", *, upper: float = 2.0, extra: str | None = None) 
     if extra is not None:
         datasets[extra] = Dataset(
             sed,
-            Instrument([], channel="sed"),
+            Instrument([], channel="sed", label=extra),
             Likelihood(GaussianFamily(), sed_noise),
             label=extra,
         )
