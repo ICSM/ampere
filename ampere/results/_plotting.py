@@ -117,6 +117,26 @@ def require_corner() -> Any:
     return corner
 
 
+#: The series colours and line styles of the library's plots (W8.13): the Okabe
+#: and Ito colour-vision-safe hues (yellow left out for its contrast on white,
+#: black left to the observed data and the reference lines), each paired with its
+#: own line style so that series stay apart without colour.
+SERIES_COLOURS = ("#0072B2", "#E69F00", "#CC79A7", "#D55E00", "#56B4E9", "#009E73")
+SERIES_LINESTYLES: tuple[Any, ...] = ("-", "--", "-.", ":", (0, (5, 1)), (0, (3, 1, 1, 1)))
+
+
+def use_series_cycle(panel: Any) -> None:
+    """Give *panel* the series cycle, once, so that overlaid calls keep advancing it."""
+    if getattr(panel, "_ampere_series_cycle", False):
+        return
+    from cycler import cycler
+
+    panel.set_prop_cycle(
+        cycler(color=list(SERIES_COLOURS)) + cycler(linestyle=list(SERIES_LINESTYLES))
+    )
+    panel._ampere_series_cycle = True
+
+
 def new_axes(ax: Any = None, *, nrows: int = 1, size: tuple[float, float] = (8.0, 3.0)) -> Any:
     """``(figure, axes_array)``, either fresh or wrapped around a caller's axes.
 
@@ -132,8 +152,11 @@ def new_axes(ax: Any = None, *, nrows: int = 1, size: tuple[float, float] = (8.0
                 f"this plot draws {nrows} panels, so it cannot be given a single ax=; let it "
                 f"create its own figure, or ask for the panels you want individually."
             )
+        use_series_cycle(ax)
         return ax.get_figure(), np.array([ax], dtype=object)
     figure, axes = pyplot.subplots(nrows=nrows, figsize=(size[0], size[1] * nrows), squeeze=False)
+    for panel in axes.flat:
+        use_series_cycle(panel)
     return figure, axes[:, 0]
 
 
@@ -149,6 +172,8 @@ def grid_axes(nrows: int, ncols: int, size: tuple[float, float] = (5.0, 2.2)) ->
     figure, axes = pyplot.subplots(
         nrows=nrows, ncols=ncols, figsize=(size[0] * ncols, size[1] * nrows), squeeze=False
     )
+    for panel in axes.flat:
+        use_series_cycle(panel)
     return figure, axes
 
 

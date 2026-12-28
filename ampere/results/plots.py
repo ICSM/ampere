@@ -730,6 +730,8 @@ def _draw_marginal(panel: Any, values: np.ndarray, *, combined: bool) -> None:
             finite,
             bins=min(30, max(5, finite.size // 4)),
             histtype="step",
+            # ``hist`` takes only the colour from the axes' cycle.
+            linestyle=_p.SERIES_LINESTYLES[index % len(_p.SERIES_LINESTYLES)],
             density=True,
             label=None if combined else f"chain {index}",
         )
@@ -1037,9 +1039,14 @@ def _draw_replicates(
             middle = np.nanmedian(model, axis=0)
             bounds = np.nanpercentile(model, (lower, upper), axis=0)
         panel.fill_between(
-            coordinates, bounds[0], bounds[1], alpha=0.4, color="C3", label=f"{mass:.0%} of model"
+            coordinates,
+            bounds[0],
+            bounds[1],
+            alpha=0.4,
+            color=_p.SERIES_COLOURS[3],
+            label=f"{mass:.0%} of model",
         )
-        panel.plot(coordinates, middle, linewidth=1.0, color="C3", linestyle="--")
+        panel.plot(coordinates, middle, linewidth=1.0, color=_p.SERIES_COLOURS[3], linestyle="--")
     panel.errorbar(
         coordinates,
         observations,
@@ -1780,6 +1787,7 @@ def plot_coverage(
             np.asarray(group.coords[TARP_LEVEL_DIM].values, dtype=float),
             np.asarray(group["tarp_coverage"].values, dtype=float),
             color="black",
+            linestyle="-",
             linewidth=1.4,
             label="TARP (joint)",
         )

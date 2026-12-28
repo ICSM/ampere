@@ -7,6 +7,9 @@ can do with each release, not which pull requests made it.
 Unreleased
 ----------
 
+* **The plots are safe for colour-vision deficiency.** Series are drawn in the
+  Okabe and Ito colours, each with its own line style, instead of matplotlib's
+  default cycle; pass ``color=`` or ``linestyle=`` to override.
 * **The PHOENIX example's emulator was retrained and its flux constant
   corrected.** ``examples/phoenix_star`` and ``examples/star_disc`` now give
   :math:`F_\nu` ten times fainter than before (the old conversion constant was

@@ -214,6 +214,14 @@ recorded and not applied, is to vary the line style or marker with the colour
 (``cycler`` of colour and linestyle), or to use a colour-vision-safe cycle
 such as Okabe and Ito's.
 
+*(Applied at W8.13.)* The library's plots now draw their series in the Okabe and
+Ito colours (without yellow and black), each paired with its own line style, set
+on the axes they draw on (an explicit ``color=`` or ``linestyle=`` still wins);
+the model band of the predictive check takes the same set's vermillion, and the
+many-lines figure takes vermillion, blue and orange with three line styles. Under
+the same simulations the closest pair of the six series colours is 18 CIE76 units
+apart (16 for tritanopia), and no pair is separated by colour alone.
+
 **W7.15**: :func:`~ampere.results.add_posterior_predictive`,
 :func:`~ampere.results.add_residuals` and :func:`~ampere.results.gp_localisation`
 re-evaluate at most :data:`~ampere.results.derived.MAX_DERIVED_DRAWS` draws by
