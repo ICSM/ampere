@@ -46,6 +46,7 @@ from .derived import (
     COMPONENTS,
     POSTERIOR_PREDICTIVE_GROUP,
     PREDICTIONS_GROUP,
+    UNCOMPONENTED_ATTR,
     _require_same_problem,
     _stored_thetas,
     component_variable,
@@ -1516,7 +1517,10 @@ def average_predictives(
             "model": (DRAW_DIM, np.repeat(np.asarray(names), counts)),
         }
     )
-    averaged.attrs = {}
+    # The one attribute the readers need: which names are not component views.
+    averaged.attrs = {
+        key: value for key, value in template.attrs.items() if key == UNCOMPONENTED_ATTR
+    }
 
     source = runs[names[0]]
     groups = {group: averaged}
