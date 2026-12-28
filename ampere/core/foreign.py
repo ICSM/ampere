@@ -38,6 +38,7 @@ import inspect
 import itertools
 import json
 import math
+import os
 import pathlib
 import re
 import sys
@@ -52,6 +53,15 @@ import astropy.units as u
 import numpy as np
 
 from .exceptions import TransformationError
+from .foreign_pool import (
+    Owner,
+    RoutineCall,
+    checked_executor,
+    left_behind,
+    map_rows,
+    owner_of,
+)
+from .simulate import Executor
 
 __all__ = [
     "CENTRAL_DIFFERENCE",
@@ -574,6 +584,29 @@ class ForeignFunction:
         slope costs efficiency and not correctness, and nothing is said. Variational
         inference, the optimiser's gradient route and blackjax's unadjusted MCLMC and
         Pathfinder have no such step, and warn that the answer inherits the slope's error.
+    executor
+        Where the calls are made, if not one after another: an
+        :class:`~ampere.core.Executor` such as ``ProcessExecutor(4)``, over which the
+        rows are mapped, a row being one point of a finite difference or one parameter set
+        of a batched density. The wall time of a gradient is then nearer that of two calls
+        than of k + 1. Off by default.
+
+        **Threads can give wrong numbers and no error.** ``ctypes.CDLL`` releases the
+        interpreter lock, so a :class:`~ampere.core.ThreadExecutor` does run a compiled
+        routine several times at once, in one memory. One that keeps anything between or
+        during calls (Fortran ``COMMON`` blocks, ``SAVE`` or initialised variables, C
+        statics, a scratch file) then mixes the calls up, and nothing can detect it. Use a
+        :class:`~ampere.core.ProcessExecutor` unless you know that the routine is
+        thread-safe: each process has a memory of its own. It needs *fn*, a callable
+        *jacobian* and *failures* to pickle, which means defined in a module.
+
+        The values and slopes are the serial loop's, bit for bit. A row whose worker dies
+        or passes the executor's timeout raises :class:`~ampere.core.ForeignCallLostError`,
+        whatever *failures* says. A single row is called directly, without
+        the pool and so without its timeout. The executor belongs to the process it was
+        given in: a copy sent to another, or a forked child, calls in series, and
+        warns. It is no part of the function's identity, so no hash depends on it. Not with
+        ``vectorised=True``, which has nothing to share out.
 
     Examples
     --------
@@ -610,6 +643,7 @@ class ForeignFunction:
         version: str | None = None,
         fixed_arguments: bool = False,
         approximate_jacobian: bool = False,
+        executor: Executor | None = None,
     ) -> None:
         if not callable(fn):
             raise TransformationError(f"a foreign function wraps a callable, got {fn!r}.")
@@ -660,6 +694,29 @@ class ForeignFunction:
         self._identity = callable_identity(fn, version=version)
         self._jacobian_identity: Any = (
             callable_identity(jacobian, version=version) if callable(jacobian) else jacobian
+        )
+        #: Whether it has been said that the executor is of no use in this process.
+        self._told = False
+        self.executor = executor
+
+    @property
+    def executor(self) -> Executor | None:
+        """Where the calls are made, or ``None`` for one after another.
+
+        Not in :meth:`describe`, because it changes no number.
+        """
+        return None if self._pool is None else self._pool[0]
+
+    @executor.setter
+    def executor(self, executor: Executor | None) -> None:
+        checked = checked_executor(
+            executor,
+            self._identity["callable"],
+            self.vectorised,
+            *(self.fn, self.jacobian, self.failures),
+        )
+        self._pool: tuple[Executor, Owner] | None = (
+            None if checked is None else (checked, owner_of(checked))
         )
 
     def _steps(
@@ -809,7 +866,10 @@ class ForeignFunction:
         return Crossing(self.precisions(values), site)
 
     def __getstate__(self) -> dict[str, Any]:
-        return {**self.__dict__, "_last_grid": None}  # as large as the grid, and only a short cut
+        # _last_grid is as large as the grid, and only a short cut. A pool stays in its process.
+        if self._pool is not None:
+            self._leave_behind()
+        return {**self.__dict__, "_last_grid": None, "_pool": None}
 
     def _check_fixed(
         self,
@@ -961,6 +1021,11 @@ class ForeignFunction:
             except self.failures:
                 pass  # one bad row must not take the others with it: go row by row
         result = np.empty((count, *shape), dtype=np.float64)
+        pooled = self._pooled(self.fn, grids, stacks)
+        if pooled is not None:
+            for row, (_, failed, raw) in enumerate(pooled):
+                result[row] = np.nan if failed else self._checked(raw, shape)
+            return result
         for row, grid in enumerate(grids):
             try:
                 raw = self.fn(grid.copy(), **self._keywords(stacks, row))
@@ -973,6 +1038,35 @@ class ForeignFunction:
                 else (self._checked(raw, shape))
             )
         return result
+
+    def _pooled(
+        self,
+        fn: Callable[..., Any],
+        grids: Sequence[np.ndarray],
+        stacks: Sequence[np.ndarray],
+        entries: tuple[str, ...] | None = None,
+    ) -> list[Any] | None:
+        """What *fn* gave for each row, in order, or ``None`` where the loop is to run.
+
+        A single row is not worth a trip to a worker. A pool made in another process is
+        not touched: after a fork its threads are gone, and waiting for them never ends.
+        """
+        if self._pool is None or len(grids) < 2:
+            return None
+        executor, owner = self._pool
+        if os.getpid() != owner.process:
+            self._leave_behind()
+            return None
+        name = self._identity["callable"]
+        items = [(row, grid, self._keywords(stacks, row)) for row, grid in enumerate(grids)]
+        call = RoutineCall(name, fn, self.failures, entries)
+        return map_rows(executor, owner, call, name, items)
+
+    def _leave_behind(self) -> None:
+        """Warn, once, that the executor does not follow the function to another process."""
+        if not self._told:
+            self._told = True
+            warnings.warn(left_behind(self._identity["callable"]), UserWarning, stacklevel=3)
 
     def _checked(self, raw: Any, expected: tuple[int, ...]) -> np.ndarray:
         """A float64 copy of *raw*, refused where it is not what was declared.
@@ -1177,6 +1271,15 @@ class ForeignFunction:
                 return found
             except self.failures:
                 pass
+        pooled = self._pooled(jacobian, grids, stacks, tuple(names))
+        if pooled is not None:
+            for row, (_, failed, supplied) in enumerate(pooled):
+                if not failed:
+                    fill(slice(row, row + 1), supplied)
+                    continue
+                for target in found:
+                    target[row] = np.nan
+            return found
         for row, grid in enumerate(grids):
             try:
                 fill(slice(row, row + 1), jacobian(grid.copy(), **self._keywords(stacks, row)))

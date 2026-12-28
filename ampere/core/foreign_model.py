@@ -27,6 +27,7 @@ from .parameter import (
     Parameter,
     default_bijection_for,
 )
+from .simulate import Executor
 from .transform import ChannelRequirements, Model, PortableModel
 
 __all__ = ["ForeignModel", "ForeignOutput"]
@@ -108,6 +109,11 @@ class ForeignModel(PortableModel):
         edges. The bounds are those of the priors declared here, also where the problem
         ties the parameter or puts a population over it. A hierarchical prior's are used
         where they do not follow its hyperparameters, and a derived parameter has none.
+    executor
+        As on :class:`~ampere.core.foreign.ForeignFunction`, where the warning about
+        threads is: **a routine that is not thread-safe gives wrong numbers under a**
+        :class:`~ampere.core.ThreadExecutor` **and no error**. Prefer a
+        :class:`~ampere.core.ProcessExecutor`.
 
     Notes
     -----
@@ -147,6 +153,7 @@ class ForeignModel(PortableModel):
         failures: Sequence[type[Exception]] = (),
         version: str | None = None,
         approximate_jacobian: bool = False,
+        executor: Executor | None = None,
     ) -> None:
         declared = output if isinstance(output, ForeignOutput) else ForeignOutput(output)
         super().__init__(declared.wavelength, channels=declared.channels)
@@ -167,6 +174,7 @@ class ForeignModel(PortableModel):
             failures=failures,
             version=version,
             approximate_jacobian=approximate_jacobian,
+            executor=executor,
         )
         self._read_bounds()
         native = self.foreign.BACKEND != "reference"
