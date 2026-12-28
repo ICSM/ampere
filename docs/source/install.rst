@@ -113,9 +113,11 @@ Extras
 
    * - *(none)*
      - numpy, scipy, astropy, matplotlib, spectres, tqdm, pyphot, emcee,
-       dynesty, corner, **celerite2**, **arviz**, **h5netcdf**
+       dynesty, corner, **celerite2**, **finufft**, **arviz**, **h5netcdf**
      - The base install. The reference backend, the flexible likelihood, the
-       O(N) solver, emcee and dynesty, and the ArviZ results format. This must
+       O(N) solver, the non-uniform FFT that
+       :class:`~ampere.core.EquispacedFourierGP` uses on large data (on the
+       torch backend too), emcee and dynesty, and the ArviZ results format. This must
        always work; a CI job installs exactly this and imports the package.
 
    * - ``torch``
@@ -125,11 +127,13 @@ Extras
        :class:`~ampere.inference.VIEngine` on a torch problem
 
    * - ``jax``
-     - jax, numpyro, equinox
+     - jax, numpyro, equinox; jax-finufft, except on Windows
      - :mod:`ampere.backends.jax`, the same two engines on a jax problem, and
        :class:`~ampere.inference.NumpyroEngine` (its ``nested`` method needs
        two more packages that no extra installs:
-       ``pip install "jaxns<3" tfp-nightly``)
+       ``pip install "jaxns<3" tfp-nightly``). ``jax-finufft`` has no Windows
+       wheel, and none with GPU support: :ref:`solvers-assembly` says what
+       happens without it
 
    * - ``zeus``
      - zeus-mcmc

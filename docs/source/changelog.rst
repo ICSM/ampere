@@ -106,7 +106,13 @@ Unreleased
   gradients and batches, on a CPU or an accelerator. It approximates the same
   kernels as ``HilbertSpaceGP`` without storing a basis function per sample, so it
   reaches larger images; :doc:`solvers` says which solver suits which data, and on
-  what device.
+  what device. From 10 000 points up it sums over the data with a non-uniform FFT,
+  for the likelihood, the conditional mean and variance, the leave-one-out terms and
+  latent draws alike: a likelihood with its gradient is 1.6 to 6 times faster on a CPU.
+  A batch of parameter vectors on one axis is better served by
+  ``assembly="direct"``, as :doc:`solvers` explains.
+  This makes ``finufft`` a dependency of the base install, and ``jax-finufft`` one of
+  the ``jax`` extra except on Windows.
 
 1.0.0b2 — the second beta
 -------------------------

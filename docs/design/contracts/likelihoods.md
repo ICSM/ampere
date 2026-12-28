@@ -1193,7 +1193,7 @@ definition of the right answer.
 | `DenseGP` | yes | anything, O(N³) | **implemented** — the correctness anchor |
 | `QuasisepGP` | yes | one ordered axis, quasiseparable kernels and `Sum`s of them, O(N) | **implemented** (W2.3, celerite2; six families and `Sum` since W4.5) — `conditional_loo` deferred on the numpy solver; supplied by both differentiable backends' own |
 | `HilbertSpaceGP` | **no** | stationary kernels with a closed-form spectral density (the three Matérns, `SquaredExponential`, `SHO`, `Sum`s of those, and so `SpectralMixture`), 1–3 axes, O(N m + m³) | **implemented** (W5.4) on all three backends — `conditional_loo` exact in the approximation; latent block of size `m` |
-| `EquispacedFourierGP` | **no** | as `HilbertSpaceGP`, on an *equispaced* frequency grid, `O(N 2^d m + m³)` | **shipped** (W5.6's prototype, promoted at W8.7) on all three backends — `conditional_loo` exact in the approximation; latent block of size `m`; batchable on torch and jax |
+| `EquispacedFourierGP` | **no** | as `HilbertSpaceGP`, on an *equispaced* frequency grid, `O(N + m log m + m³)` by non-uniform FFT from 10⁴ points up, `O(N 2^d m + m³)` by direct sums below | **shipped** (W5.6's prototype, promoted at W8.7; the transform at W8.37) on all three backends — `conditional_loo` exact in the approximation; latent block of size `m`; batchable on torch and jax |
 | `VecchiaResponseGP` | **no** | any kernel, any dimension, no rank limit, `O(N k³)` | **implemented** (W5.6) — a bake-off prototype on the reference backend only, not a shipped strategy |
 | `WindowedSparseGP` | no | any kernel, any dimension | slot; see below |
 | `InducingPointGP` (SVGP) | no | 2D+ | slot; Phase 5 |
@@ -1362,8 +1362,8 @@ column is the approximation and nothing else.
 (False, False)
 >>> (EquispacedFourierGP.DIFFERENTIABLE, VecchiaResponseGP.DIFFERENTIABLE)
 (False, False)
->>> EquispacedFourierGP(basis_size=(17, 17)).provenance_config()
-{'basis_size': [17, 17], 'boundary_factor': 2.0}
+>>> EquispacedFourierGP(basis_size=(17, 17), assembly="direct").provenance_config()
+{'basis_size': [17, 17], 'boundary_factor': 2.0, 'assembly': 'direct'}
 >>> VecchiaResponseGP(neighbours=30).provenance_config()
 {'neighbours': 30, 'ordering': 'random', 'seed': 0}
 
@@ -1566,12 +1566,9 @@ name: `DIFFERENTIABLE`, `BATCHABLE`, and in the conformance battery at the same
   (`tests/core/test_efgp.py`, and the twins' own rows at `1e-9`).
 * **`log|M|` is an exact Cholesky, never a stochastic estimate**, for the reason
   above.
-* **There is no FFT in the likelihood.** `G` is a sum over samples at arbitrary
-  coordinates, so it is assembled by the separable products of W5.6
-  (`O(N 2^d m)`), not by a transform; a non-uniform FFT would reach
-  `O(N + m log m)` for that step at the price of a tolerance of its own. The direct
-  sums are the first assembly and not the intended one: W8.37 is to replace them
-  with non-uniform FFTs (`finufft`) on every backend. The uniform FFT remains in
+* **`G` is a sum over samples at arbitrary coordinates**, which W8.7 assembled by the
+  separable products of W5.6 (`O(N 2^d m)`) with no FFT in it. *Superseded at W8.37*
+  for large N by the subsection below. The uniform FFT remains in
   `toeplitz_matvec` and the conjugate-gradient route built on it, which W5.6
   measured and no solver calls.
 * **`condition`'s mean is one solve against the factor**, on every backend:
@@ -1618,6 +1615,73 @@ jax, and Vecchia, on the reference alone, 0.64, 2.6 and 10.2 s at the three size
 Which solver to use, by data shape and device, is
 `docs/source/solvers.rst`'s table, from the measurement in
 `docs/design/performance_memo.md` §10.
+
+### `EquispacedFourierGP`'s sums by non-uniform FFT (*Amended W8.37*)
+
+Ruled by Peter on 2026-12-28: a non-uniform FFT replaces the direct sums on every
+backend. The declaration, the grid, the represented covariance, the exact Cholesky
+and `approximation_envelope` are unchanged; what changes is how the solver's sums
+over the data are taken, and what its per-sample quantities cost.
+
+* **The coordinates are rescaled** to `x′ = h (x − c)`, with `h` the grid's spacing
+  and `c` its centre, so that every phase is an integer order times `x′`. With
+  `D = σ² + jitter²`:
+
+  | Quantity | Sum | Transform |
+  |---|---|---|
+  | Toeplitz generator | `G[δ] = Σ_p D_p⁻¹ e^(−iδ·x′_p)`, `2n_a − 1` orders an axis | type 1 |
+  | right-hand side | `b[j] = Σ_p (r_p/D_p) e^(−ij·x′_p)`, `n_a` orders | type 1 |
+  | conditional mean | `μ(x) = Re Σ_j √w_j β_j e^(ij·x′)`, `β = M⁻¹(√w ⊙ b)` | type 2 |
+  | conditional variance | `v(x) = Re Σ_δ a[δ] e^(iδ·x′)`, `a[δ] = Σ_(j−k=δ) √(w_j w_k) (M⁻¹)_jk` | type 2 |
+  | leave-one-out | `(A⁻¹r)_p = (r_p − μ_p)/D_p`, `(A⁻¹)_pp = 1/D_p − v_p/D_p²` | the two above |
+  | latent draw | the real columns' coefficients folded into one complex grid | type 2 |
+
+  The variance and the leave-one-out terms cost `O(N m²)` before; they now cost
+  `O(m³)` once and `O(1)` a sample. The twins read the same `G` through its cosine
+  and sine halves, as at W8.7.
+* **The rule.** The transform from `ASSEMBLY_THRESHOLD = 10 000` points up, the direct
+  sums below, one number on every backend. It is **provisional**, read off a CPU
+  table, and is set again when the accelerator is measured. It is applied to each
+  sum's own points, so a conditioning grid is judged by its own size. The direct sums
+  are kept as the small-N path and as the tests' oracle.
+* **The switch is `assembly=`**, keyword-only: `"auto"` (the default), `"direct"` or
+  `"nufft"`. It is an `InitVar`, like the jax solvers' `precision` and `device`:
+  **configuration, not a declaration**, absent from `to_spec()` and from every hash.
+  No stored hash moved. `provenance_config()` records the assembly asked for, the
+  threshold, the tolerance, and the library with its version. A new
+  `GPSolver.provenance_at(n_samples)`, which is what a run stores under
+  `ampere_solver_config`, adds the path taken (`assembly_used`); for every other
+  solver it is `provenance_config()`.
+* **The tolerance is fixed at 1e-12** (`TRANSFORM_TOLERANCE`), relative to the sum of
+  the strengths' magnitudes, and is not a setting. At 1e-9 the backends stop
+  agreeing to `tolerances.cross_backend`, which stays where it was; and because the
+  value is in no hash, two runs that share one may not differ by more than the
+  backends already do. The two assemblies agree to about 1e-10 nats at N = 100 and
+  1e-8 at 2 × 10⁴. **A high signal-to-noise ratio costs digits**, because the error
+  scales with `Σ 1/D`: at an amplitude 10³ times the noise the two differ by 1e-5 to
+  2e-4 nats, at 10⁴ by 0.002 to 0.01, at 10⁵ by about 1, in each case
+  more than reordering the samples does to the direct sum (3 to 70 times).
+* **The libraries.** `finufft` for the reference path and torch, a base dependency;
+  `jax-finufft` for jax, in the `jax` extra except on Windows, where it has no wheel;
+  `cufinufft` for torch on a CUDA device, looked for and never required. The torch
+  binding is ampere's own (`ampere.backends.torch._nufft`): the transform is linear
+  and each type is the other's adjoint, so its backward pass is itself
+  differentiable. `pytorch-finufft` 0.1.0 returns a wrong Hessian with no error, and
+  the optimisers here take one. **A change to either binding is therefore held to
+  the Hessian**, not to the gradient alone (`tests/backends/test_fourier_assembly.py`).
+* **Every assembly is in float64**, whatever precision the solve runs in.
+* **Where the library is missing**, `"auto"` keeps the direct sums: silently below the
+  threshold; above it with an `AmpereAssemblyFallbackWarning` that names the fix; and
+  on a CPU with a `LikelihoodError` once the direct tables would pass 0.5 GB. On an
+  accelerator it warns and carries on. `assembly="direct"` asks for the sums by
+  name and neither warns nor refuses.
+* **Two hazards of the library are guarded in one place** (`ampere.core._nufft`). A
+  coordinate that is not finite ends the process inside finufft, so it is refused
+  first. Its threads: **every CPU transform runs on one** (`THREADS = 1`), whatever
+  `OMP_NUM_THREADS` says. On all cores a small transform was up to a hundred times
+  slower on a busy machine; on an idle one the threads would gain a factor of two to
+  four at a million points. One thread also survives `fork`, where a second parallel
+  transform waits for ever, and gives the same bits on every run.
 
 ### The right-hand side may carry several realisations (*Amended W4.2*)
 

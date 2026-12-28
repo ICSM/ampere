@@ -126,9 +126,10 @@ approximate on top of an approximation.
 **W8.7**) is the second. It approximates the same kernels by the same kind of
 rank-``m`` factorisation, on an *equispaced grid of frequencies* instead of a box
 of sines, and that choice has one consequence: the ``m``-by-``m`` matrix the solve
-needs is Toeplitz, so it is assembled from sums over the data at
-``O(N 2^d m)`` (work item W8.37 is to replace those sums with a non-uniform FFT), and the ``(N, m)`` block of basis functions that dominates
-``HilbertSpaceGP``'s memory is never formed. The factorisation itself is still an
+needs is Toeplitz, so it is assembled from sums over the data, at
+``O(N + m log m)`` by a non-uniform FFT (:ref:`solvers-assembly`), and the
+``(N, m)`` block of basis functions that dominates ``HilbertSpaceGP``'s memory is
+never formed. The factorisation itself is still an
 exact ``O(m³)`` Cholesky: a likelihood needs a log-determinant, and the fast
 estimates of one are random, which would hand a sampler a noisy target.
 ``basis_size`` is the number of grid points per axis and is **odd**, because the
@@ -138,8 +139,6 @@ grid is symmetric about zero; ``m + 1`` of them reach the same frequency as
 .. code-block:: pycon
 
     >>> solver = EquispacedFourierGP(basis_size=33, boundary_factor=2.0)
-    >>> solver.provenance_config()
-    {'basis_size': [33], 'boundary_factor': 2.0}
     >>> solver.latent_size(Matern32(0.3, 2.0), 500)
     33
 
@@ -230,6 +229,62 @@ dimension, a Woodbury solve missing a factor — fails this in a way a fixed
 tolerance would not catch, because more basis members converge to the wrong
 process just as happily as to the right one.
 
+.. _solvers-assembly:
+
+How ``EquispacedFourierGP`` sums over the data
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Its sums over the samples are taken in one of two ways (**W8.37**), which represent
+the same covariance and agree to about 1e-8 nats at 20 000 points:
+
+* **a non-uniform FFT** (the ``finufft`` library), from 10 000 points up;
+* **direct sums** below that, where there is little between them.
+
+The choice is automatic. ``assembly="direct"`` or ``assembly="nufft"`` makes it by
+hand. It is configuration, not part of the model: it changes no hash, and a run
+records what was used under ``ampere_solver_config``:
+
+.. code-block:: pycon
+
+    >>> solver = EquispacedFourierGP(basis_size=33)
+    >>> [solver.provenance_at(n)["assembly_used"] for n in (500, 50_000)]
+    ['direct', 'nufft']
+    >>> EquispacedFourierGP(basis_size=33, assembly="direct").provenance_config()
+    {'basis_size': [33], 'boundary_factor': 2.0, 'assembly': 'direct'}
+
+On a CPU, the value with its gradient at 10 000 points was three times faster by
+transform on one axis (jax 2.0 ms against 7.0, torch 5.4 against 17.2) and 1.6 to 1.9
+times on an image; at 100 000 it was five to six times faster on one axis and two to
+three on an image. At a thousand points the two were within a factor of two, either
+way round. The table in §4 has every figure.
+
+**For a batch of parameter vectors on one axis, ask for** ``assembly="direct"``. The
+direct sums share their tables across the batch and the transform repeats its work for
+each member, so for 32 vectors the transform took one and a half to three times as
+long. The automatic rule sees the number of points and not the batch. On an image the
+transform was ahead for a batch too.
+
+**Where the library comes from.** ``finufft`` is part of the base install and serves
+the reference and torch backends on a CPU. The ``jax`` extra adds ``jax-finufft``,
+except on **Windows**, where it has no wheel. There jax keeps the direct sums: quietly
+below 10 000 points, with an ``AmpereAssemblyFallbackWarning`` above, and with an error
+once their tables would pass 0.5 GB. For such data on Windows, use the torch backend,
+or WSL.
+
+**On a GPU** the transform needs a CUDA build that no extra installs. For torch it is
+``pip install cufinufft``. For jax, ``jax-finufft`` must be compiled from source with
+``JAX_FINUFFT_USE_CUDA=ON``, or taken from conda-forge. Without them the direct sums
+are used, with a warning above 10 000 points. Neither has yet been run on a GPU by
+this project, and the 10 000 will be set again when they are.
+
+**At a very high signal-to-noise ratio** the transform's fixed tolerance of 1e-12 shows:
+with an amplitude 1000 times the noise it moved the log-likelihood by 1e-5 to 2e-4
+nats, at 10 000 times by up to 0.01, and at 100 000 times by about one. Pass
+``assembly="direct"`` for data like the last.
+
+**Each transform uses one CPU thread**, whatever ``OMP_NUM_THREADS`` says, so a
+sampler's pool of worker processes neither oversubscribes the machine nor hangs.
+
 3. Joint: noise over a tuple of channels
 --------------------------------------------
 
@@ -306,8 +361,8 @@ Start from the data's shape. On a **CPU**, the measurements below decide:
   :class:`~ampere.core.QuasisepGP`, at every size. It is exact and nothing in the
   table is faster.
 * **One axis, many parameter vectors at once** (a batched sampler, simulation
-  for :doc:`sbi`): :class:`~ampere.core.EquispacedFourierGP`, whose batch shares the
-  sums over the data. On jax, ``QuasisepGP(provider="scan")`` is the exact
+  for :doc:`sbi`): :class:`~ampere.core.EquispacedFourierGP` with
+  ``assembly="direct"``, whose batch shares the sums over the data. On jax, ``QuasisepGP(provider="scan")`` is the exact
   alternative, about ten times slower at 10 000 points.
 * **One axis, a kernel that is not quasiseparable** (a squared exponential):
   either reduced-rank solver, or ``DenseGP`` at a thousand points or fewer.
@@ -315,7 +370,7 @@ Start from the data's shape. On a **CPU**, the measurements below decide:
   samples, where it is exact and a gradient still takes a fifth of a second;
   ``EquispacedFourierGP`` above that. ``HilbertSpaceGP`` answers the same question more
   slowly and needs far more memory: it did not fit 3 GB at 100 000 pixels, where
-  ``EquispacedFourierGP`` used 0.5 to 0.8 GB.
+  ``EquispacedFourierGP`` used 0.4 to 0.5 GB.
 * **A rough process whose length scale is a small fraction of the field:** no
   approximate solver here is cheap. Raise ``basis_size`` until the likelihood stops
   moving, or stay with ``DenseGP``.
@@ -335,106 +390,130 @@ The value with its gradient, one evaluation and a batch of 32, in milliseconds
      - torch × 32
    * - Spectrum, 1 000
      - ``DenseGP``
-     - 157
+     - 93.0
      - > 3 GB
-     - 129
-     - 6.26 s
+     - 119
+     - 6.51 s
    * - Spectrum, 1 000
      - ``QuasisepGP`` (celerite2)
-     - 0.39
+     - 0.32
      - —
-     - 1.8
+     - 1.6
      - —
    * - Spectrum, 1 000
      - ``QuasisepGP`` (scan)
-     - 2.6
-     - 18.9
+     - 2.2
+     - 18.0
      - —
      - —
    * - Spectrum, 1 000
      - ``HilbertSpaceGP``
+     - 7.6
+     - 110
+     - 2.7
+     - —
+   * - Spectrum, 1 000
+     - ``EquispacedFourierGP``, direct
+     - 2.5
+     - 9.4
+     - 3.5
+     - 17.2
+   * - Spectrum, 1 000
+     - ``EquispacedFourierGP``, nufft
+     - 1.3
+     - 16.6
+     - 5.9
+     - 26.2
+   * - Spectrum, 10 000
+     - ``DenseGP``
+     - > 3 GB
+     - > 3 GB
+     - > 3 GB
+     - > 3 GB
+   * - Spectrum, 10 000
+     - ``QuasisepGP`` (celerite2)
+     - 2.3
+     - —
+     - 2.9
+     - —
+   * - Spectrum, 10 000
+     - ``QuasisepGP`` (scan)
+     - 23.8
+     - 221
+     - —
+     - —
+   * - Spectrum, 10 000
+     - ``HilbertSpaceGP``
+     - 22.1
+     - 994
+     - 38.0
+     - —
+   * - Spectrum, 10 000
+     - ``EquispacedFourierGP``, direct
+     - 7.0
+     - 21.7
+     - 17.2
+     - 26.8
+   * - Spectrum, 10 000
+     - ``EquispacedFourierGP``, nufft
+     - 2.0
+     - 44.2
      - 5.4
-     - 99.6
-     - 3.9
-     - —
-   * - Spectrum, 1 000
-     - ``EquispacedFourierGP``
-     - 3.3
-     - 11.4
-     - 5.2
-     - 21.9
-   * - Spectrum, 10 000
-     - ``DenseGP``
-     - > 3 GB
-     - > 3 GB
-     - > 3 GB
-     - > 3 GB
-   * - Spectrum, 10 000
-     - ``QuasisepGP`` (celerite2)
-     - 4.2
-     - —
-     - 4.8
-     - —
-   * - Spectrum, 10 000
-     - ``QuasisepGP`` (scan)
-     - 27.8
-     - 235
-     - —
-     - —
-   * - Spectrum, 10 000
-     - ``HilbertSpaceGP``
-     - 22.6
-     - 647
-     - 42.7
-     - —
-   * - Spectrum, 10 000
-     - ``EquispacedFourierGP``
-     - 8.6
-     - 20.4
-     - 15.8
-     - 30.9
+     - 68.2
    * - Spectrum, 100 000
      - ``QuasisepGP`` (celerite2)
-     - 26.3
+     - 29.6
      - —
-     - 36.4
+     - 18.8
      - —
    * - Spectrum, 100 000
      - ``QuasisepGP`` (scan)
-     - 203
+     - 258
      - > 3 GB
      - —
      - —
    * - Spectrum, 100 000
      - ``HilbertSpaceGP``
-     - 253
+     - 251
      - > 3 GB
-     - 511
+     - 485
      - —
    * - Spectrum, 100 000
-     - ``EquispacedFourierGP``
-     - 129
-     - 273
-     - 140
-     - 514
+     - ``EquispacedFourierGP``, direct
+     - 95.0
+     - 200
+     - 107
+     - 402
+   * - Spectrum, 100 000
+     - ``EquispacedFourierGP``, nufft
+     - 14.9
+     - 581
+     - 22.5
+     - 586
    * - Image, 32 × 32
      - ``DenseGP``
-     - 184
+     - 167
      - > 3 GB
-     - 206
-     - 5.20 s
+     - 155
+     - 7.60 s
    * - Image, 32 × 32
      - ``HilbertSpaceGP``
-     - 56.3
-     - 1.65 s
-     - 88.8
+     - 71.4
+     - 2.04 s
+     - 157
      - —
    * - Image, 32 × 32
-     - ``EquispacedFourierGP``
-     - 28.4
-     - 1.56 s
-     - 50.8
-     - 1.80 s
+     - ``EquispacedFourierGP``, direct
+     - 31.7
+     - 1.35 s
+     - 37.7
+     - 2.02 s
+   * - Image, 32 × 32
+     - ``EquispacedFourierGP``, nufft
+     - 31.5
+     - 1.29 s
+     - 66.5
+     - 1.99 s
    * - Image, 100 × 100
      - ``DenseGP``
      - > 3 GB
@@ -443,16 +522,22 @@ The value with its gradient, one evaluation and a batch of 32, in milliseconds
      - > 3 GB
    * - Image, 100 × 100
      - ``HilbertSpaceGP``
-     - 332
+     - 485
      - > 3 GB
-     - 468
+     - 607
      - —
    * - Image, 100 × 100
-     - ``EquispacedFourierGP``
-     - 41.0
-     - 1.45 s
-     - 47.3
-     - 2.41 s
+     - ``EquispacedFourierGP``, direct
+     - 54.8
+     - 1.28 s
+     - 87.1
+     - 2.01 s
+   * - Image, 100 × 100
+     - ``EquispacedFourierGP``, nufft
+     - 29.4
+     - 1.18 s
+     - 55.6
+     - 1.59 s
    * - Image, 316 × 316
      - ``HilbertSpaceGP``
      - > 3 GB
@@ -460,13 +545,20 @@ The value with its gradient, one evaluation and a batch of 32, in milliseconds
      - > 3 GB
      - > 3 GB
    * - Image, 316 × 316
-     - ``EquispacedFourierGP``
-     - 161
+     - ``EquispacedFourierGP``, direct
+     - 205
      - > 3 GB
-     - 262
-     - 8.76 s
+     - 376
+     - 7.22 s
+   * - Image, 316 × 316
+     - ``EquispacedFourierGP``, nufft
+     - 83.6
+     - 2.90 s
+     - 124
+     - 4.00 s
 
-"> 3 GB" is a cell stopped at the memory limit the measurement ran under; a dash
+"direct" and "nufft" are ``EquispacedFourierGP``'s two assemblies
+(:ref:`solvers-assembly`). "> 3 GB" is a cell stopped at the memory limit the measurement ran under; a dash
 means that the solver does not batch, or does not exist, on that backend. The
 timings come from a shared 12-core machine and are indicative. The basis is 64 or
 65 functions for the spectrum and 24² or 25² for the image; a process with more
