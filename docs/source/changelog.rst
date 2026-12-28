@@ -13,8 +13,8 @@ Unreleased
   wrong) and a spectral shape that keeps its temperature dependence between
   log g nodes: a behaviour change for anyone comparing numbers from these
   examples.
-* **The star-disc example fits its Spitzer spectra as legacy does, and on torch
-  and jax.** Each IRS half of ``examples/star_disc`` has legacy's calibration
+* **The star-disc example fits its Spitzer spectra more nearly as legacy does, and
+  on torch and jax.** Each IRS half of ``examples/star_disc`` has legacy's calibration
   prior (about 2.3 per cent, where it was 4.3 times wider) and a Gaussian process
   of its own, and ``--engine nuts`` samples it. The recorded fits of this example
   and of ``examples/phoenix_star`` were run again with the present emulator and
