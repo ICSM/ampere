@@ -491,6 +491,8 @@ class TestAForeignModelInsideAnother:
         for target in (first, second, both):
             assert target.differentiable is True
             short_runs(target)
+        first.models["model"].constants = (0.3,)  # another fit of the same problem object
+        short_runs(first)
 
     def test_a_stack_of_constants_is_not_a_change(self, native: Native) -> None:
         """The first evaluation says what may be passed, and one call may pass several."""
