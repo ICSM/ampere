@@ -7,6 +7,11 @@ can do with each release, not which pull requests made it.
 Unreleased
 ----------
 
+* **Spectra in any format specutils reads.**
+  :func:`~ampere.spectroscopy.from_specutils` turns a specutils ``Spectrum`` (or
+  ``Spectrum1D``) into ampere's, the axis in micron and the mask and uncertainty
+  carried, behind the new ``specutils`` extra. See
+  :ref:`photometry-spectra-specutils`.
 * **The PHOENIX example's emulator was retrained and its flux constant
   corrected.** ``examples/phoenix_star`` and ``examples/star_disc`` now give
   :math:`F_\nu` ten times fainter than before (the old conversion constant was

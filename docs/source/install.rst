@@ -161,6 +161,11 @@ Extras
      - dust_extinction
      - Legacy ``ampere.models.extinctionModels.F99Extinction``
 
+   * - ``specutils``
+     - specutils
+     - :func:`~ampere.spectroscopy.from_specutils`, a spectrum in any format
+       specutils reads (:ref:`photometry-spectra-specutils`)
+
    * - ``dev``
      - pytest, pytest-cov, pytest-benchmark, pytest-xdist, coverage, ruff,
        pyrefly, build, twine, check-wheel-contents, and the ``docs`` extra
