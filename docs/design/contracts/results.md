@@ -635,6 +635,24 @@ precomputed here against the live container and stored alongside them. §8 is
 where a plot resolves `coordinate=`/`component=` against what is stored
 here.)*
 
+*(**Amended W8.33**, ruled by Peter 2026-12-25: `component=` is applied to the
+complex datasets of a call, and the real ones are stored as they are, so one
+call covers a joint fit of visibilities and a real dataset. This holds for
+`add_posterior_predictive`, `add_residuals`, `add_predictions` and
+`gp_localisation` (which names `<label>_<component>_mean` and `_variance` for
+a complex dataset and `<label>_mean` and `_variance` for a real one). Refused:
+a complex dataset with no `component=`; a `component=` when the call holds no
+complex dataset; and a call where a complex dataset's
+`<label>_<component>` is the label of a real dataset in it, since one variable
+would replace the other. A group made by a call holding both kinds, with
+`component=`, carries the attribute `ampere_uncomponented_datasets`, a JSON list
+of the real labels it holds bare. A reader takes each of those names as its own
+label, even one ending in `_real` or another view's suffix, and reads it without
+`component=`; `ampere.results.derived.base_label` takes the list as `real=`.
+`average_predictives` carries the attribute onto the group it returns. A group
+over one kind has no such attribute and is as before, so no existing
+single-kind result changes. No schema bump.)*
+
 *(**Added W3.6**, 2026-09-09: a fourth group joins the three, on the same
 terms. `diagnostics.md` §11's family D — posterior calibration — writes
 `calibration`, and it is not stored by default for the reason none of these
@@ -840,7 +858,11 @@ byte-identical. A complex-valued dataset takes `component=` too — `"real"`,
 `add_posterior_predictive`/`add_residuals`/`gp_localisation` (§7) was called
 with for that dataset, since that is where the named view is actually
 derived, stored as `<label>_<component>`; `component=None` on a
-complex-valued dataset keeps refusing, naming the four choices.
+complex-valued dataset keeps refusing, naming the four choices. *(Amended
+W8.33)* A real dataset held beside complex ones in such a group is read by
+`plot_posterior_predictive`, `plot_residuals`, `plot_gp_localisation`,
+`residual_whiteness` and `gp_localisation_score` under the same `component=`,
+which does not apply to it (§7).
 `plot_anomaly_score` needs neither argument itself — the `AnomalyScore`
 family C hands it has already been reduced to one coordinate by
 `gp_localisation_score` (§7), using the same rule.
