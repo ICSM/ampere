@@ -207,7 +207,8 @@ def test_the_plots_and_readers_draw_both(real: str) -> None:
         assert "vis_real" not in titles
     for label in ("vis", real):
         residual_whiteness(tree, dataset=label, component="real", n_permutations=19)
-        assert gp_localisation_score(tree, dataset=label, component="real").dataset == label
+        score = gp_localisation_score(tree, dataset=label, component="real")
+        assert np.asarray(score.values).shape == (3 if label == "vis" else 4,)
     plt.close("all")
 
 
