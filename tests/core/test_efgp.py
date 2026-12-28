@@ -483,3 +483,10 @@ def test_the_conditional_mean_survives_a_high_signal_to_noise(
     coefficients = np.linalg.lstsq(design, target, rcond=None)[0]
     got = solver.condition(kernel, points, residual, np.full(24, sigma**2), values)
     assert got.mean == pytest.approx(features @ coefficients, abs=1e-7)
+
+
+@pytest.mark.parametrize("declaration", [0, -3, (9, 0), (), 2.5, (9, 2.5), "9", None])
+def test_a_basis_size_that_is_no_count_is_refused_in_this_solvers_name(declaration: object) -> None:
+    """Never in ``HilbertSpaceGP``'s name, whose reader this one shares, and never raw."""
+    with pytest.raises(LikelihoodError, match=r"^EquispacedFourierGP's basis_size must"):
+        EquispacedFourierGP(basis_size=declaration)  # type: ignore[arg-type]

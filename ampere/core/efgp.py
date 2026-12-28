@@ -156,6 +156,15 @@ DEFAULT_BOUNDARY_FACTOR: float = 2.0
 DEFAULT_TOLERANCE: float = 1e-10
 DEFAULT_MAX_ITERATIONS: int = 200
 
+#: Said by every backend whose spectral density overflowed or is not a number.
+DENSITY_REFUSAL: str = (
+    "the kernel's spectral density is not finite and non-negative at the grid "
+    "frequencies, so the quadrature K ~ sum_j w_j exp(i omega_j . r) is not a "
+    "covariance. The usual cause is a kernel amplitude or length scale outside its "
+    "prior's support; a spectral density is non-negative for every admissible "
+    "hyperparameter (Bochner)."
+)
+
 
 # ---------------------------------------------------------------------------
 # The grid: a constant of the data, as HSGP's box is
@@ -227,7 +236,17 @@ def normalise_grid_counts(declaration: int | Sequence[int]) -> tuple[int, ...]:
     zero — that is what makes :math:`K` real and the Toeplitz generator
     Hermitian — and an even count has no centre to be symmetric about.
     """
-    counts = normalise_counts(declaration)
+    whole = isinstance(declaration, (int, np.integer)) or (
+        isinstance(declaration, (Sequence, np.ndarray))
+        and not isinstance(declaration, str)
+        and all(isinstance(count, (int, np.integer)) for count in declaration)
+    )
+    if not whole:
+        raise LikelihoodError(
+            f"EquispacedFourierGP's basis_size must be an odd integer, or a sequence of one per "
+            f"axis, got {declaration!r}."
+        )
+    counts = normalise_counts(declaration, owner="EquispacedFourierGP")
     even = [count for count in counts if count % 2 == 0]
     if even:
         raise LikelihoodError(
@@ -313,13 +332,7 @@ def spectral_weights(kernel: Kernel, grid: FourierGrid, values: Mapping[str, Any
         kernel.spectral_density(grid.norms, values, dimensions=grid.dimensions), dtype=DTYPE
     )
     if not np.all(np.isfinite(density)) or np.any(density < 0.0):
-        raise LikelihoodError(
-            "the kernel's spectral density is not finite and non-negative at the grid "
-            "frequencies, so the quadrature K ~ sum_j w_j exp(i omega_j . r) is not a "
-            "covariance. The usual cause is a kernel amplitude or length scale outside its "
-            "prior's support; a spectral density is non-negative for every admissible "
-            "hyperparameter (Bochner)."
-        )
+        raise LikelihoodError(DENSITY_REFUSAL)
     scale = grid.cell_volume / (2.0 * math.pi) ** grid.dimensions
     return np.asarray(density * scale, dtype=DTYPE)
 
@@ -791,6 +804,11 @@ class EquispacedFourierGP(GPSolver):
     on a thousand points is not fine enough for a million of the same process:
     refine ``basis_size`` until the likelihood stops moving at the N being fitted.
     The same is true of :class:`~ampere.core.HilbertSpaceGP`.
+
+    **Keep the noise variances within about six decades of one another.** Woodbury
+    subtracts two numbers of the size of the largest precision, so with twelve
+    decades between the smallest and the largest variance the log-likelihood of
+    24 points was wrong by fifty nats, on every backend.
 
     Parameters
     ----------
