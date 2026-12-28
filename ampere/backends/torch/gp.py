@@ -87,16 +87,20 @@ from ampere.core import Matern52 as _CoreMatern52
 from ampere.core import RotationTerm as _CoreRotationTerm
 from ampere.core import SpectralMixture as _CoreSpectralMixture
 from ampere.core import SquaredExponential as _CoreSquaredExponential
+from ampere.core._nufft import TransformLibrary, transform_coordinates
 from ampere.core.efgp import EquispacedFourierGP as _CoreEquispacedFourierGP
 from ampere.core.efgp import (
     DENSITY_REFUSAL,
+    DirectSums,
     FourierGrid,
     RealFourierLayout,
+    SumsOverData,
+    TransformSums,
     axis_waves,
+    mode_coefficients,
+    posterior_by_transform,
     real_basis,
     real_layout,
-    real_normal_matrix,
-    real_projection,
     real_root_weights,
 )
 from ampere.core.exceptions import LikelihoodError
@@ -130,6 +134,7 @@ from ._config import (
     resolve_dtype,
     to_numpy,
 )
+from ._nufft import TorchTransforms, transform_library
 
 __all__ = [
     "SHO",
@@ -2101,16 +2106,14 @@ class HilbertSpaceGP(GPSolver):
 class _FourierSolve(NamedTuple):
     """One hyperparameter setting's normal equations, factorised.
 
-    ``points`` are measured from ``centre``, and ``grid`` is the frequency grid about
-    zero that goes with them.
+    ``points`` are the data's coordinates on the kernel's axes, in float64 numpy.
     """
 
     grid: FourierGrid
-    centre: np.ndarray
     layout: RealFourierLayout
     ops: TorchOps
-    points: torch.Tensor
-    waves: list[tuple[torch.Tensor, torch.Tensor]]
+    points: np.ndarray
+    sums: SumsOverData
     root: torch.Tensor
     diagonal: torch.Tensor
     factor: torch.Tensor
@@ -2125,8 +2128,15 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
     declaration (inherited, so the spec hash agrees field for field), the same
     grid, the same represented covariance. The normal matrix is read from its
     Toeplitz generator, so the ``(N, m)`` block of features is never formed for
-    the likelihood, and the arrays that are as long as the data carry no
-    hyperparameter — which is what makes a batch cheap here.
+    the likelihood, and what is as long as the data carries no hyperparameter —
+    the coordinates, or below the threshold their cosines and sines — which is
+    what makes a batch cheap here.
+
+    **The generator is summed by a non-uniform FFT from ten thousand points up**
+    (W8.37), directly below; ``assembly=`` forces either. The transform is
+    :mod:`ampere.backends.torch._nufft`'s, over ``finufft`` on a CPU and
+    ``cufinufft`` on a CUDA device, and runs in float64 whatever
+    :meth:`configured` asks of the solve.
 
     One thing is arranged differently from the reference path, and changes no
     number beyond rounding: the normal equations are solved in the **real**
@@ -2175,22 +2185,8 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
     def _tensor(self, value: Any) -> torch.Tensor:
         return as_tensor(value, dtype=self.TENSOR_DTYPE, device=self.TENSOR_DEVICE)
 
-    def _selected(self, kernel: Kernel, coordinates: Any, centre: np.ndarray) -> torch.Tensor:
-        """The kernel's own axes of *coordinates* about *centre*, ``(n, d)``, on this device.
-
-        Centred in the coordinates' own float64 and only then cast: a Julian
-        date holds no fraction of a day in float32, but its distance from the
-        middle of the data does.
-        """
-        block = coordinates if isinstance(coordinates, torch.Tensor) else as_tensor(coordinates)
-        if block.device.type != "mps":  # which has no float64 to centre in
-            block = block.to(torch.float64)
-        chosen = kernel.select(block.reshape(-1, 1) if block.ndim == 1 else block)
-        middle = torch.as_tensor(centre, dtype=chosen.dtype, device=chosen.device)
-        return self._tensor(chosen - middle[None, :])
-
     def _data_grid(self, kernel: Kernel, coordinates: Any) -> tuple[FourierGrid, np.ndarray]:
-        """The frequency grid about zero, and the centre of the data it belongs to.
+        """The frequency grid, and the coordinates on the kernel's axes, ``(n, d)``.
 
         In numpy, from the raw coordinates, because the grid is data: it is
         rebuilt from nothing a gradient could follow. A gradient with respect to
@@ -2214,8 +2210,25 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
                 f"frequency grid is computed there. Pass the coordinates as a numpy array, or "
                 f"take the gradient with torch.autograd.grad outside torch.func.vmap."
             ) from error
-        grid = self._grid(kernel, _as_points(block, "data coordinates"))
-        return dataclasses.replace(grid, centre=np.zeros_like(grid.centre)), grid.centre
+        points = _as_points(block, "data coordinates")
+        return self._grid(kernel, points), np.asarray(kernel.select(points), dtype=DTYPE)
+
+    def _transform_library(self) -> TransformLibrary:
+        return transform_library(torch.device(self.TENSOR_DEVICE))
+
+    def _transforms(self, grid: FourierGrid, points: np.ndarray) -> TorchTransforms:
+        coordinates = transform_coordinates(points, grid.centre, grid.spacing)
+        return TorchTransforms(coordinates, self.TENSOR_DTYPE, self.TENSOR_DEVICE)
+
+    def _centred(self, grid: FourierGrid, points: np.ndarray) -> tuple[FourierGrid, torch.Tensor]:
+        """*points* about the data's centre on this device, and the grid about zero with them.
+
+        Centred in the coordinates' own float64 and only then cast: a Julian
+        date holds no fraction of a day in float32, but its distance from the
+        middle of the data does.
+        """
+        moved = dataclasses.replace(grid, centre=np.zeros_like(grid.centre))
+        return moved, self._tensor(points - grid.centre[None, :])
 
     def _residuals(self, residual: Any) -> torch.Tensor:
         """The contract surface's right-hand side: finite, or refused as the reference does."""
@@ -2227,16 +2240,19 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         self, kernel: Kernel, coordinates: Any, variance: Any, values: Mapping[str, Any]
     ) -> _FourierSolve:
         ops = TorchOps(self.TENSOR_DTYPE, self.TENSOR_DEVICE)
-        grid, centre = self._data_grid(kernel, coordinates)
+        grid, points = self._data_grid(kernel, coordinates)
         layout = real_layout(self.counts)
-        points = self._selected(kernel, coordinates, centre)
-        waves = axis_waves(grid, points, ops)
+        sums: SumsOverData
+        if self._path(int(points.shape[0])) == "nufft":
+            sums = TransformSums(layout, self._transforms(grid, points), ops)
+        else:
+            sums = DirectSums(layout, axis_waves(*self._centred(grid, points), ops), ops)
         root = real_root_weights(kernel, grid, layout, values, ops)
         diagonal = self._tensor(variance) + self.jitter**2
-        normal = real_normal_matrix(layout, waves, 1.0 / diagonal, ops)
+        normal = sums.normal_matrix(1.0 / diagonal)
         identity = torch.eye(grid.size, dtype=self.TENSOR_DTYPE, device=self.TENSOR_DEVICE)
         factor, info = torch.linalg.cholesky_ex(identity + normal * root[:, None] * root[None, :])
-        return _FourierSolve(grid, centre, layout, ops, points, waves, root, diagonal, factor, info)
+        return _FourierSolve(grid, layout, ops, points, sums, root, diagonal, factor, info)
 
     @staticmethod
     def _projected(solve: _FourierSolve, residuals: torch.Tensor) -> torch.Tensor:
@@ -2244,14 +2260,37 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         block = residuals.reshape(-1, 1) if residuals.ndim == 1 else residuals
         weighted = block / solve.diagonal[:, None]
         columns = [
-            real_projection(solve.layout, solve.waves, weighted[:, column], solve.ops)
-            for column in range(int(block.shape[1]))
+            solve.sums.projection(weighted[:, column]) for column in range(int(block.shape[1]))
         ]
         return solve.root[:, None] * torch.stack(columns, dim=-1)
 
-    def _basis_rows(self, solve: _FourierSolve, points: torch.Tensor) -> torch.Tensor:
-        """The real features at *points*, ``(n, m)``. Callers chunk."""
-        return real_basis(solve.grid, solve.layout, points, solve.ops) * solve.root[None, :]
+    def _posterior(
+        self, solve: _FourierSolve, coefficients: torch.Tensor, target: np.ndarray
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """The posterior mean ``(n, k)`` and variance ``(n,)`` at *target*. See the core solver."""
+        rows = int(target.shape[0])
+        if self._path(rows, tables=False) == "nufft":
+            inverse = torch.cholesky_inverse(solve.factor)
+            return posterior_by_transform(
+                solve.layout,
+                self._transforms(solve.grid, target),
+                coefficients * solve.root[:, None],
+                inverse * solve.root[:, None] * solve.root[None, :],
+                lambda size, index, values: torch.zeros(
+                    size, dtype=values.dtype, device=values.device
+                ).index_add(0, solve.ops.asindex(index), values),
+                solve.ops,
+            )
+        grid, points = self._centred(solve.grid, target)
+        means, variances = [], []
+        step = self._chunk(rows, solve.grid.size)
+        for start in range(0, rows, step):
+            features = real_basis(grid, solve.layout, points[start : start + step], solve.ops)
+            features = features * solve.root[None, :]
+            means.append(features @ coefficients)
+            triangular = torch.linalg.solve_triangular(solve.factor, features.T, upper=False)
+            variances.append((triangular * triangular).sum(dim=0))
+        return torch.cat(means), torch.cat(variances)
 
     def _guard(self, solve: _FourierSolve) -> None:
         """The contract surface's refusals, where the native one returns ``-inf``."""
@@ -2347,22 +2386,13 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         rows, columns = int(residuals.shape[0]), _columns(residuals)
         coefficients = torch.cholesky_solve(self._projected(solve, residuals), solve.factor)
         block = residuals.reshape(rows, columns)
-        terms = []
-        step = self._chunk(rows, solve.grid.size)
-        for start in range(0, rows, step):
-            part = slice(start, start + step)
-            diagonal = solve.diagonal[part]
-            features = self._basis_rows(solve, solve.points[part])
-            alpha = (block[part] - features @ coefficients) / diagonal[:, None]
-            triangular = torch.linalg.solve_triangular(
-                solve.factor, features.T / diagonal[None, :], upper=False
-            )
-            precision = 1.0 / diagonal - (triangular * triangular).sum(dim=0)
-            terms.append(
-                columns * (0.5 * torch.log(precision) - 0.5 * _LOG_2PI)
-                - (alpha * alpha).sum(dim=1) / (2.0 * precision)
-            )
-        return to_numpy(torch.cat(terms)).astype(DTYPE, copy=False)
+        mean, posterior = self._posterior(solve, coefficients, solve.points)
+        alpha = (block - mean) / solve.diagonal[:, None]
+        precision = 1.0 / solve.diagonal - posterior / (solve.diagonal * solve.diagonal)
+        terms = columns * (0.5 * torch.log(precision) - 0.5 * _LOG_2PI) - (alpha * alpha).sum(
+            dim=1
+        ) / (2.0 * precision)
+        return to_numpy(terms).astype(DTYPE, copy=False)
 
     def condition(
         self,
@@ -2385,22 +2415,13 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         if at is None:
             target = solve.points
         else:
-            block = _as_points(to_numpy(coordinates), "data coordinates")
-            target = self._selected(
-                kernel, _as_points(at, "conditioning grid", block.shape[1]), solve.centre
-            )
-        rows = int(target.shape[0])
-        means, variances = [], []
-        step = self._chunk(rows, solve.grid.size)
-        for start in range(0, rows, step):
-            features = self._basis_rows(solve, target[start : start + step])
-            means.append(features @ coefficients)
-            triangular = torch.linalg.solve_triangular(solve.factor, features.T, upper=False)
-            variances.append((triangular * triangular).sum(dim=0))
-        mean = torch.cat(means)
+            axes = int(_as_points(to_numpy(coordinates), "data coordinates").shape[1])
+            block = _as_points(at, "conditioning grid", axes)
+            target = np.asarray(kernel.select(block), dtype=DTYPE)
+        mean, posterior = self._posterior(solve, coefficients, target)
         return GPConditional(
             mean=to_numpy(mean[:, 0] if residuals.ndim == 1 else mean).astype(DTYPE, copy=False),
-            variance=to_numpy(torch.cat(variances)).astype(DTYPE, copy=False),
+            variance=to_numpy(posterior).astype(DTYPE, copy=False),
         )
 
     def latent_transform_native(
@@ -2420,13 +2441,16 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         """
         del jitter
         ops = TorchOps(self.TENSOR_DTYPE, self.TENSOR_DEVICE)
-        grid, centre = self._data_grid(kernel, coordinates)
+        grid, points = self._data_grid(kernel, coordinates)
         layout = real_layout(self.counts)
         root = real_root_weights(kernel, grid, layout, values, ops)
-        features = real_basis(grid, layout, self._selected(kernel, coordinates, centre), ops)
         draws = self._tensor(whitened)
         scaled = root * draws if draws.ndim == 1 else root[:, None] * draws
-        return features @ scaled
+        if self._path(int(points.shape[0]), tables=False) == "nufft":
+            transforms = self._transforms(grid, points)
+            return transforms.evaluate(*mode_coefficients(layout, scaled, ops), layout.counts)
+        moved, centred = self._centred(grid, points)
+        return real_basis(moved, layout, centred, ops) @ scaled
 
     def latent_transform(
         self,

@@ -1,0 +1,352 @@
+"""``EquispacedFourierGP``'s two assemblies against each other, on every backend (W8.37).
+
+The non-uniform FFT replaces the direct sums from ten thousand points up; the
+sums stay as its oracle, and these rows are where the two meet: the value, the
+gradient **and the Hessian** (a transform whose second derivative was silently
+zero passed every value and gradient row when the libraries were compared), in one,
+two and three axes; the quantities that are Fourier sums *evaluated at points*,
+the conditional moments, the leave-one-out terms and the latent draw; a batch
+against the loop; and the two regimes in which a transform's tolerance could
+show, a high signal-to-noise ratio and points far outside the data.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Callable
+from typing import Any
+
+import numpy as np
+import pytest
+
+THETA = np.array([0.7, 1.3, 1.0])
+COUNTS: dict[int, Any] = {1: 33, 2: (9, 7), 3: (5, 3, 7)}
+
+
+@dataclasses.dataclass(frozen=True)
+class Native:
+    """One backend: its solver, its kernel, and derivatives of a density over theta."""
+
+    name: str
+    solver: Any
+    kernel: Any
+    #: ``(solver, data, theta)``: the native log p, and its derivatives.
+    value: Callable[..., float]
+    gradient: Callable[..., np.ndarray] | None = None
+    hessian: Callable[..., np.ndarray] | None = None
+    #: ``(solver, data, thetas)``: values and gradients of a stack under ``vmap``.
+    batch: Callable[..., tuple[np.ndarray, np.ndarray]] | None = None
+
+
+def _arguments(theta: Any) -> dict[str, Any]:
+    return {"amplitude": theta[0], "length_scale": theta[1]}
+
+
+def _reference() -> Native:
+    from ampere.core import EquispacedFourierGP, Matern32
+
+    def value(solver: Any, data: Any, theta: Any) -> float:
+        points, residual, sigma = data
+        return solver.log_marginal_likelihood(
+            Matern32(1.0, 1.0), points, residual, (sigma * theta[2]) ** 2, _arguments(theta)
+        )
+
+    return Native("reference", EquispacedFourierGP, Matern32, value)
+
+
+def _jax() -> Native:
+    jax = pytest.importorskip("jax")
+    import jax.numpy as jnp
+
+    from ampere.backends.jax import EquispacedFourierGP, Matern32
+
+    def density(solver: Any, data: Any) -> Callable[[Any], Any]:
+        points, residual, sigma = data
+        return lambda theta: solver.log_marginal_likelihood_jax(
+            Matern32(1.0, 1.0),
+            points,
+            residual,
+            (jnp.asarray(sigma) * theta[2]) ** 2,
+            _arguments(theta),
+        )
+
+    def batch(solver: Any, data: Any, stack: Any) -> tuple[np.ndarray, np.ndarray]:
+        mapped = jax.jit(jax.vmap(jax.value_and_grad(density(solver, data))))
+        values, gradients = mapped(jnp.asarray(stack))
+        return np.asarray(values), np.asarray(gradients)
+
+    return Native(
+        "jax",
+        EquispacedFourierGP,
+        Matern32,
+        lambda s, d, t: float(density(s, d)(jnp.asarray(t))),
+        lambda s, d, t: np.asarray(jax.jit(jax.grad(density(s, d)))(jnp.asarray(t))),
+        lambda s, d, t: np.asarray(jax.jit(jax.hessian(density(s, d)))(jnp.asarray(t))),
+        batch,
+    )
+
+
+def _torch() -> Native:
+    torch = pytest.importorskip("torch")
+
+    from ampere.backends.torch import EquispacedFourierGP, Matern32
+
+    def density(solver: Any, data: Any) -> Callable[[Any], Any]:
+        points, residual, sigma = data
+        return lambda theta: solver.log_marginal_likelihood_native(
+            Matern32(1.0, 1.0),
+            points,
+            torch.as_tensor(residual),
+            (torch.as_tensor(sigma) * theta[2]) ** 2,
+            _arguments(theta),
+        )
+
+    def gradient(solver: Any, data: Any, theta: Any) -> np.ndarray:
+        leaf = torch.tensor(theta, requires_grad=True)
+        return torch.autograd.grad(density(solver, data)(leaf), leaf)[0].numpy()
+
+    def batch(solver: Any, data: Any, stack: Any) -> tuple[np.ndarray, np.ndarray]:
+        leaf = torch.tensor(stack, requires_grad=True)
+        values = torch.func.vmap(density(solver, data))(leaf)
+        (gradients,) = torch.autograd.grad(values.sum(), leaf)
+        return values.detach().numpy(), gradients.numpy()
+
+    return Native(
+        "torch",
+        EquispacedFourierGP,
+        Matern32,
+        lambda s, d, t: float(density(s, d)(torch.as_tensor(t))),
+        gradient,
+        # The call ampere.inference's optimisers make.
+        lambda s, d, t: torch.autograd.functional.hessian(
+            density(s, d), torch.as_tensor(t)
+        ).numpy(),
+        batch,
+    )
+
+
+@pytest.fixture(params=[_reference, _torch, _jax], ids=["reference", "torch", "jax"])
+def native(request: pytest.FixtureRequest) -> Native:
+    made = request.param()
+    if made.name == "jax":
+        pytest.importorskip("jax_finufft", reason="jax-finufft has no wheel for this platform")
+    return made
+
+
+@pytest.fixture
+def differentiable(native: Native) -> Native:
+    if native.gradient is None:
+        pytest.skip("the reference path has no derivatives")
+    return native
+
+
+def _data(axes: int, noise: float = 0.2, size: int = 150) -> tuple[np.ndarray, ...]:
+    rng = np.random.default_rng(20261228 + axes)
+    points = rng.uniform(-1.0, 3.0, (size, axes))
+    sigma = noise * rng.uniform(0.6, 1.5, size)
+    return points, np.sin(points.sum(axis=1)) + sigma * rng.normal(size=size), sigma
+
+
+def _pair(native: Native, axes: int, **settings: Any) -> tuple[Any, Any]:
+    return tuple(
+        native.solver(basis_size=COUNTS[axes], assembly=assembly, **settings)
+        for assembly in ("direct", "nufft")
+    )
+
+
+@pytest.mark.parametrize("axes", [1, 2, 3])
+def test_the_value_agrees(native: Native, axes: int) -> None:
+    direct, transform = _pair(native, axes, jitter=0.05)
+    data = _data(axes)
+    assert native.value(transform, data, THETA) == pytest.approx(
+        native.value(direct, data, THETA), abs=1e-9
+    )
+
+
+@pytest.mark.parametrize("axes", [1, 2, 3])
+def test_the_gradient_and_the_hessian_agree(differentiable: Native, axes: int) -> None:
+    direct, transform = _pair(differentiable, axes)
+    data = _data(axes)
+    for derivative in (differentiable.gradient, differentiable.hessian):
+        expected = derivative(direct, data, THETA)
+        # The third row and column are the noise scale's, which reach the transform.
+        assert np.all(np.abs(expected[-1]) > 1e-2)
+        assert derivative(transform, data, THETA) == pytest.approx(
+            expected, abs=1e-9 * np.abs(expected).max()
+        )
+
+
+@pytest.mark.parametrize("axes", [1, 2])
+def test_a_high_signal_to_noise_ratio_costs_digits_and_not_the_answer(
+    native: Native, axes: int
+) -> None:
+    """A thousand to one, where every precision is a million.
+
+    The transform's error is relative to the sum of the precisions, so this is
+    where its tolerance shows. The two direct implementations differ from one
+    another by 1e-6 of a nat here already.
+    """
+    direct, transform = _pair(native, axes)
+    data = _data(axes, noise=1e-3, size=1500)
+    assert native.value(transform, data, THETA) == pytest.approx(
+        native.value(direct, data, THETA), abs=1e-3
+    )
+    for derivative in (native.gradient, native.hessian):
+        if derivative is not None:
+            expected = derivative(direct, data, THETA)
+            assert derivative(transform, data, THETA) == pytest.approx(
+                expected, abs=1e-3 * np.abs(expected).max()
+            )
+    points, residual, sigma = data
+    call = (native.kernel(1.0, 1.0), points, residual, sigma**2, _arguments(THETA))
+    # Against leave-one-out terms that run to hundreds here.
+    assert transform.conditional_loo(*call) == pytest.approx(
+        direct.conditional_loo(*call), abs=1e-4
+    )
+    assert transform.condition(*call).mean == pytest.approx(direct.condition(*call).mean, abs=1e-7)
+
+
+@pytest.mark.parametrize("axes", [1, 2, 3])
+@pytest.mark.parametrize("columns", [None, 2])
+def test_the_quantities_at_points_agree(native: Native, axes: int, columns: int | None) -> None:
+    """Conditional moments on and off the data, leave-one-out terms, latent draws."""
+    direct, transform = _pair(native, axes, jitter=0.03)
+    points, residual, sigma = _data(axes)
+    if columns is not None:
+        residual = np.stack([residual, residual[::-1]], axis=-1)
+    call = (native.kernel(1.0, 1.0), points, residual, sigma**2, _arguments(THETA))
+    rng = np.random.default_rng(5)
+    inside = rng.uniform(-1.0, 3.0, (40, axes))
+    # Beyond the box the represented process is periodic, on both paths alike.
+    outside = np.concatenate([inside[:10] + 40.0, inside[:10] - 3000.0])
+    for at in (None, inside, outside):
+        expected, got = direct.condition(*call, at=at), transform.condition(*call, at=at)
+        assert got.mean.shape == expected.mean.shape
+        assert got.mean == pytest.approx(expected.mean, abs=1e-9)
+        assert got.variance == pytest.approx(expected.variance, abs=1e-9)
+        assert np.all(got.variance >= 0.0)
+    assert transform.conditional_loo(*call) == pytest.approx(
+        direct.conditional_loo(*call), abs=1e-9
+    )
+    members = direct.latent_size(call[0], points.shape[0])
+    whitened = rng.normal(size=members if columns is None else (members, columns))
+    draws = [
+        np.asarray(solver.latent_transform(call[0], points, whitened, call[4]))
+        for solver in (direct, transform)
+    ]
+    assert draws[1].shape == draws[0].shape
+    assert draws[1] == pytest.approx(draws[0], abs=1e-9)
+
+
+@pytest.mark.parametrize("axes", [1, 2])
+def test_a_batch_is_the_loop(differentiable: Native, axes: int) -> None:
+    """Under ``vmap`` the strengths differ and the points do not: one call, many rows."""
+    _, transform = _pair(differentiable, axes)
+    data = _data(axes)
+    stack = np.array([THETA, [0.5, 0.9, 1.2], [1.1, 2.0, 0.8], [0.9, 1.0, 1.7]])
+    values, gradients = differentiable.batch(transform, data, stack)
+    assert values == pytest.approx(
+        [differentiable.value(transform, data, row) for row in stack], rel=1e-11
+    )
+    looped = np.array([differentiable.gradient(transform, data, row) for row in stack])
+    assert gradients == pytest.approx(looped, abs=1e-9 * np.abs(looped).max())
+
+
+def test_the_latent_draw_carries_its_gradient(differentiable: Native) -> None:
+    """A type 2 inside a likelihood: the latent formulation's path, both assemblies."""
+    kernel, (points, _, _) = differentiable.kernel(1.0, 1.0), _data(2)
+    whitened = np.random.default_rng(6).normal(size=63)
+    weights = np.random.default_rng(7).normal(size=points.shape[0])
+    found = []
+    for solver in _pair(differentiable, 2):
+        if differentiable.name == "jax":
+            import jax
+
+            def total(theta: Any, solver: Any = solver) -> Any:
+                drawn = solver.latent_transform_jax(kernel, points, whitened, _arguments(theta))
+                return (drawn * weights).sum()
+
+            found.append(np.asarray(jax.grad(total)(THETA))[:2])
+        else:
+            import torch
+
+            leaf = torch.tensor(THETA, requires_grad=True)
+            drawn = solver.latent_transform_native(kernel, points, whitened, _arguments(leaf))
+            (gradient,) = torch.autograd.grad((drawn * torch.as_tensor(weights)).sum(), leaf)
+            found.append(gradient.numpy()[:2])
+    assert np.all(np.abs(found[0]) > 1e-3)
+    assert found[1] == pytest.approx(found[0], rel=1e-9)
+
+
+def test_the_automatic_rule_reaches_the_transform_at_its_threshold(
+    native: Native, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default takes the sums one point below the size, and the transform at it."""
+    monkeypatch.setattr("ampere.core._nufft.ASSEMBLY_THRESHOLD", 150)
+    solver = native.solver(basis_size=33)
+    assert solver.assembly == "auto"
+    direct, transform = _pair(native, 1)
+    whole = _data(1)
+    fewer = tuple(array[:-1] for array in whole)
+    assert native.value(solver, whole, THETA) == native.value(transform, whole, THETA)
+    assert native.value(solver, fewer, THETA) == native.value(direct, fewer, THETA)
+    assert solver.provenance_at(150)["assembly_used"] == "nufft"
+    assert solver.provenance_at(149)["assembly_used"] == "direct"
+
+
+class TestTorchWrapper:
+    """The two autograd functions by themselves, against finite differences."""
+
+    @pytest.fixture(autouse=True)
+    def _torch(self) -> None:
+        pytest.importorskip("torch")
+
+    @pytest.mark.parametrize("shape", [(7,), (5, 3), (3, 5, 3)], ids=str)
+    def test_both_types_pass_gradcheck_twice_and_forwards(self, shape: tuple[int, ...]) -> None:
+        import torch
+
+        from ampere.backends.torch._nufft import _Type1, _Type2
+
+        rng = np.random.default_rng(len(shape))
+        points = torch.as_tensor(rng.uniform(-1.5, 1.5, (len(shape), 6)))
+        strengths = torch.as_tensor(rng.normal(size=6) + 1j * rng.normal(size=6))
+        modes = torch.as_tensor(rng.normal(size=shape) + 1j * rng.normal(size=shape))
+        for function, block in ((_Type1, strengths), (_Type2, modes)):
+            block.requires_grad_(True)
+
+            def squared(value: Any, function: Any = function) -> Any:
+                transformed = function.apply(points, value, shape, 1)
+                return (transformed * transformed.conj()).real  # so the second is not zero
+
+            assert torch.autograd.gradcheck(squared, (block,), check_forward_ad=True)
+            assert torch.autograd.gradgradcheck(squared, (block,))
+
+    def test_a_float32_solve_still_sums_in_float64(self) -> None:
+        """The library refuses this tolerance in single precision, and rightly."""
+        import torch
+
+        from ampere.backends.torch import EquispacedFourierGP, Matern32
+
+        points, residual, sigma = _data(1)
+        solver = EquispacedFourierGP(basis_size=33, assembly="nufft")
+        reduced = solver.configured(dtype=torch.float32)
+        assert reduced.assembly == "nufft", "configured() keeps the assembly"
+        call = (Matern32(1.0, 1.0), points, residual, sigma**2, _arguments(THETA))
+        assert reduced.log_marginal_likelihood(*call) == pytest.approx(
+            solver.log_marginal_likelihood(*call), abs=0.05
+        )
+        assert reduced.condition(*call).mean == pytest.approx(
+            solver.condition(*call).mean, abs=1e-3
+        )
+
+    def test_a_batch_over_the_points_is_refused(self) -> None:
+        import torch
+
+        from ampere.backends.torch._nufft import _Type1
+        from ampere.core.exceptions import LikelihoodError
+
+        strengths = torch.ones(4, dtype=torch.complex128)
+        with pytest.raises(LikelihoodError, match="not over the coordinates"):
+            torch.func.vmap(lambda points: _Type1.apply(points, strengths, (5,), 1))(
+                torch.zeros(3, 1, 4, dtype=torch.float64)
+            )
