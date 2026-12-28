@@ -311,6 +311,12 @@ class LSFConvolution(_Step):
     a faster path would be valid; the reference backend deliberately does not
     take it (``architecture.md`` §2: correctness is its only goal).
 
+    **One width for the whole spectrum.** ``resolving_power`` and ``fwhm`` are
+    single numbers, so an instrument whose ``R`` varies across its band cannot
+    be described: JWST MIRI LRS runs from about 40 to about 160, and a
+    representative constant (100) is an approximation. A wavelength-dependent
+    ``R(lambda)`` is a later extension of this step.
+
     The width is a **buffer**, not a parameter: an LSF known from the
     instrument's own calibration is constant data. Promoting it to a fitted
     parameter later is a configuration change (``parameters.md`` §10), not a

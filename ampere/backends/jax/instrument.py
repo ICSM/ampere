@@ -257,6 +257,12 @@ class LSFConvolution(_JaxStep, _ReferenceLSFConvolution):
     kernel is an explicit matrix rather than an FFT, because the input grid is
     whatever negotiation produced and need not be evenly spaced.
 
+    **One width for the whole spectrum.** ``resolving_power`` and ``fwhm`` are
+    single numbers, so an instrument whose ``R`` varies across its band cannot
+    be described: JWST MIRI LRS runs from about 40 to about 160, and a
+    representative constant (100) is an approximation. A wavelength-dependent
+    ``R(lambda)`` is a later extension of this step.
+
     Promoting the width to a fitted parameter later is a configuration change
     (``parameters.md`` §10) — ``promote_buffer`` — but it would also make the
     matrix parameter-dependent, so the cache below would have to go with it.
