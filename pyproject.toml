@@ -191,8 +191,8 @@ extinction = ["dust_extinction"]
 # W8.11: `ampere.spectroscopy.from_specutils`, which turns a specutils spectrum
 # (every format specutils reads) into a `Spectrum`. Imported lazily inside that
 # one function, so neither `import ampere` nor `import ampere.spectroscopy`
-# needs it. The floor is the last 1.x line, where the class is `Spectrum1D`;
-# from 2.0 it is `Spectrum`, and the adapter takes either.
+# needs it. The floor is the last 1.x line, where the class is `Spectrum1D`
+# (with `Spectrum` as an alias); from 2.0 it is `Spectrum`.
 specutils = ["specutils>=1.20"]
 dev = [
     # test + coverage
