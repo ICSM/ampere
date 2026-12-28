@@ -594,7 +594,7 @@ and these are the two steps that matter there:
         fitsfile="source.uvfits",
         datacolumn="data",  # or "corrected": whichever holds the calibrated data
         field="0",  # one source per file
-        padwithflags=True,  # for windows observed together that lack a few rows
+        padwithflags=True,  # for windows observed together that lack a few rows (see below)
     )
 
 The prediction side is the same as above:
@@ -656,9 +656,15 @@ The prediction side is the same as above:
   ``combinespw=False`` and more than one window is refused here, and so is one whose
   IFs all have the same frequency, because CASA writes that for the IRAM PdBI when it
   has lost the real ones: export those one per file as well. Windows observed
-  at different times should also go one per file: ``padwithflags=True`` combines
-  them, but where one tuning takes over from another CASA can write the first row
-  of the new one twice, the second time at the ``(u, v)`` of the row before. For telescopes
+  at different times should also go one per file. ``padwithflags=True`` combines
+  them, but ``exportuvfits`` then writes some rows twice: where a time and baseline
+  lacks a window and the next row is in that window, the next row goes into both,
+  the first time at the wrong ``(u, v)`` (a change of tuning, or a row missing
+  from windows observed together). In a file read as CASA's (its header, or
+  ``convention="casa"``) the reader masks the copy, with a warning, and counts the
+  samples in ``meta["n_padding_copy"]``; if the values occur elsewhere too, so that
+  which row is the copy cannot be told, the file is refused. A file read in any
+  other way keeps the copy. For telescopes
   other than ALMA, CASA gives every IF the channel direction of the first, so do
   not combine windows that run in opposite directions.
 * **Polarisation.** A UVFITS with several products is refused until ``stokes=``

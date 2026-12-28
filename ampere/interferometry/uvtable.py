@@ -248,8 +248,12 @@ def read_uvtable(
     and otherwise averages ``XX``/``YY`` or ``RR``/``LL`` with their weights,
     summing the weights (a flagged hand contributes nothing; this assumes an
     unpolarised source). A file holding several sources or frequency setups is
-    refused (export one with ``field=``, and windows as IFs with
-    ``combinespw=True`` or one per file). A ``BUNIT`` of ``UNCALIB``, which CASA writes for any
+    refused (export one with ``field=``, and windows as IFs with ``combinespw=True`` or
+    one per file). In a file read as CASA's, a row that ``padwithflags=True`` wrote a
+    second time at another row's ``(u, v)`` is masked, with a warning, counted in
+    ``n_flagged`` and in ``meta["n_padding_copy"]`` (present only then); where the
+    values cannot show which row is the copy, the file is refused. A ``BUNIT`` of
+    ``UNCALIB``, which CASA writes for any
     column without a unit, is read as jansky with a warning when the header or
     *convention* says the file is CASA's, and refused otherwise. ``extra_coords``
     carry ``channel`` and, when the file has them, ``mjd`` and ``baseline``
@@ -1260,6 +1264,9 @@ def _read_uvfits(
             _STOKES.get(round(float(code)), f"code {code:g}")
             for code in _axis_values(header, dims["STOKES"][0])
         ]
+        copies = 0
+        if _written_by_casa(header) or convention == "casa":
+            copies = _drop_padding_copies(file, cube)
         by_product = cube.reshape(n_groups, n_if * n_freq, len(products), 3)
         vis, weight, product = _select_stokes(file, by_product, products, stokes)
 
@@ -1325,6 +1332,8 @@ def _read_uvfits(
             "target": _target(hdus, header, sources),
             "stokes": product,
         }
+        if copies:
+            meta["n_padding_copy"] = copies * n_freq
 
     freq_grid = np.tile(channel_freqs, n_groups)
     return _container(
@@ -1494,6 +1503,60 @@ def _select_stokes(
         f"read_uvtable: {file.name} holds {list(products)}, from which stokes={stokes!r} cannot "
         f"be had."
     )
+
+
+def _drop_padding_copies(file: Path, cube: np.ndarray) -> int:
+    """Turn the rows that ``exportuvfits(padwithflags=True)`` writes twice into padding (W8.35).
+
+    *cube* is ``(group, IF, channel, product, 3)`` and is changed in place; the number
+    of IF blocks dropped is returned. casacore's ``MSFitsOutput`` fills the IFs of a
+    group (a time and baseline) from successive measurement-set rows, and checks
+    only that a row's window is the IF being filled, not its time or baseline. So
+    when a group lacks IF ``k`` and the next group's first row is in window ``k``,
+    that row is written into both: the copy takes IF ``k`` of the earlier group, at
+    its (u, v), and is the last IF of that group that is not padding. Padding is
+    zero in every value, weight included.
+
+    A block is dropped only when it has that place and is identical, bit for bit,
+    in the two groups and nowhere else. Values that recur elsewhere cannot show
+    which row is the copy, and the file is refused.
+    """
+    n_if = cube.shape[1]
+    if n_if < 2:
+        return 0
+    present = (cube != 0).any(axis=(2, 3, 4))
+    found: list[tuple[int, int]] = []
+    for group in np.flatnonzero(present[:-1].sum(axis=1) >= 2):
+        k = int(np.flatnonzero(present[group])[-1])
+        following = np.flatnonzero(present[group + 1])
+        if not following.size or following[0] != k:
+            continue
+        block = cube[group, k]
+        if not (block[..., 2] > 0).any():
+            continue  # flagged: masked whichever row it came from
+        if not np.array_equal(block, cube[group + 1, k], equal_nan=True):
+            continue
+        same = (cube[:, k] == block).all(axis=(1, 2, 3))
+        if same.sum() > 2 or not block[..., :2].any():
+            raise UVTableError(
+                f"read_uvtable: {file.name} has the pattern of a row that CASA's "
+                f"exportuvfits(padwithflags=True) writes twice (group {int(group)}, IF "
+                f"{k + 1}), but its values are not distinct enough to tell a copy from data. "
+                f"Export one spectral window per file (exportuvfits' spw=) and read them "
+                f"separately."
+            )
+        found.append((int(group), k))
+    for group, k in found:
+        cube[group, k] = 0.0
+    if found:
+        warnings.warn(
+            f"ampere.interferometry.read_uvtable: {file.name}: {len(found)} row(s) that CASA's "
+            f"exportuvfits(padwithflags=True) wrote twice, the second time at another row's "
+            f"(u, v), are masked. Export one spectral window per file (spw=) to avoid them.",
+            UserWarning,
+            stacklevel=4,
+        )
+    return len(found)
 
 
 def _antenna_numbers(codes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

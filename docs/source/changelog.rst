@@ -7,6 +7,12 @@ can do with each release, not which pull requests made it.
 Unreleased
 ----------
 
+* **``read_uvtable`` and CASA's padded exports.** ``exportuvfits(padwithflags=True)``
+  writes some rows twice, the first time at the wrong ``(u, v)``; in a file read as
+  CASA's the copy is now masked, with a warning (or the file refused if which row
+  is the copy cannot be told). An ``.npz`` wavelength beyond 0.1 m, ``Re``/``Im`` that
+  disagree with ``V``, a ``flag`` array that would have masked data, and a header line
+  of bare units are now warned about instead of passed over silently.
 * **The PHOENIX example's emulator was retrained and its flux constant
   corrected.** ``examples/phoenix_star`` and ``examples/star_disc`` now give
   :math:`F_\nu` ten times fainter than before (the old conversion constant was

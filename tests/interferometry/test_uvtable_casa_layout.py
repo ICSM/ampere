@@ -53,8 +53,16 @@ def write_casa(
     freqsel: tuple[int, ...] = (1,),
     weights: np.ndarray | None = None,
     tables: bool = True,
+    absent: np.ndarray | None = None,
+    copies: tuple[tuple[int, int], ...] = (),
+    keep: np.ndarray | None = None,
 ) -> tuple[Path, np.ndarray, np.ndarray]:
-    """Write the file; return its path and ``(u, v)`` in metres of each group."""
+    """Write the file; return its path and ``(u, v)`` in metres of each group.
+
+    *absent* ``(group, IF)`` is what ``padwithflags`` fills with zeros, *copies* the
+    ``(group, IF)`` that receive the next group's row (CASA's fault), and *keep*
+    the groups written, as for the export of one window.
+    """
     bands = np.array(windows)
     n_if, n_chan = bands.shape
     rng = np.random.default_rng(8124)
@@ -70,6 +78,10 @@ def write_casa(
         vis = PRODUCTS[code] * np.exp(2j * np.pi * turns)
         cube[:, 0, 0, :, :, s, 0], cube[:, 0, 0, :, :, s, 1] = vis.real, vis.imag
     cube[..., 2] = 25.0 if weights is None else weights
+    if absent is not None:
+        cube.transpose(0, 3, 1, 2, 4, 5, 6)[absent] = 0.0
+    for group, window in copies:
+        cube[group, :, :, window] = cube[group + 1, :, :, window]
 
     parameters: list[tuple[str, Any]] = [
         ("UU", um / C),
@@ -85,6 +97,9 @@ def write_casa(
     parameters += [("FREQSEL", np.resize(freqsel, n))]
     if multisource:
         parameters += [("SOURCE", np.ones(n)), ("INTTIM", np.full(n, 600.0))]
+    if keep is not None:
+        parameters = [(name, np.asarray(values)[keep]) for name, values in parameters]
+        cube, um, vm = cube[keep], um[keep], vm[keep]
     primary = fits.GroupsHDU(
         fits.GroupData(
             cube,
@@ -484,6 +499,106 @@ class TestWindows:
         windows = (*ALMA_BAND, (244.0e9, 244.5e9, 245.0e9, 245.5e9))
         path, *_ = write_casa(tmp_path / "partial.uvfits", windows, tables=False)
         with pytest.raises(UVTableError, match="no AIPS FQ table"):
+            read_uvtable(path, stokes="I")
+
+
+class TestPaddingCopy:
+    """W8.35: ``padwithflags`` writes a row twice; the copy is masked.
+
+    The layout is what ``exportuvfits`` 6.4.4 and 6.7.6 were seen to write, and what
+    casacore's ``MSFitsOutput`` does: the group before a row whose window it lacks
+    takes that row too.
+    """
+
+    TWO = (*ALMA_BAND, (244.0e9, 244.5e9, 245.0e9, 245.5e9))
+    #: 30 groups: the first window in the first 15, then the second.
+    TURNS = np.stack([np.arange(30) >= 15, np.arange(30) < 15], axis=1)
+    COPY = ((14, 1),)
+    #: Simultaneous windows lacking a row each, in groups that follow one another.
+    GAPS = np.zeros((30, 2), dtype=bool)
+    GAPS[[3, 4], [1, 0]] = True
+
+    @staticmethod
+    def samples(data: VisibilitySet) -> np.ndarray:
+        good = ~data.mask
+        table = np.stack(
+            [
+                data.u.values,
+                data.v.values,
+                data.spectral_axis.values,
+                data.visibility.real,
+                data.visibility.imag,
+                data.uncertainty,
+            ],
+            axis=1,
+        )[good]
+        return table[np.lexsort(table.T[::-1])]
+
+    def unpadded(self, tmp_path: Path, absent: np.ndarray) -> np.ndarray:
+        """The samples of one file per window, holding only the rows that exist."""
+        parts = []
+        for window, band in enumerate(self.TWO):
+            path, *_ = write_casa(tmp_path / f"w{window}.uvfits", (band,), keep=~absent[:, window])
+            parts.append(self.samples(read_uvtable(path, stokes="I")))
+        table = np.concatenate(parts)
+        return table[np.lexsort(table.T[::-1])]
+
+    @pytest.mark.parametrize(("absent", "copy"), [(TURNS, COPY), (GAPS, ((3, 1),))])
+    def test_the_padded_file_reads_as_the_unpadded(
+        self, tmp_path: Path, absent: np.ndarray, copy: tuple[tuple[int, int], ...]
+    ) -> None:
+        path, *_ = write_casa(tmp_path / "v.uvfits", self.TWO, absent=absent, copies=copy)
+        with pytest.warns(UserWarning, match=r"ampere\.interferometry.*padwithflags.*spw="):
+            data = read_uvtable(path, stokes="I")
+        assert data.meta["n_padding_copy"] == 4
+        assert data.meta["n_flagged"] == (int(absent.sum()) * 4)
+        np.testing.assert_allclose(
+            self.samples(data), self.unpadded(tmp_path, absent), rtol=1e-6, atol=1e-7
+        )
+
+    def test_the_convention_keyword_says_casa_wrote_it(self, tmp_path: Path) -> None:
+        path, *_ = write_casa(
+            tmp_path / "v.uvfits", self.TWO, absent=self.TURNS, copies=self.COPY, origin="other"
+        )
+        with fits.open(path, mode="update") as hdus:
+            hdus[0].header["BUNIT"] = "JY"
+        with pytest.warns(UserWarning, match="padwithflags"):
+            read_uvtable(path, stokes="I", convention="casa")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            data = read_uvtable(path, stokes="I", convention="ampere")
+        assert "n_padding_copy" not in data.meta
+        assert (~data.mask).sum() == 31 * 4
+
+    def test_a_flagged_copy_needs_no_warning(self, tmp_path: Path) -> None:
+        weights = np.full((30, 1, 1, 2, 4, 2), 25.0)
+        weights[15, 0, 0, 1] = -25.0  # the row that is copied is flagged
+        path, *_ = write_casa(
+            tmp_path / "v.uvfits", self.TWO, weights=weights, absent=self.TURNS, copies=self.COPY
+        )
+        data = read_uvtable(path, stokes="I")
+        assert "n_padding_copy" not in data.meta
+
+    def test_equal_neighbours_that_were_both_observed_are_data(self, tmp_path: Path) -> None:
+        """The same values without the padding that makes the pattern are left alone."""
+        path, *_ = write_casa(tmp_path / "v.uvfits", self.TWO, copies=((3, 1),))
+        data = read_uvtable(path, stokes="I")
+        assert not data.mask.any()
+        assert "n_padding_copy" not in data.meta
+
+    @pytest.mark.parametrize("third", [True, False])
+    def test_values_that_cannot_show_the_copy_are_refused(
+        self, tmp_path: Path, third: bool
+    ) -> None:
+        path, *_ = write_casa(tmp_path / "v.uvfits", self.TWO, absent=self.TURNS, copies=self.COPY)
+        with fits.open(path, mode="update") as hdus:
+            cube = hdus[0].data.data
+            if third:  # the same block in a third group
+                cube[20, :, :, 1] = cube[15, :, :, 1]
+            else:  # visibilities that are all zero
+                for group in (14, 15):
+                    cube[group, :, :, 1, :, :, :2] = 0.0
+        with pytest.raises(UVTableError, match=r"padwithflags.*one spectral window per file"):
             read_uvtable(path, stokes="I")
 
 
