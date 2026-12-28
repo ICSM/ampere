@@ -99,7 +99,9 @@ def test_flags_and_declaration() -> None:
     assert solver.DIFFERENTIABLE is False, "the core class is the reference path; its twins are not"
     assert solver.counts == (17, 17)
     assert solver.latent_size(Matern32(0.3, 2.0), 10_000) == 289
-    assert solver.provenance_config() == {"basis_size": [17, 17], "boundary_factor": 3.0}
+    config = solver.provenance_config()
+    assert config["basis_size"] == [17, 17]
+    assert config["boundary_factor"] == 3.0
 
 
 @pytest.mark.parametrize(

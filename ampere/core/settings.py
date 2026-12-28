@@ -24,12 +24,27 @@ from collections.abc import Iterator
 from typing import Literal
 
 __all__ = [
+    "AmpereAssemblyFallbackWarning",
     "AmpereContextFallbackWarning",
     "AmpereFlatPopulationWarning",
     "Settings",
     "override",
     "settings",
 ]
+
+
+class AmpereAssemblyFallbackWarning(UserWarning):
+    """:class:`~ampere.core.EquispacedFourierGP` is assembling a large problem by
+    direct sums, because the non-uniform FFT it would choose is not usable here
+    (**W8.37**).
+
+    The case in practice is jax on Windows, for which ``jax-finufft`` publishes no
+    wheel, or on an accelerator without a CUDA build of it. The numbers are the
+    same and the time and memory are not. Never raised for a problem below
+    the size at which the transform would have been chosen, nor for
+    ``assembly="direct"``, which asks for the sums by name. Named for the
+    package, as :class:`AmpereFlatPopulationWarning` is.
+    """
 
 
 class AmpereFlatPopulationWarning(UserWarning):

@@ -1,0 +1,314 @@
+"""``ampere.core._nufft``: which assembly is taken, and what guards the library (W8.37).
+
+The accuracy of the transform inside the solver is ``tests/backends/
+test_fourier_assembly.py``'s. Here: the two calls against the sums they stand for,
+the rule and its three failures, and the two hazards that would end or hang a
+process — a coordinate that is not finite, and a forked worker.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import textwrap
+import warnings
+from collections.abc import Iterator
+from typing import Any
+
+import astropy.units as u
+import numpy as np
+import pytest
+import scipy.stats as st
+
+from ampere.backends.reference import PowerLaw
+from ampere.core import (
+    Dataset,
+    EquispacedFourierGP,
+    FittingProblem,
+    GaussianProcessNoise,
+    Likelihood,
+    Matern32,
+    Spectrum,
+    _nufft,
+    family_named,
+)
+from ampere.core.exceptions import LikelihoodError
+from ampere.core.settings import AmpereAssemblyFallbackWarning
+from ampere.results.provenance import model_hash, provenance_attrs, solver_configs, spec_hashes
+
+POSIX = pytest.mark.skipif(sys.platform == "win32", reason="there is no fork on Windows")
+
+
+@pytest.fixture
+def without_finufft(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """An interpreter in which ``import finufft`` fails, as if it were not installed."""
+
+    class Blocker:
+        def find_spec(self, name: str, path: Any = None, target: Any = None) -> None:
+            if name.partition(".")[0] == "finufft":
+                raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+
+    for name in [name for name in sys.modules if name.partition(".")[0] == "finufft"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(sys, "meta_path", [Blocker(), *sys.meta_path])
+    yield
+
+
+def _call(size: int = 40, axes: int = 1) -> tuple[Any, ...]:
+    rng = np.random.default_rng(size)
+    kernel = Matern32(0.4, 1.5)
+    points = rng.uniform(0.0, 5.0, (size, axes))
+    return kernel, points, rng.normal(size=size), np.full(size, 0.05), kernel.resolve(None)
+
+
+# ---------------------------------------------------------------------------
+# The calls
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("shape", [(9,), (5, 7), (3, 5, 3)], ids=str)
+@pytest.mark.parametrize("sign", [1, -1])
+def test_the_two_types_are_the_sums_they_stand_for(shape: tuple[int, ...], sign: int) -> None:
+    """Centred odd orders in C order, one and several transforms at a time."""
+    rng = np.random.default_rng(3)
+    axes = len(shape)
+    points = rng.uniform(-4.0, 9.0, (30, axes))
+    centre, spacing = rng.normal(size=axes), rng.uniform(0.2, 0.5, axes)
+    scaled = _nufft.transform_coordinates(points, centre, spacing)
+    assert scaled.shape == (axes, 30)
+    grids = np.meshgrid(*[np.arange(-(n // 2), n // 2 + 1) for n in shape], indexing="ij")
+    orders = np.stack([grid.ravel() for grid in grids], axis=-1)
+    waves = np.exp(1j * sign * (orders * spacing) @ (points - centre).T)
+    strengths = rng.normal(size=(2, 30))
+    modes = _nufft.type1(scaled, strengths, shape, sign=sign)
+    assert modes.reshape(2, -1) == pytest.approx(strengths @ waves.T, abs=1e-10)
+    assert _nufft.type1(scaled, strengths[0], shape, sign=sign) == pytest.approx(modes[0])
+    values = _nufft.type2(scaled, modes, sign=sign)
+    assert values == pytest.approx(modes.reshape(2, -1) @ waves, abs=1e-9)
+
+
+def test_many_columns_are_evaluated_a_few_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    rng = np.random.default_rng(4)
+    scaled = rng.uniform(-1.0, 1.0, (1, 20))
+    modes = rng.normal(size=(7, 5)) + 0j
+    whole = _nufft.real_type2(scaled, modes)
+    monkeypatch.setattr(_nufft, "_OUTPUT_BUDGET", 16 * 20 * 3)
+    assert _nufft.real_type2(scaled, modes) == pytest.approx(whole, abs=1e-12)
+
+
+# ---------------------------------------------------------------------------
+# The rule
+# ---------------------------------------------------------------------------
+
+
+def test_the_threshold_and_the_tolerance_are_the_ruled_ones() -> None:
+    """The tolerance is not a setting: in no hash, so it may not wander."""
+    assert _nufft.ASSEMBLY_THRESHOLD == 10_000
+    assert _nufft.TRANSFORM_TOLERANCE == 1e-12
+
+
+@pytest.mark.parametrize("assembly", ["fft", "", None, 1])
+def test_an_unknown_assembly_is_refused(assembly: Any) -> None:
+    with pytest.raises(LikelihoodError, match=r"'auto'.*'direct' and 'nufft'"):
+        EquispacedFourierGP(assembly=assembly)
+
+
+def test_the_assembly_is_by_keyword_and_survives_replace() -> None:
+    import dataclasses
+
+    with pytest.raises(TypeError):
+        EquispacedFourierGP(33, 2.0, 0.0, "direct")  # type: ignore[misc]
+    solver = EquispacedFourierGP(33, assembly="nufft")
+    assert dataclasses.replace(solver, basis_size=17).assembly == "nufft"
+    assert "assembly" not in {field.name for field in dataclasses.fields(solver)}
+
+
+def test_without_the_library_a_small_problem_says_nothing(without_finufft: None) -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        got = EquispacedFourierGP(basis_size=33).log_marginal_likelihood(*_call())
+    assert got == EquispacedFourierGP(basis_size=33, assembly="direct").log_marginal_likelihood(
+        *_call()
+    )
+
+
+def test_without_the_library_a_large_one_warns_by_name_and_is_right(
+    without_finufft: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_nufft, "ASSEMBLY_THRESHOLD", 40)
+    call = _call()
+    with pytest.warns(AmpereAssemblyFallbackWarning, match=r"^ampere: .*pip install 'finufft"):
+        got = EquispacedFourierGP(basis_size=33).log_marginal_likelihood(*call)
+    direct = EquispacedFourierGP(basis_size=33, assembly="direct")
+    with warnings.catch_warnings():  # asked for by name, it is not a fallback
+        warnings.simplefilter("error")
+        assert got == direct.log_marginal_likelihood(*call)
+    config = EquispacedFourierGP(basis_size=33).provenance_at(40)
+    assert config["assembly_used"] == "direct"
+    assert config["transform_version"] is None
+
+
+def test_without_the_library_a_very_large_one_is_refused_before_it_allocates(
+    without_finufft: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call = _call()
+    monkeypatch.setattr(_nufft, "ASSEMBLY_THRESHOLD", 40)
+    monkeypatch.setattr(_nufft, "DIRECT_TABLE_LIMIT", 16 * 40 * 33 - 1)
+    with pytest.raises(LikelihoodError, match=r"GB of cosine.*pip install.*assembly='direct'"):
+        EquispacedFourierGP(basis_size=33).log_marginal_likelihood(*call)
+    monkeypatch.setattr(_nufft, "DIRECT_TABLE_LIMIT", 16 * 40 * 33)
+    with pytest.warns(AmpereAssemblyFallbackWarning):
+        EquispacedFourierGP(basis_size=33).log_marginal_likelihood(*call)
+
+
+def test_without_the_library_asking_for_it_is_an_error(without_finufft: None) -> None:
+    with pytest.raises(LikelihoodError, match=r"assembly='nufft'\) needs finufft"):
+        EquispacedFourierGP(basis_size=33, assembly="nufft").log_marginal_likelihood(*_call())
+
+
+def test_an_accelerator_without_the_library_warns_and_does_not_refuse() -> None:
+    """Dense matrix products suit it, and there is no wheel to send anybody to."""
+    absent = _nufft.TransformLibrary("some-library", None, "build some-library", refuse=False)
+    with pytest.warns(AmpereAssemblyFallbackWarning, match="build some-library"):
+        path = _nufft.choose_assembly("auto", 10**9, (65,), lambda: absent, owner="Solver")
+    assert path == "direct"
+
+
+# ---------------------------------------------------------------------------
+# Provenance, and the hashes it stays out of
+# ---------------------------------------------------------------------------
+
+
+def _problem(assembly: str, size: int) -> FittingProblem:
+    grid = np.linspace(1.0, 9.0, size)
+    data = Spectrum(grid * u.um, grid**-1.0 * u.Jy, uncertainty=np.full(size, 0.1) * u.Jy)
+    noise = GaussianProcessNoise(
+        Matern32(st.halfnorm(0.0, 0.5), 1.5), EquispacedFourierGP(basis_size=33, assembly=assembly)
+    )
+    return FittingProblem(
+        PowerLaw(grid * u.um, norm=st.lognorm(0.4, scale=2.0), index=st.norm(-1.2, 0.3)),
+        [Dataset(data, label="sed", likelihood=Likelihood(family_named("gaussian")(), noise))],
+        seed=20261228,
+    )
+
+
+def test_the_path_is_recorded_and_in_no_hash() -> None:
+    configs, hashes, theta = {}, set(), None
+    for assembly in ("auto", "direct", "nufft"):
+        problem = _problem(assembly, 60)
+        attrs = provenance_attrs(problem)
+        hashes.add((repr(spec_hashes(problem)), model_hash(problem), attrs["ampere_spec_hash"]))
+        assert "nufft" not in attrs["ampere_likelihoods"]
+        assert "assembly" not in attrs["ampere_likelihoods"]
+        configs[assembly] = solver_configs(problem)["sed"]
+        theta = problem.prior_transform(np.array([0.4, 0.5, 0.6])) if theta is None else theta
+        assert problem.log_likelihood(theta) == pytest.approx(
+            _problem("direct", 60).log_likelihood(theta), abs=1e-8
+        )
+    assert len(hashes) == 1
+    assert configs["auto"]["assembly_used"] == configs["direct"]["assembly_used"] == "direct"
+    assert configs["nufft"]["assembly_used"] == "nufft"
+    assert configs["nufft"]["transform_library"] == "finufft"
+    assert configs["nufft"]["transform_version"].startswith("2.")
+    assert configs["nufft"]["transform_tolerance"] == 1e-12
+    assert "transform_library" not in configs["direct"]
+
+
+def test_a_large_problem_records_that_it_took_the_transform() -> None:
+    config = solver_configs(_problem("auto", 10_000))["sed"]
+    assert (config["assembly"], config["assembly_used"]) == ("auto", "nufft")
+
+
+# ---------------------------------------------------------------------------
+# The two hazards
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "1e308"])
+def test_a_coordinate_that_is_not_finite_raises_and_does_not_end_the_process(value: str) -> None:
+    """In a process of its own, because without the check the library aborts it.
+
+    1e308 is finite and its rescaled value is not.
+    """
+    script = f"""
+        import numpy as np
+        from ampere.core import EquispacedFourierGP, Matern32
+        from ampere.core._nufft import transform_coordinates
+        from ampere.core.exceptions import LikelihoodError
+
+        kernel = Matern32(0.4, 1.5)
+        points = np.linspace(0.0, 5.0, 50)[:, None]
+        solver = EquispacedFourierGP(basis_size=17, assembly="nufft")
+        call = (np.zeros(50), np.ones(50), kernel.resolve(None))
+        bad = points.copy()
+        bad[7] = {value} if {value!r} == "1e308" else float({value!r})
+        refused = 0
+        for attempt in (
+            lambda: transform_coordinates(bad, np.zeros(1), np.full(1, 10.0)),
+            lambda: solver.log_marginal_likelihood(kernel, bad, *call),
+            lambda: solver.condition(kernel, points, *call, at=bad),
+            lambda: solver.latent_transform(kernel, bad, np.zeros(17), call[-1]),
+        ):
+            try:
+                attempt()
+            except LikelihoodError:
+                refused += 1
+        print("refused", refused)
+    """
+    done = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(script)], capture_output=True, text=True, timeout=120
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    # A lone 1e308 stretches the grid to match itself, so only the first call sees an overflow.
+    assert int(done.stdout.split()[1]) >= (1 if value == "1e308" else 4)
+
+
+def _worker(seed: int) -> float:
+    solver = EquispacedFourierGP(basis_size=65, assembly="nufft")
+    return solver.log_marginal_likelihood(*_call(20_000))
+
+
+@POSIX
+@pytest.mark.parametrize("method", ["fork", "spawn"])
+def test_a_worker_pool_survives_a_parent_that_has_already_transformed(method: str) -> None:
+    """finufft's OpenMP threads do not cross a fork: with more than one, a worker hangs.
+
+    The samplers' pools are what this stands for. The parent runs a transform on
+    several threads first, which is what sets the trap.
+    """
+    script = f"""
+        import multiprocessing
+        from tests.core.test_nufft import _worker
+
+        if __name__ == "__main__":
+            import numpy as np, finufft
+            finufft.nufft1d1(np.linspace(-3, 3, 200_000), np.ones(200_000, complex), 65, nthreads=4)
+            own = _worker(0)
+            with multiprocessing.get_context({method!r}).Pool(2) as pool:
+                found = pool.map_async(_worker, range(4)).get(60)
+            assert found == [own] * 4  # one thread: the same bits
+            print("survived")
+    """
+    done = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", textwrap.dedent(script)],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert done.stdout.strip() == "survived", done.stderr[-2000:]
+
+
+def test_every_transform_asks_for_one_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On all cores a small transform is up to a hundred times slower on a busy machine."""
+    import finufft
+
+    asked, transform = [], finufft.nufft1d1
+
+    def recorded(*arguments: Any, **options: Any) -> Any:
+        asked.append(options["nthreads"])
+        return transform(*arguments, **options)
+
+    monkeypatch.setattr(finufft, "nufft1d1", recorded)
+    monkeypatch.setenv("OMP_NUM_THREADS", "8")
+    _worker(0)
+    assert asked and set(asked) == {1}

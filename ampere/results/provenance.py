@@ -832,7 +832,8 @@ def solver_configs(problem: FittingProblem) -> dict[str, Any]:
         solver = getattr(noise, "solver", None)
         if solver is None:
             continue
-        config = dict(solver.provenance_config())
+        retained = int(np.sum(np.asarray(problem.datasets[label].observed.valid)))
+        config = dict(solver.provenance_at(retained))
         if config:
             configs[label] = config
     return configs
