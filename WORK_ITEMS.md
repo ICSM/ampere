@@ -5642,7 +5642,11 @@ the reference within its stated uncertainty, and every reader fault found
 on the way is fixed or filed.
 
 ### W8.37 — A non-uniform FFT path for `EquispacedFourierGP`, and the solver table's GPU column [M; Opus] (drafted 2026-12-28 from Peter's ruling of 2026-12-28 on PR #113)
-W8.7 shipped the torch and jax twins of `EquispacedFourierGP` without an
+**The record's gap:** Peter recalls deciding in an earlier discussion that
+`finufft` is the way to implement an EFGP; nothing in the plan, the items
+or the handoff recorded it, W5.6's prototype assembled by direct sums, and
+W8.7's item said only "by FFT". The decision-log row of 2026-12-28 now
+holds it. W8.7 shipped the torch and jax twins of `EquispacedFourierGP` without an
 FFT: the normal matrix is filled by direct sums over cosine and sine
 columns, at about N·2^d·m operations and with per-axis tables held for
 every data point, so a million-pixel image exceeds 3 GB on jax and a batch
