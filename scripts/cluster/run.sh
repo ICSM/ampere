@@ -47,6 +47,9 @@ pixi_home="$(cfg pixi_home)"
 # modules: a YAML flow list, "[]" or "[a/1, b/2]"; flattened to a space list.
 modules="$(cfg modules | tr -d '[],"'"'" | xargs)"
 nufft_modules="$(cfg nufft_modules | tr -d '[],"'"'" | xargs)"
+cuda_arch="$(cfg cuda_arch)"
+cuda_arch="${cuda_arch:-80}"
+[[ "$cuda_arch" =~ ^[0-9]+$ ]] || { echo "run.sh: 'cuda_arch' in $config is not a number such as 80" >&2; exit 2; }
 # Beside the clone, not in it: `git status` there stays clean.
 nufft_dir="$(dirname "$repo")/nufft-gpu"
 
@@ -82,7 +85,7 @@ case "$cmd" in
     confirm "Install them on $cluster_name's login node?"
     # A login shell, for the `module` command.
     # shellcheck disable=SC2029
-    ssh "$ssh_alias" "AMPERE_REPO=$(printf %q "$repo") AMPERE_PIXI_HOME=$(printf %q "$pixi_home") AMPERE_NUFFT=$(printf %q "$nufft_dir") AMPERE_NUFFT_MODULES=$(printf %q "$nufft_modules") bash -ls" \
+    ssh "$ssh_alias" "AMPERE_REPO=$(printf %q "$repo") AMPERE_PIXI_HOME=$(printf %q "$pixi_home") AMPERE_NUFFT=$(printf %q "$nufft_dir") AMPERE_NUFFT_MODULES=$(printf %q "$nufft_modules") AMPERE_CUDA_ARCH=$cuda_arch bash -ls" \
       < "$here/nufft_gpu.sh"
     ;;
 

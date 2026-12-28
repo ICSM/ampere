@@ -13,7 +13,8 @@
 # and deleting the directory undoes everything. Neither is a dependency of ampere.
 #
 # Required environment (exported by run.sh): AMPERE_REPO, AMPERE_PIXI_HOME, AMPERE_NUFFT.
-# Optional: AMPERE_NUFFT_MODULES (space-separated).
+# Optional: AMPERE_NUFFT_MODULES (space-separated); AMPERE_CUDA_ARCH, the compute
+# capability to build jax-finufft for (default 80, the A100's).
 set -euo pipefail
 : "${AMPERE_REPO:?not set -- run through scripts/cluster/run.sh}"
 : "${AMPERE_PIXI_HOME:?not set -- run through scripts/cluster/run.sh}"
@@ -28,22 +29,23 @@ export UV_CACHE_DIR="$AMPERE_PIXI_HOME/cache/uv"
 python="$AMPERE_REPO/.pixi/envs/gpu/bin/python"
 [ -x "$python" ] || { echo "nufft_gpu: no gpu environment at $python -- run the bootstrap first" >&2; exit 1; }
 
-# uv comes through `pixi exec`, so nothing is added to any environment.
+# uv, cmake and ninja come through `pixi exec`, so nothing is added to any environment.
+# Their versions and cufinufft's are pinned: two runs of this script install the same.
 install() {
-  "$AMPERE_PIXI_HOME/bin/pixi" exec --spec uv --spec cmake --spec ninja -- \
-    uv pip install --python "$python" --target "$AMPERE_NUFFT" --no-deps --upgrade "$@"
+  "$AMPERE_PIXI_HOME/bin/pixi" exec --spec "uv==0.14.0" --spec "cmake==4.5.1" --spec "ninja==1.13.2" -- \
+    uv pip install --python "$python" --target "$AMPERE_NUFFT" --no-deps "$@"
 }
 
 echo "nufft_gpu: cufinufft into $AMPERE_NUFFT"
-install 'cufinufft>=2.6,<3'
+install 'cufinufft==2.6.0'
 
 if command -v nvcc >/dev/null 2>&1; then
   echo "nufft_gpu: building jax-finufft with $(nvcc --version | tail -n 1)"
   # The version the gpu environment has locked, so only the build differs.
   version="$("$python" -c 'import importlib.metadata as m; print(m.version("jax-finufft"))')"
-  # 80 is the A100's compute capability; the login node has no GPU to ask.
-  CMAKE_ARGS="-DJAX_FINUFFT_USE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=80" \
-    install --no-binary jax-finufft "jax-finufft==$version"
+  # From config.yaml's cuda_arch: the login node has no GPU to ask.
+  CMAKE_ARGS="-DJAX_FINUFFT_USE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=${AMPERE_CUDA_ARCH:-80}" \
+    install --reinstall --no-binary jax-finufft "jax-finufft==$version"
   built="$(ls "$AMPERE_NUFFT"/jax_finufft/jax_finufft_gpu*.so)"
   # The job loads only config.yaml's `modules`. A CUDA library listed here that the
   # jax wheels do not bring has to be made visible to it by naming its module there.
