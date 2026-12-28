@@ -53,6 +53,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 
 from .exceptions import LoweringError, ParameterError
+from .foreign import HeldArguments
 
 if TYPE_CHECKING:
     from .dataset import FittingProblem
@@ -343,7 +344,7 @@ def foreign_parts_refusal(problem: FittingProblem, *, what: str) -> LoweringErro
     )
 
 
-def realise(problem: FittingProblem) -> Realisation:
+def realise(problem: FittingProblem, *, gradient: bool = True) -> Realisation:
     """The backend-native, differentiable form of *problem*.
 
     ``inference.md`` §10a, "The registry": dispatches on ``problem.backend``
@@ -363,6 +364,19 @@ def realise(problem: FittingProblem) -> Realisation:
     before dispatch, whether or not it was composed with
     ``allow_foreign_parts=True`` — a realisation *is* the differentiable form,
     and that flag never buys a gradient. See :func:`foreign_parts_refusal`.
+
+    Parameters
+    ----------
+    problem
+        The composed problem.
+    gradient
+        Whether a gradient will be asked of the density. It decides one check (W8.20).
+        A :class:`~ampere.core.ForeignModel` with every parameter fixed needs no
+        Jacobian, but as a part of another piece it is called with whatever that piece
+        passes. With ``True`` each such call is held to the arguments it had at the
+        first evaluation, the one made here at the reference values, and one that moves
+        raises, since its derivative would be missing. With ``False``, what a
+        gradient-free engine or a simulation passes, nothing is held.
 
     Raises
     ------
@@ -420,6 +434,8 @@ def realise(problem: FittingProblem) -> Realisation:
                 f"{problem.free_size}; the two must lower the same declaration."
             ),
         )
+    if gradient and hasattr(realised, "held_arguments") and problem.gradient_on_trust:
+        setattr(realised, "held_arguments", HeldArguments())  # noqa: B010 - optional, as above
     _check_agrees_at_reference(problem, realised)
     return realised
 

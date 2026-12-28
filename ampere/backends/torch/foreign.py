@@ -20,7 +20,7 @@ from typing import Any, ClassVar
 import numpy as np
 import torch
 
-from ampere.core.foreign import ForeignDerivativeError
+from ampere.core.foreign import Crossing, ForeignDerivativeError
 from ampere.core.foreign import ForeignFunction as _CoreForeignFunction
 
 from ._config import BACKEND, DEFAULT_DTYPE
@@ -74,20 +74,20 @@ class _Jacobian(torch.autograd.Function):
 
 
 class _Call(torch.autograd.Function):
-    """``(function, given, levels, grid, *values) -> output``.
+    """``(function, crossing, levels, grid, *values) -> output``.
 
-    *given* is the precision each value was passed in, before its cast. *levels*
+    *crossing* is what the caller's side noted before the values were cast. *levels*
     counts the leading batch axes every tensor already carries, one per surrounding
     ``torch.func.vmap``, so a nested map recurses through the same rule.
     """
 
     @staticmethod
     def forward(  # pyrefly: ignore[bad-override]
-        function: Any, given: tuple[float, ...], levels: int, *tensors: Any
+        function: Any, crossing: Crossing, levels: int, *tensors: Any
     ) -> torch.Tensor:
         grid = tensors[0]
         ranks = _ranks(levels, tensors)
-        result = function.host_values(ranks, *(_host(t) for t in tensors), given=given)
+        result = function.host_values(ranks, *(_host(t) for t in tensors), crossing=crossing)
         return torch.as_tensor(result, dtype=grid.dtype, device=grid.device)
 
     @staticmethod
@@ -97,10 +97,10 @@ class _Call(torch.autograd.Function):
 
     @staticmethod
     def vmap(  # pyrefly: ignore[bad-override]
-        info: Any, in_dims: Any, function: Any, given: Any, levels: int, *tensors: Any
+        info: Any, in_dims: Any, function: Any, crossing: Any, levels: int, *tensors: Any
     ) -> tuple[Any, int]:
         moved = [_lead(t, d) for t, d in zip(tensors, in_dims[3:], strict=True)]
-        return _Call.apply(function, given, levels + 1, *moved), 0
+        return _Call.apply(function, crossing, levels + 1, *moved), 0
 
     @staticmethod
     def backward(ctx: Any, cotangent: Any) -> Any:  # pyrefly: ignore[bad-override]
@@ -157,4 +157,4 @@ class ForeignFunction(_CoreForeignFunction):
         tensors = [
             torch.as_tensor(value, dtype=points.dtype, device=points.device) for value in passed
         ]
-        return _Call.apply(self, self.precisions(passed), 0, points, *tensors)
+        return _Call.apply(self, self.crossing(passed), 0, points, *tensors)

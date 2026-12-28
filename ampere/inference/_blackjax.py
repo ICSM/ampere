@@ -123,6 +123,7 @@ from .engine import (
     DEFAULT_CACHE_SIZE,
     Engine,
     _has_gradient,
+    _held_density,
     _non_differentiable_parts,
     _refuse_foreign_parts,
     unconstrained_jacobian_correction,
@@ -317,7 +318,7 @@ class BlackjaxEngine(Engine):
                 f"realisation (ampere.core.realise)."
             )
         super().__init__(problem, cache_size=cache_size, use_realisation=False)
-        self.density = density
+        self.density = _held_density(problem, density)
 
     @classmethod
     def _require(cls) -> Any:

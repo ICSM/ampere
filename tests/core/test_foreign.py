@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import ctypes
 import functools
+import hashlib
 import math
 import pickle
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import astropy.units as u
@@ -552,6 +554,42 @@ class TestFixedArguments:
             warnings.simplefilter("error")
             for n in range(200):
                 plain(GRID + n, {"norm": 1.0})
+
+    def test_a_grid_that_stays_the_same_is_digested_once(self, monkeypatch: Any) -> None:
+        digested = []
+        blake2b = hashlib.blake2b
+
+        def counted(data: bytes, **kwargs: Any) -> Any:
+            digested.append(len(data))
+            return blake2b(data, **kwargs)
+
+        call = ForeignFunction(times, ["norm"], fixed_arguments=True)
+        monkeypatch.setattr("ampere.core.foreign.hashlib.blake2b", counted)
+        for _ in range(5):
+            call(GRID.copy(), {"norm": 1.0})
+        assert len(digested) == 1
+        grid = GRID.copy()
+        call(grid, {"norm": 1.0})
+        grid += 1.0  # the same object, and another grid
+        call(grid, {"norm": 1.0})
+        assert len(digested) == 2
+
+    def test_the_last_grid_is_not_carried_by_a_pickle(self) -> None:
+        call = ForeignFunction(power, ["norm", "index"], fixed_arguments=True)
+        call(np.linspace(1.0, 2.0, 100_000), {"norm": 1.0, "index": 1.0})
+        assert len(pickle.dumps(call)) < 10_000
+        again = pickle.loads(pickle.dumps(call))
+        again(GRID, {"norm": 1.0, "index": 1.0})
+
+    def test_the_grids_may_arrive_on_several_threads(self) -> None:
+        grids = [np.full(1000, float(n)) for n in range(200)]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            for _ in range(20):
+                call = ForeignFunction(times, ["norm"], fixed_arguments=True)
+                with ThreadPoolExecutor(8) as pool:
+                    list(pool.map(lambda grid, call=call: call(grid, {"norm": 1.0}), grids))
+        assert sum("different grids" in str(w.message) for w in caught) == 20
 
     def test_an_array_is_compared_element_by_element_and_by_shape(self) -> None:
         call = ForeignFunction(weights, ["coefficients"], fixed_arguments=True)

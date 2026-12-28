@@ -125,6 +125,7 @@ import numpy as np
 
 from ampere.core.dataset import Evaluation, FittingProblem, part_name
 from ampere.core.exceptions import LoweringError
+from ampere.core.foreign import HeldArguments
 from ampere.core.realisation import (
     log_likelihood_terms_of,
     realise,
@@ -286,7 +287,7 @@ class _EvaluationCache:
         if problem.backend not in registered_realisations():
             return
         try:
-            realisation = realise(problem)
+            realisation = realise(problem, gradient=False)
         except LoweringError:
             return
         terms = log_likelihood_terms_of(realisation)
@@ -1178,6 +1179,17 @@ def _has_gradient(problem: FittingProblem) -> bool:
     return problem.differentiable and (
         problem.capabilities_given or not problem.underivable_functions
     )
+
+
+def _held_density(problem: FittingProblem, density: Callable[[Any], Any]) -> Callable[[Any], Any]:
+    """A caller's own *density*, held to its first arguments as a realised one is (W8.20).
+
+    See :class:`ampere.core.foreign.HeldArguments`. Unchanged where the problem has no
+    foreign function, or was given its ``capabilities=`` by hand.
+    """
+    if not (problem.gradient_on_trust and problem.foreign_functions):
+        return density
+    return HeldArguments().hold(density)
 
 
 def _non_differentiable_parts(problem: FittingProblem) -> str:

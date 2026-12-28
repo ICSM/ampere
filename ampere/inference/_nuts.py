@@ -111,6 +111,7 @@ from .engine import (
     DEFAULT_CACHE_SIZE,
     Engine,
     _has_gradient,
+    _held_density,
     _kept,
     _non_differentiable_parts,
     _refuse_foreign_parts,
@@ -334,7 +335,7 @@ class NUTSEngine(Engine):
                 f"ampere.backends.jax.lower_problem(problem).log_prob_unconstrained."
             )
         super().__init__(problem, cache_size=cache_size, use_realisation=False)
-        self.density = density
+        self.density = _held_density(problem, density)
         self._check_density_agrees()
 
     def _realisation_provenance(self) -> list[dict[str, Any]] | None:
