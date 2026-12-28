@@ -5641,6 +5641,69 @@ comparison to Peter before fitting; then each fit's posterior agrees with
 the reference within its stated uncertainty, and every reader fault found
 on the way is fixed or filed.
 
+### W8.37 — A non-uniform FFT path for `EquispacedFourierGP`, and the solver table's GPU column [M; Opus] (drafted 2026-12-28 from Peter's ruling of 2026-12-28 on PR #113)
+**Ruled 2026-12-28 (Peter): #113 merges when ready, and this item is
+intended to REPLACE the current direct-sum assembly with non-uniform FFTs
+on all backends** (reference, torch, jax). The direct sums survive as the
+tests' oracle, and as a small-N path only if the benchmark shows them
+faster there; where the text below says "kept and selectable", read it
+under this ruling. **The record's gap:** Peter recalls deciding in an earlier discussion that
+`finufft` is the way to implement an EFGP; nothing in the plan, the items
+or the handoff recorded it, W5.6's prototype assembled by direct sums, and
+W8.7's item said only "by FFT". The decision-log row of 2026-12-28 now
+holds it. W8.7 shipped the torch and jax twins of `EquispacedFourierGP` without an
+FFT: the normal matrix is filled by direct sums over cosine and sine
+columns, at about N·2^d·m operations and with per-axis tables held for
+every data point, so a million-pixel image exceeds 3 GB on jax and a batch
+of 32 at a million points exceeds it on both (PR #113's CPU table). Peter
+accepted that for W8.7 and ruled the follow-up: **a non-uniform FFT
+assembly is built, and chosen automatically for large N — data in two and
+more dimensions will need it — with `finufft` as the library (well
+supported in astronomy; Python, torch and jax bindings with derivatives),
+potentially as an optional extra; which path is faster at which data size
+is benchmarked and the defaults set from that; the path may become the
+default if it proves effective. The GPU measurements are made WITH this
+item, not after it**, so the solver-by-device table W8.7 left pending is
+measured once, on the cluster, with both assemblies in it.
+
+(1) **First, before any package change:** what the bindings give today —
+the packages and versions for numpy, torch and jax, their licences,
+whether each differentiates with respect to the strengths and to the
+coordinates, what each needs on a GPU (a CUDA build, a build from source),
+whether they install from the lock on Python 3.12–3.14, and what the
+transform's tolerance does to the likelihood, its gradient and the
+agreement between backends (W8.7's twins agree with the reference to
+1e-12 and with finite differences to 1e-9, which a transform at a
+tolerance of its own cannot keep). (2) The assembly on the three backends
+behind one switch — automatic by default, with the direct sums kept and
+selectable — with the tolerance a declared setting that enters the
+solver's provenance, and a loud, package-named error naming the extra
+where the library is absent and the data are too large for the direct
+path. (3) **The benchmark**: value and gradient, single and under a batch
+of 32, spectrum and image, 10³–10⁶ and beyond where memory allows, both
+assemblies, CPU and the cluster's GPU, in `tests/scaling` and `tests/gpu`
+beside W8.7's harness; the crossover sets the automatic rule.
+(4) `performance_memo.md` §10.3's GPU column and `solvers.rst` §4's
+accelerator paragraph written from the cluster log, for every solver of
+W8.7's table. **Questions the record does not settle:** whether the extra
+is one (`nufft`) or one per backend; whether the exact log-determinant is
+kept at large m or an iterative solve is offered beside it (W8.7's
+contract says never a stochastic one); whether the transform's tolerance
+moves the solver's `approximation_envelope`; and the hashes — a problem
+that takes the new path by the automatic rule must not hash differently
+from the same problem on the direct path unless Peter rules that it
+should. **Depends:** W8.7 (PR #113, merged with its GPU column pending); a
+cluster run at the item's head on Peter's word. **Accept:** the report of
+(1) put to Peter before the dependency is added; conformance green on the
+three backends with the new assembly forced on and forced off; the two
+assemblies agreeing to the declared tolerance in value and gradient; the
+benchmark table complete for every arm (solver, assembly, size, single and
+batch, value and gradient, backend, device); the automatic rule stated in
+`solvers.rst` with the numbers behind it; `likelihoods.md` §7 amended
+with a decision-log row; an adversarial review before the merge (GP
+mathematics under a contract); a changelog line; gates dev, torch and jax,
+and the GPU rows on the cluster.
+
 **Ruled by Peter on PR #98's five questions (2026-12-27).** **A** (the
 sign): match CASA; its output is read natively, with a keyword such as
 `convention="casa"` to tell it from other tools' where the file does not
@@ -5988,3 +6051,4 @@ reasoning is the horizon memo's §11 and the user-journeys memo's §5–§6.
 | CI option 1 | merged 2026-12-27 at `e392d24` (PR #106, on Peter's word): the sbi `backends` cell runs its own rows, torch's is two cells. Longest job 39 and 33 min on its two runs (before: 54–55 median, 74–80 worst). The new check `new-namespace suites (torch, backends-nuts)` is **not required until Peter adds it to branch protection** |
 | pixi lock reformat | merged 2026-12-27 at `bfce8f7` (PR #107): `pixi.lock` as pixi 0.82.0 writes it, no package or version change; dependency changes may now follow |
 | W8.35, W8.36 | **drafted 2026-12-27** from the rulings on PR #98; neither started |
+| W8.37 | **drafted 2026-12-28** from Peter's ruling on PR #113 (a non-uniform FFT path for `EquispacedFourierGP`, chosen automatically for large N; the solver table's GPU column measured with it); not started |
