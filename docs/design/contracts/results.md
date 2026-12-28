@@ -1178,6 +1178,8 @@ record**, which is the correction, and no release has written any of them:
   global, where the model does not also hold that same function directly;
 - in a model, the first of two whose names read the same, as in `{"1": f, 1: g}`, or
   `{"b": f}` as `held` beside an attribute called `held.b`: W8.0 kept the second only.
+  Both are recorded now, and the second still has the plain name, so such a mapping
+  written in the other order has another hash, as it had.
 
 In those new holdings two keys that read the same are told apart by their type, and a
 key with no lasting text (an object of the user's own class) is named by its class,

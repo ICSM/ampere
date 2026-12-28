@@ -1379,7 +1379,15 @@ fixed. What that piece passes it is then checked while a gradient is asked for a
 otherwise: `realise(problem)`, and a gradient engine given a density of the caller's
 own, hold each such call to the arguments it had at the first evaluation, the one at
 the reference values, and a later one that differs raises, naming the argument. The
-check belongs to that realisation or engine. The gradient-free engines and the native
+check belongs to that realisation or engine. A call made outside that evaluation cannot
+be held: one in a helper, or a whole supplied density, that was compiled with `jit` and
+traced beforehand, or one from another thread. If the evaluation at the reference values
+makes one, `realise` raises `LoweringError` and the engine `EngineError`, naming the
+function and the ways out; a function accepted on this ground that it does not call at
+all is warned about. One that is called so only at other values is not detected
+(`lowering.md` §8.1). `NUTSEngine`, `VIEngine` and `BlackjaxEngine` therefore all evaluate
+a supplied `density=` at the reference values when they are built, and refuse one that
+disagrees with the problem. The gradient-free engines and the native
 simulation call `realise(problem, gradient=False)`, and neither they nor `log_prob`
 are held to anything. `capabilities=` given by hand turns it off.
 

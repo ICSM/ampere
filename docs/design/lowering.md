@@ -1103,14 +1103,36 @@ are all held fixed, no Jacobian is needed and the piece stays differentiable:
   caller's own. The first evaluation, at the reference values, is what they are held
   to; a call is known by its order in the evaluation, so one background may serve two
   models, or one model twice, with a constant each, and a call mapped over a stack of
-  constants may pass any of them. A call that moves raises `TransformationError`
+  constants (`vmap`) may pass any of them. A call that moves raises `TransformationError`
   naming the argument, by the comparison below. Nothing is kept on the function, so
   another problem cannot loosen the check, and `log_prob`, a gradient-free engine and
   a simulation are not subject to it. A `capabilities=` given by hand turns it off,
-  as it does the flag. A piece whose calls change in number or order from one
+  as it does the flag.
+  **What is held is a call made inside that evaluation**: on the thread that evaluates
+  the density, and on jax in the trace that is made then, whoever compiles or maps
+  the density as a whole. Two kinds of call are made outside it, and nothing can tell
+  there a constant from a value that moves: one from a helper (or a whole density)
+  that the user compiled with `jit` and that was traced before, as composing the
+  problem does, and one from another thread. **Either is refused**, constant or not,
+  when the realisation or the engine is made: a function accepted on this ground that
+  the reference evaluation calls outside the hold raises `LoweringError` from
+  `realise` and `EngineError` from an engine, naming the function, the two causes and
+  the ways out (do not compile the helper; call on the evaluating thread;
+  `fixed_arguments=True`, which checks itself wherever it is called; `capabilities=`).
+  One that the reference evaluation **does not call at all**, held or not, is warned
+  about by name and accepted, since a model may keep several and use one. (A fit in
+  another thread that calls the same function during that one evaluation is taken for
+  the second kind.) So the
+  gaps that remain are: such a function, if a later evaluation calls it by one of
+  those two ways (a warning was given); a function called directly at the reference
+  and by one of them only at other values (**silent**); and a function that the walk
+  does not see at all, called by one of them (**silent**).
+  A piece whose calls change in number or order from one
   evaluation to the next (a Python branch on a value, on torch), or one call that a
-  loop inside the trace repeats with several constants (`lax.scan`), may be refused
-  although nothing moves; a `vmap` over the constants is not.
+  loop inside the trace repeats with several constants (`lax.scan`, `lax.map`), is
+  refused although nothing moves, the loop already by `realise`. The message says what
+  to do: map the call over the constants with `vmap`, which runs, or pass
+  `capabilities=`.
 - **Elsewhere the author declares it**, `ForeignFunction(fn, [...],
   fixed_arguments=True)`, since which value reaches an argument is that piece's
   own code. The declaration is checked as the fit runs: the first call's
@@ -1148,9 +1170,12 @@ objects apart by identity, and calls no `__getattr__`, property, iterator, `__st
 is taken when the sampling is already done. So it opens only containers that keep
 their items the way Python's own do. **The exception is a mapping that a model holds
 itself**, one of the user's own class included: W8.0 read it by its own `items` and
-`str` of its keys, and is followed there so that those hashes stand (a library's
-mapping, such as an open `.npz`, is not read; where the user's code raises, the
-mapping is reported and left out).
+the text an f-string gives its keys (`__format__`), and is followed there so that those
+hashes stand (a library's mapping, such as an open `.npz`, is not read; where the
+user's code raises, the mapping is reported and left out). To know which attribute is
+one, every direct attribute of a model is asked for its `__class__` by `isinstance`, as
+W8.0 asked, which reaches a `__getattribute__` of the user's; one that raises is
+taken not to be a mapping, and looked into like any other object.
 
 **It warns when the problem is composed, on every backend**, naming the place, once for
 each of three things. (a) *An object that it could not read*, which includes one whose
@@ -1167,7 +1192,9 @@ shortest, then alphabetically first path, whatever order a set or a mapping give
 So the walk ends on a cycle, and a private cache filled during a run renames
 nothing a public attribute leads to; a function first *built* during a run does join
 the record then. The exception is a model's own attributes and the items of the
-lists, tuples and mappings that are, which are each named, as W8.0 named them.
+lists, tuples and mappings that are, which are each named, as W8.0 named them. There
+two keys whose text is the same (`{1: f, "1": g}`) are both recorded, but the one written
+last has the plain name, as in W8.0, so writing them in the other order moves the hash.
 
 **What a class offers is what attribute lookup finds**: a default that a subclass or
 the instance replaced does not count, and a method that was overridden counts only
@@ -1181,7 +1208,7 @@ other pieces there (a project that lists its steps).
 
 | Held by the piece, or by anything it holds | Seen |
 |---|---|
-| an attribute, of a `threading.local` or a subclass of `str` or `int` too; a slot, a dataclass or named-tuple field; a class attribute | yes, the one that attribute lookup finds; of a `threading.local` subclass **no**, with a warning |
+| an attribute, of a `threading.local` (this thread's) or a subclass of it, of `str` or of `int` too; a slot, a dataclass or named-tuple field; a class attribute | yes, the one that attribute lookup finds |
 | an item of a list, tuple, deque, set or object array, at any depth | yes; in a set, members are told apart by their content |
 | a value or a key of a `dict`, any subclass of it, `UserDict`, `ChainMap` or `MappingProxyType`, or of a view of one | yes; the key is named by its text (text, numbers, enumeration members, dates, paths, units, classes, ranges, and tuples and frozen sets of these), and one with none by its class |
 | a helper object, or a helper's helper, in a cycle or not | yes |
@@ -1196,6 +1223,9 @@ other pieces there (a project that lists its steps).
 | another piece, held by an object that also leads back to this one | **no**, with a warning if there is a function in it |
 | which of two places shares one function or helper object, except directly on a model | **no**: it is recorded at the first; wrap the routine once for each |
 | a module global reached through another function, or through a module's attribute | **no** |
+| in a module-level dictionary, list or helper object that a method names (`REGISTRY["line"]`) | **no**: only a global that is itself the `ForeignFunction` is found |
+| an item of a `pandas` `Series` or `DataFrame` of objects | **no** |
+| an argument of an exception; an end or the step of a `slice`; an item of a `queue.SimpleQueue` | **no** |
 | one built inside a method at each call | **no** |
 | behind a weak reference, in a generator or an iterator, or inside a compiled object (`operator.methodcaller`, a `ContextVar`) | **no** |
 | a host routine called with no `ForeignFunction` round it | **no** |
