@@ -380,6 +380,10 @@ class CovarianceSpec:
 
     family: KernelFamily = KernelFamily.MATERN32
     amplitude: float = 0.4
+    #: A prior that frees the amplitude as a fitted hyperparameter; ``None``
+    #: (the default) holds ``amplitude`` fixed. Read by leaf kernels, so set
+    #: it where a row fits the problem rather than comparing against an oracle.
+    amplitude_prior: Any = None
     length_scale: float = 2.0
     period: float = 1.5
     quality: float = 3.0

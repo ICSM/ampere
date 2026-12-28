@@ -443,7 +443,7 @@ def path_datasets(
             label=label,
             data_seed=3000 + index,
             noise=NoiseKind.GP,
-            covariance=CovarianceSpec(amplitude=FREE_AMPLITUDE),  # type: ignore[arg-type]
+            covariance=CovarianceSpec(amplitude_prior=FREE_AMPLITUDE),
             instrument=(TransformationSpec(kind=TransformationKind.SCALE, label="calibrate"),),
         )
         observed = observed_container(spec, dataset)
