@@ -385,7 +385,7 @@ CALIBRATION_PRIOR = st.lognorm(0.05, scale=1.0)
 #: legacy's own ``scalelengthPrior=0.1`` (micron, half-normal). Note that the
 #: prior is concentrated at and below the spectrum's 0.138 micron median
 #: sampling interval, so this GP can absorb pixel-scale structure and little
-#: broader (a broad band mismatch lands in the model's parameters instead);
+#: broader (a broad band mismatch lands in the model's parameters or the residuals);
 #: kept as legacy's, and discussed in the NGC 6302 notebook.
 GP_LENGTH_SCALE_PRIOR = st.halfnorm(scale=0.1)
 #: No legacy number to match; weakly informative, scaled to this spectrum's

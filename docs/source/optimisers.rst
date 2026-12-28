@@ -161,7 +161,7 @@ walker's own prior draw on the pinned ones, named in
 start the optimiser can score falls back to the whole prior, with a
 :class:`~ampere.inference.DefaultStartWarning`.
 
-A short row (a token budget, a documentation example) should pass
+A short emcee or zeus run (a token budget, a documentation example) should pass
 ``initial="prior"``: the default start's optimiser can cost most of such a
 run's wall time (43 s of a 51 s fit in one JWST example).
 
