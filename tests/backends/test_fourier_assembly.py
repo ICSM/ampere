@@ -58,7 +58,9 @@ def _jax() -> Native:
     jax = pytest.importorskip("jax")
     import jax.numpy as jnp
 
-    from ampere.backends.jax import EquispacedFourierGP, Matern32
+    from ampere.backends.jax import EquispacedFourierGP, Matern32, configure_x64
+
+    configure_x64()
 
     def density(solver: Any, data: Any) -> Callable[[Any], Any]:
         points, residual, sigma = data

@@ -36,8 +36,9 @@ def _jax(axes: int) -> tuple[Any, Any, Callable[[], tuple[np.ndarray, ...]]]:
     platforms = [device.platform for device in jax.devices() if device.platform != "cpu"]
     if not platforms:
         pytest.skip("no jax accelerator in this process")
-    from ampere.backends.jax import EquispacedFourierGP, Matern32
+    from ampere.backends.jax import EquispacedFourierGP, Matern32, configure_x64
 
+    configure_x64()
     kernel = Matern32(1.0, 1.0, device=platforms[0])
     solver = EquispacedFourierGP(COUNTS[axes], assembly="nufft", device=platforms[0])
     points, residual, sigma = _data(axes)
