@@ -642,14 +642,19 @@ call covers a joint fit of visibilities and a real dataset. This holds for
 `gp_localisation` (which names `<label>_<component>_mean` and `_variance` for
 a complex dataset and `<label>_mean` and `_variance` for a real one). Refused:
 a complex dataset with no `component=`; a `component=` when the call holds no
-complex dataset; and a call where a complex dataset's
+complex dataset; a call where a complex dataset's
 `<label>_<component>` is the label of a real dataset in it, since one variable
-would replace the other. A group made by a call holding both kinds, with
+would replace the other (two complex datasets whose names chain, `a` and
+`a_abs`, are both kept, in either order); and a call where a dataset's stored
+name is also another's axis or coordinate variable, such as `vis_index` beside
+a visibility dataset `vis`. A group made by a call holding both kinds, with
 `component=`, carries the attribute `ampere_uncomponented_datasets`, a JSON list
 of the real labels it holds bare. A reader takes each of those names as its own
 label, even one ending in `_real` or another view's suffix, and reads it without
 `component=`; `ampere.results.derived.base_label` takes the list as `real=`.
-`average_predictives` carries the attribute onto the group it returns. A group
+`ampere.results.uncomponented_datasets(group)` returns the list.
+`average_predictives` carries the attribute onto the group it returns, and
+refuses runs whose groups differ in that list or in a variable's dimensions. A group
 over one kind has no such attribute and is as before, so no existing
 single-kind result changes. No schema bump.)*
 
@@ -862,7 +867,10 @@ complex-valued dataset keeps refusing, naming the four choices. *(Amended
 W8.33)* A real dataset held beside complex ones in such a group is read by
 `plot_posterior_predictive`, `plot_residuals`, `plot_gp_localisation`,
 `residual_whiteness` and `gp_localisation_score` under the same `component=`,
-which does not apply to it (§7).
+which does not apply to it (§7). The plots draw such a group when the datasets
+are named with `datasets=` (the readers take `dataset=`). A group over real
+datasets alone, for instance `gp_localisation` of a joint fit in which only the
+spectrum has a GP, is read without `component=`.
 `plot_anomaly_score` needs neither argument itself — the `AnomalyScore`
 family C hands it has already been reduced to one coordinate by
 `gp_localisation_score` (§7), using the same rule.

@@ -11,7 +11,8 @@ Unreleased
   ``add_residuals``, ``add_posterior_predictive``, ``add_predictions`` and
   ``gp_localisation`` now apply ``component=`` to the complex datasets and store
   the real ones beside them, and the plots and diagnostics read both under the
-  same ``component=``. Results over one kind of data are unchanged.
+  same ``component=`` once you name the datasets with ``datasets=``. Results over
+  one kind of data are unchanged.
 * **Derived results work on images.** A masked pixel no longer makes an image
   impossible to evaluate (``log_likelihood`` raised a schema error), and
   ``add_residuals``, ``add_posterior_predictive``, ``gp_localisation`` and
