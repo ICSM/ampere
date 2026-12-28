@@ -1150,7 +1150,13 @@ def plot_residuals(
     real = uncomponented_datasets(group)
     available = [base_label(str(name), component, real=real) for name in group.data_vars]
     labels = _p.select_datasets(available, datasets, what=RESIDUALS_GROUP)
-    fitted_with_gp = [label for label in labels if label in _p.gp_datasets(tree)]
+    # A gridded dataset is refused below, and so is the plot the warning points to.
+    fitted_with_gp = [
+        label
+        for label in labels
+        if label in _p.gp_datasets(tree)
+        and len(set(group[component_variable(label, component)].dims) - {"chain", "draw"}) == 1
+    ]
     if fitted_with_gp:
         warnings.warn(
             f"dataset(s) {sorted(fitted_with_gp)} were fitted with a Gaussian-process noise "
