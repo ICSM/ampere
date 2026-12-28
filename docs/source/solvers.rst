@@ -277,10 +277,34 @@ or WSL.
 are used, with a warning above 10 000 points. Neither has yet been run on a GPU by
 this project, and the 10 000 will be set again when they are.
 
-**At a very high signal-to-noise ratio** the transform's fixed tolerance of 1e-12 shows:
-with an amplitude 1000 times the noise it moved the log-likelihood by 1e-5 to 2e-4
-nats, at 10 000 times by up to 0.01, and at 100 000 times by about one. Pass
-``assembly="direct"`` for data like the last.
+**At a very high signal-to-noise ratio** both assemblies lose digits.
+The quadratic term is a difference of two numbers that each grow with the square of
+the ratio, and their digits cancel. Against a 45-digit calculation, over 12 000 points
+in one dimension with a grid of 33, the log-likelihood was wrong by:
+
+.. list-table::
+   :header-rows: 1
+
+   * - amplitude over noise
+     - direct sums (nats)
+     - transform (nats)
+   * - 1000
+     - 6e-6 to 2e-5
+     - 2e-5
+   * - 10 000
+     - 0.001 to 0.003
+     - 0.001
+   * - 100 000
+     - 0.02 to 0.04
+     - 0.12 to 0.15
+   * - 1 000 000
+     - 7 to 36
+     - 5 to 7
+
+Neither is good to 0.01 nats at 100 000 and above, so ``assembly="direct"`` is not a
+way out there; :class:`~ampere.core.DenseGP`, on data small enough for it, does not
+take this difference. The gradient is good to a few parts in 100 000 at 10 000 and to a
+few in 1000 at 100 000, and at 1 000 000 it may have no correct digit.
 
 **Each transform uses one CPU thread**, whatever ``OMP_NUM_THREADS`` says, so a
 sampler's pool of worker processes neither oversubscribes the machine nor hangs.

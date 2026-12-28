@@ -1657,10 +1657,22 @@ over the data are taken, and what its per-sample quantities cost.
   agreeing to `tolerances.cross_backend`, which stays where it was; and because the
   value is in no hash, two runs that share one may not differ by more than the
   backends already do. The two assemblies agree to about 1e-10 nats at N = 100 and
-  1e-8 at 2 × 10⁴. **A high signal-to-noise ratio costs digits**, because the error
-  scales with `Σ 1/D`: at an amplitude 10³ times the noise the two differ by 1e-5 to
-  2e-4 nats, at 10⁴ by 0.002 to 0.01, at 10⁵ by about 1, in each case
-  more than reordering the samples does to the direct sum (3 to 70 times).
+  1e-8 at 2 × 10⁴.
+* **A high signal-to-noise ratio costs digits on both paths.** The quadratic form is
+  `rᵀD⁻¹r − bᵀM⁻¹b`, two numbers of order `Σ r²/D` whose difference is of order N, so
+  the relative error of either sum, whether rounding or the transform's tolerance, is
+  multiplied by the square of the ratio. Against a 45-digit truth at N = 12 000 and
+  m = 33 (three backends): at 10³ the direct sums are 6e-6 to 2e-5 nats out and the
+  transform 2e-5; at 10⁴ 0.001 to 0.003 and 0.001; at 10⁵ 0.02 to 0.04 and 0.12 to
+  0.15; at 10⁶ 7 to 36 and 5 to 7. **Neither is good to 0.01 nats from 10⁵ up**, and
+  `assembly="direct"` is no remedy. At N = 1500, where `"auto"` takes the direct sums,
+  they are the better by 10 to 100 times (0.003 to 0.005 nats at 10⁵).
+* **Derivatives are held to a truth, not to the other path** (*amended W8.37*). jax's
+  own differentiation of `|L⁻¹b|²` multiplies rounding by the condition number of
+  `L`: until W8.37 the jax twin's gradient and Hessian had no correct digit at 10⁴, on
+  either path, with a value right to 1e-4. Its two scalars now carry implicit rules
+  (`ampere.backends.jax._definite`), and `tests/backends/test_fourier_assembly.py`
+  checks every backend's gradient and Hessian against 50-digit numbers.
 * **The libraries.** `finufft` for the reference path and torch, a base dependency;
   `jax-finufft` for jax, in the `jax` extra except on Windows, where it has no wheel;
   `cufinufft` for torch on a CUDA device, looked for and never required. The torch
