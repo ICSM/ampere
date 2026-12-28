@@ -7,6 +7,13 @@ can do with each release, not which pull requests made it.
 Unreleased
 ----------
 
+* **Derived results work on images.** A masked pixel no longer makes an image
+  impossible to evaluate (``log_likelihood`` raised a schema error), and
+  ``add_residuals``, ``add_posterior_predictive``, ``gp_localisation`` and
+  ``add_pointwise_log_likelihood`` now store their values on the image's own
+  two axes (the first three raised, and the last stored a flat row without
+  coordinates). The one-dimensional plots and diagnostics still do not draw an
+  image, and now say how to draw one from the stored group.
 * **The PHOENIX example's emulator was retrained and its flux constant
   corrected.** ``examples/phoenix_star`` and ``examples/star_disc`` now give
   :math:`F_\nu` ten times fainter than before (the old conversion constant was
