@@ -369,6 +369,10 @@ class CovarianceSpec:
     :attr:`ModelSpec.coordinates`. Both are given as plain numbers, held
     fixed: the battery's GP rows compare numbers against ``scipy``, and a
     fitted hyperparameter would only add a sampling dimension they do not use.
+    The exception is ``amplitude_prior``, which frees a leaf kernel's
+    amplitude for the rows that fit a problem (the oracles read
+    ``amplitude`` and ignore it); it is refused on a composite, whose
+    amplitudes are its terms'.
 
     **W4.5 made the declaration recursive.** ``terms`` is non-empty for a
     :attr:`KernelFamily.SUM`, :attr:`KernelFamily.PRODUCT` or
@@ -388,11 +392,16 @@ class CovarianceSpec:
     axes: tuple[str, ...] | None = None
     length_scale_unit: Any = None
     terms: tuple[CovarianceSpec, ...] = ()
-    # Last, so that the positional (family, amplitude, length_scale) form holds.
     #: A prior that frees the amplitude as a fitted hyperparameter; ``None``
-    #: (the default) holds ``amplitude`` fixed. Read by leaf kernels, so set
-    #: it where a row fits the problem rather than comparing against an oracle.
+    #: (the default) holds ``amplitude`` fixed. Last, so that the positional
+    #: (family, amplitude, length_scale) form holds.
     amplitude_prior: Any = None
+
+    def __post_init__(self) -> None:
+        if self.amplitude_prior is not None and self.terms:
+            raise ValueError(
+                f"amplitude_prior has no effect on the composite {self.family!r}; set it on a term."
+            )
 
 
 # ---------------------------------------------------------------------------
