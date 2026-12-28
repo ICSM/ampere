@@ -630,8 +630,8 @@ def _check_parts(
     if differing:
         warnings.warn(
             f"ampere.interferometry.read_uvtable: {file.name} holds V and "
-            f"{' and '.join(differing)} that do not agree with it. V is used. Save the archive with the one you mean: V, "
-            f"or Re and Im.",
+            f"{' and '.join(differing)} that do not agree with it. V is used. Save the archive "
+            f"with the one you mean: V, or Re and Im.",
             UserWarning,
             stacklevel=4,
         )
