@@ -213,8 +213,20 @@ If you forget it nothing goes wrong: when the problem is composed, AMPERE looks 
 A ``ForeignModel`` whose parameters are all fixed works that out for itself.
 If it is a part of another model, NUTS and VI also check that the outer model always passes it the same values, and stop, naming the argument, if it does not; emcee, dynesty and the other gradient-free engines do not need this and do not check it.
 They can only check a call that your model makes directly.
-If you call the routine from a helper that you compiled yourself with ``jax.jit``, or from another thread, NUTS and VI refuse the problem when you build the engine: leave the helper uncompiled (AMPERE compiles the whole density), or wrap the routine with ``fixed_arguments=True`` as below, which works in both places.
-This is found at the problem's reference values; a call of that kind that is only made elsewhere in the parameter space is not, and its gradient would be wrong without an error.
+NUTS and VI refuse the problem, when you build the engine, if they find the routine called in one of these ways:
+
+* from a helper that you compiled yourself with ``jax.jit``: leave it uncompiled, since AMPERE compiles the whole density;
+* on jax, from a function whose trace jax keeps although you compiled nothing, which is one wrapped in ``jax.checkpoint``, the body of a ``lax.scan`` or a branch of a ``lax.cond``, if you store it or define it at module level: write it as a lambda or a function inside ``_flux``;
+* from another thread: call it on the thread that runs your model;
+* by another fit that is running in another thread while you build the engine: build the engine first.
+
+Or wrap the routine with ``fixed_arguments=True`` as below, which works in all of them.
+If you use a compiled helper in an instrument step, the order of the fits matters as well: NUTS after emcee may be refused where NUTS before emcee runs.
+
+This is found at the problem's reference values only.
+A call of that kind that is made only elsewhere in the parameter space is not found, and its gradient would be wrong without an error; a stored ``lax.cond`` branch that is not taken at the reference values is enough for that.
+A call in another process is not found either: AMPERE warns that the routine was not called.
+
 If you apply one routine to several constants, use ``vmap`` over them; ``lax.scan``, ``lax.map`` and a Python ``if`` that reorders the calls are refused.
 Anywhere else, say so where you wrap the routine::
 
