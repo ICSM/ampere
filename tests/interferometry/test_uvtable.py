@@ -334,6 +334,70 @@ class TestNotReadSilently:
             data = read_uvtable(path, uv_unit="lambda", convention="ampere")
         np.testing.assert_allclose(data.spectral_axis.values, np.broadcast_to(wavelength, N) * 1e6)
 
+    def test_a_long_wavelength_that_is_confirmed_is_quiet(self, tmp_path: Path) -> None:
+        path = self.archive(tmp_path, wavelength=0.21)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            read_uvtable(path, uv_unit="m", wavelength=21 * u.cm, convention="ampere")
+
+    @pytest.mark.parametrize(
+        ("unit", "said"), [("m", "every u and v, given in metres"), ("lambda", "spectral axis")]
+    )
+    def test_the_long_wavelength_warning_suits_the_unit(
+        self, tmp_path: Path, unit: str, said: str
+    ) -> None:
+        path = self.archive(tmp_path, wavelength=0.21)
+        with pytest.warns(UserWarning, match=rf"{said}.*Pass wavelength="):
+            read_uvtable(path, uv_unit=unit, convention="ampere")
+
+    def test_an_outlier_does_not_hide_a_disagreement(self, tmp_path: Path) -> None:
+        table = columns()
+        vis = table["re"] + 1j * table["im"]
+        vis[0] = 1e7
+        real = 2.0 * vis.real
+        real[0] = 1e7
+        path = self.archive(tmp_path, V=vis, Re=real)
+        with pytest.warns(UserWarning, match="holds V and Re that do not agree"):
+            read_uvtable(path, uv_unit="lambda", convention="ampere")
+
+    @pytest.mark.parametrize(
+        ("key", "flag"),
+        [("mask", np.arange(N) < 3), ("flag", (np.arange(N) < 3).astype(float))],
+    )
+    def test_a_mask_or_a_float_flag_array(self, tmp_path: Path, key: str, flag: np.ndarray) -> None:
+        path = self.archive(tmp_path, **{key: flag})
+        with pytest.warns(UserWarning, match=rf"{key} array is not read, and flags 3 sample"):
+            read_uvtable(path, uv_unit="lambda", convention="ampere")
+
+    @pytest.mark.parametrize("flag", [np.zeros(N), np.False_, np.zeros(3, dtype=bool)])
+    def test_flags_that_mark_nothing_are_quiet(self, tmp_path: Path, flag: np.ndarray) -> None:
+        check(self.quiet(self.archive(tmp_path, flag=flag)))
+
+    @pytest.mark.parametrize(
+        ("unit", "line"),
+        [
+            ("m", "# m m Jy Jy Jy^-2"),
+            ("m", "#(m) (m) (Jy) (Jy) (1/Jy2)"),
+            ("m", "# metres metres Jansky Jansky"),
+            ("lambda", "# units: lambda"),
+            ("lambda", "# unit: the visibilities are in Jy"),
+        ],
+    )
+    def test_units_that_agree_are_quiet(self, tmp_path: Path, unit: str, line: str) -> None:
+        path = write_text(tmp_path / "v.txt", columns(), f"# u v Re Im weight\n{line}\n")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            read_uvtable(path, uv_unit=unit, wavelength=WAVE * u.m, convention="ampere")
+
+    def test_units_lines_are_warned_of_once(self, tmp_path: Path) -> None:
+        header = "# u v Re Im weight\n" + "# m m Jy/beam Jy/beam 1\n" * 3
+        path = write_text(tmp_path / "v.txt", columns(), header)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            read_uvtable(path, uv_unit="m", wavelength=WAVE * u.m, convention="ampere")
+        assert len(caught) == 1
+        assert "and 2 more" in str(caught[0].message)
+
     def test_parts_that_agree_with_v_are_quiet(self, tmp_path: Path) -> None:
         table = columns()
         check(self.quiet(self.archive(tmp_path, Re=table["re"].astype(np.float32), Im=table["im"])))

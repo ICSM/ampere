@@ -621,16 +621,17 @@ The prediction side is the same as above:
   column without one is read in hertz or metres, and the file is refused when a
   frequency is outside 3 MHz to 3000 THz or a wavelength outside 100 nm to 0.1 m
   (``.npz`` arrays, which cannot state a unit, are refused beyond 100 m, and a
-  wavelength beyond 0.1 m is warned about, in case it is in millimetres). Units on a
+  wavelength beyond 0.1 m that ``wavelength=`` does not confirm is warned about, in
+  case it is in millimetres). Units on a
   header line of their own (``# m m Jy Jy``, ``# units: ...``) are not read, and are
-  warned about.
+  warned about when they differ from the units applied.
   A UVFITS frequency is in hertz unless its ``CUNIT`` card says kHz, MHz, GHz or
   THz, and is refused outside 3 MHz to 3000 THz.
   Frequencies are taken as written: no correction of the velocity frame is
   applied.
 * **What an** ``.npz`` **holds beside what is read.** ``Re``/``Im`` that do not agree with
-  a ``V`` are not used, and neither is a ``flag`` or ``flags`` array; each is warned about
-  (the flags only if they mark samples that have weight). Set the weights of flagged
+  a ``V`` are not used, and neither is a ``flag``, ``flags`` or ``mask`` array; each is
+  warned about (the flags only if they mark samples that have weight). Set the weights of flagged
   samples to zero.
 * **A column or array called** ``w`` may be the weights or the third baseline
   coordinate. Beside a ``weight`` or ``sigma`` it is the coordinate and is not used.
@@ -668,10 +669,17 @@ The prediction side is the same as above:
   lacks a window and the next row is in that window, the next row goes into both,
   the first time at the wrong ``(u, v)`` (a change of tuning, or a row missing
   from windows observed together). In a file read as CASA's (its header, or
-  ``convention="casa"``) the reader masks the copy, with a warning, and counts the
-  samples in ``meta["n_padding_copy"]``; if the values occur elsewhere too, so that
-  which row is the copy cannot be told, the file is refused. A file read in any
-  other way keeps the copy. For telescopes
+  ``convention="casa"``) the reader masks the first of the two, with a warning, and
+  counts the samples of the masked blocks in ``meta["n_padding_copy"]`` (those
+  already flagged in the product read among them). A file read in any other way
+  keeps the copy, with a warning that it looks like a padded export.
+
+  The reader knows the copy by its place and by being identical to the next row,
+  so **a noiseless or constant-valued padded file cannot be judged**: where the
+  same values occur elsewhere, or are all zero, or the two rows share a
+  ``(u, v)``, the row may be data, and the file is refused. Decide with
+  ``padding_copy=``: ``"keep"`` reads such a row as data, ``"mask"`` masks it, and
+  ``"refuse"`` is the default. For telescopes
   other than ALMA, CASA gives every IF the channel direction of the first, so do
   not combine windows that run in opposite directions.
 * **Polarisation.** A UVFITS with several products is refused until ``stokes=``

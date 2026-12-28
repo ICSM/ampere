@@ -56,12 +56,14 @@ def write_casa(
     absent: np.ndarray | None = None,
     copies: tuple[tuple[int, int], ...] = (),
     keep: np.ndarray | None = None,
+    repeat_uv: tuple[int, ...] = (),
 ) -> tuple[Path, np.ndarray, np.ndarray]:
     """Write the file; return its path and ``(u, v)`` in metres of each group.
 
     *absent* ``(group, IF)`` is what ``padwithflags`` fills with zeros, *copies* the
     ``(group, IF)`` that receive the next group's row (CASA's fault), and *keep*
-    the groups written, as for the export of one window.
+    the groups written, as for the export of one window. Each group in *repeat_uv*
+    has the (u, v) of the group after it.
     """
     bands = np.array(windows)
     n_if, n_chan = bands.shape
@@ -71,6 +73,8 @@ def write_casa(
     first, second = np.tile(np.array(pairs), (times, 1)).T
     um, vm = rng.uniform(-250.0, 250.0, (2, n))
     um, vm = np.where(first == second, 0.0, um), np.where(first == second, 0.0, vm)
+    for group in repeat_uv:
+        um[group], vm[group] = um[group + 1], vm[group + 1]
     x, y = (o * ARCSEC for o in OFFSET)
     cube = np.zeros((n, 1, 1, n_if, n_chan, len(codes), 3), dtype=np.float32)
     turns = (um * x + vm * y)[:, None, None] * bands[None] / C
@@ -564,8 +568,7 @@ class TestPaddingCopy:
             hdus[0].header["BUNIT"] = "JY"
         with pytest.warns(UserWarning, match="padwithflags"):
             read_uvtable(path, stokes="I", convention="casa")
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
+        with pytest.warns(UserWarning, match="looks like a CASA export.*convention='casa'"):
             data = read_uvtable(path, stokes="I", convention="ampere")
         assert "n_padding_copy" not in data.meta
         assert (~data.mask).sum() == 31 * 4
@@ -600,6 +603,166 @@ class TestPaddingCopy:
                     cube[group, :, :, 1, :, :, :2] = 0.0
         with pytest.raises(UVTableError, match=r"padwithflags.*one spectral window per file"):
             read_uvtable(path, stokes="I")
+
+
+def edited(path: Path, change: Any) -> Path:
+    """*path* with *change* made to its cube, ``(group, 1, 1, IF, channel, product, 3)``."""
+    with fits.open(path, mode="update") as hdus:
+        change(hdus[0].data.data)
+    return path
+
+
+class TestPaddingJudgement:
+    """W8.35: nothing is removed on a guess."""
+
+    TWO = TestPaddingCopy.TWO
+    TURNS = TestPaddingCopy.TURNS
+    COPY = TestPaddingCopy.COPY
+
+    def turned(self, tmp_path: Path, **options: Any) -> Path:
+        options = {"absent": self.TURNS, "copies": self.COPY, **options}
+        path, *_ = write_casa(tmp_path / "v.uvfits", self.TWO, **options)
+        return path
+
+    @staticmethod
+    def untouched(path: Path) -> VisibilitySet:
+        """The read, which must warn of nothing and mask no copy."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            warnings.filterwarnings("ignore", ".*BUNIT")
+            data = read_uvtable(path, stokes="I")
+        assert "n_padding_copy" not in data.meta
+        return data
+
+    def test_different_data_in_the_pattern_are_kept(self, tmp_path: Path) -> None:
+        """A complete group, then one lacking the first window: CASA copies nothing."""
+        absent = np.zeros((30, 2), dtype=bool)
+        absent[15, 0] = True
+        data = self.untouched(self.turned(tmp_path, absent=absent, copies=()))
+        assert (~data.mask).sum() == 59 * 4
+
+    @pytest.mark.parametrize(
+        "place",
+        [(0, 0, 2), (3, 1, 0), (2, 1, 1), (1, 0, 2)],
+        ids=["weight", "real", "imaginary", "other-weight"],
+    )
+    def test_the_whole_block_is_compared(self, tmp_path: Path, place: tuple[int, ...]) -> None:
+        def change(cube: np.ndarray) -> None:
+            cube[(14, 0, 0, 1, *place)] += 0.5
+
+        data = self.untouched(edited(self.turned(tmp_path), change))
+        assert (~data.mask).sum() == 31 * 4
+
+    def test_equal_values_with_another_weight_do_not_recur(self, tmp_path: Path) -> None:
+        def change(cube: np.ndarray) -> None:
+            cube[20, :, :, 1] = cube[15, :, :, 1]
+            cube[20, :, :, 1, :, :, 2] = 7.0
+
+        with pytest.warns(UserWarning, match="padwithflags"):
+            read_uvtable(edited(self.turned(tmp_path), change), stokes="I")
+
+    def test_one_window_in_each_group_is_data(self, tmp_path: Path) -> None:
+        """Equal blocks of the first window: no group can have received a row there."""
+        absent = np.zeros((30, 2), dtype=bool)
+        absent[:, 1] = True
+        data = self.untouched(self.turned(tmp_path, absent=absent, copies=((3, 0),)))
+        assert (~data.mask).sum() == 30 * 4
+
+    @pytest.mark.parametrize("group", [14, 28])
+    def test_every_copy_is_found(self, tmp_path: Path, group: int) -> None:
+        """Two copies, one of them in the last group but one."""
+        absent = np.zeros((30, 2), dtype=bool)
+        absent[[3, 4, group, group + 1], [1, 0, 1, 0]] = True
+        path = self.turned(tmp_path, absent=absent, copies=((3, 1), (group, 1)))
+        with pytest.warns(UserWarning, match="2 row"):
+            data = read_uvtable(path, stokes="I")
+        assert data.meta["n_padding_copy"] == 8
+        assert (~data.mask).sum() == 56 * 4
+
+    def test_the_receiving_groups_own_row_may_be_zero(self, tmp_path: Path) -> None:
+        absent = self.TURNS.copy()
+        absent[14, 0] = True
+        with pytest.warns(UserWarning, match="padwithflags"):
+            data = read_uvtable(self.turned(tmp_path, absent=absent), stokes="I")
+        assert data.meta["n_padding_copy"] == 4
+        assert (~data.mask).sum() == 29 * 4
+
+    def test_an_autocorrelation_group_is_passed_over(self, tmp_path: Path) -> None:
+        pairs = ((1, 2), (1, 3), (2, 2), (2, 3), (2, 4), (3, 4))  # group 14 is (2, 2)
+
+        def change(cube: np.ndarray) -> None:
+            cube[[14, 15], :, :, 1, :, :, :2] = 1.0
+
+        self.untouched(edited(self.turned(tmp_path, pairs=pairs), change))
+
+    def ambiguous(self, tmp_path: Path, kind: str) -> tuple[Path, int]:
+        """A file that cannot be judged, and the samples it holds if nothing is masked."""
+        if kind == "one (u, v)":
+            return self.turned(tmp_path, repeat_uv=(14,)), 31 * 4
+        if kind == "constant, no copy":
+            # One baseline's worth of values: a complete group, then one lacking a window.
+            absent = np.zeros((30, 2), dtype=bool)
+            absent[15, 0] = True
+            path = self.turned(tmp_path, absent=absent, copies=())
+
+            def constant(cube: np.ndarray) -> None:
+                there = cube[..., 2] != 0
+                cube[..., 0][there], cube[..., 1][there] = 1.0, 0.0
+
+            return edited(path, constant), 59 * 4
+
+        def change(cube: np.ndarray) -> None:
+            if kind == "recurs":
+                cube[20, :, :, 1] = cube[15, :, :, 1]
+            elif kind == "recurs in the other window":
+                cube[5, :, :, 0] = cube[15, :, :, 1]
+            elif kind == "recurs, with a NaN":
+                cube[[14, 15], :, :, 1, 0, 0, 0] = np.nan
+                cube[20, :, :, 1] = cube[15, :, :, 1]
+            else:  # visibilities that are all zero
+                cube[[14, 15], :, :, 1, :, :, :2] = 0.0
+
+        samples = 31 * 4 - (2 if kind == "recurs, with a NaN" else 0) * 4
+        return edited(self.turned(tmp_path), change), samples
+
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            "one (u, v)",
+            "constant, no copy",
+            "recurs",
+            "recurs in the other window",
+            "all zero",
+        ],
+    )
+    def test_what_cannot_be_judged_is_the_users_to_decide(self, tmp_path: Path, kind: str) -> None:
+        path, samples = self.ambiguous(tmp_path, kind)
+        for options in ({}, {"padding_copy": "refuse"}):
+            with pytest.raises(UVTableError, match=r"padding_copy='keep'.*padding_copy='mask'"):
+                read_uvtable(path, stokes="I", **options)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            warnings.filterwarnings("ignore", ".*BUNIT")
+            kept = read_uvtable(path, stokes="I", padding_copy="keep")
+        assert (~kept.mask).sum() == samples
+        assert "n_padding_copy" not in kept.meta
+        with pytest.warns(UserWarning, match="padding_copy='mask' masks 1 row"):
+            masked = read_uvtable(path, stokes="I", padding_copy="mask")
+        assert (~masked.mask).sum() == samples - 4
+        assert masked.meta["n_padding_copy"] == 4
+
+    def test_a_nan_does_not_hide_a_recurrence(self, tmp_path: Path) -> None:
+        path, _ = self.ambiguous(tmp_path, "recurs, with a NaN")
+        with pytest.raises(UVTableError, match="padding_copy"):
+            read_uvtable(path, stokes="I")
+
+    def test_an_unknown_choice_and_a_table_are_refused(self, tmp_path: Path) -> None:
+        with pytest.raises(UVTableError, match="padding_copy='drop' is not known"):
+            read_uvtable(self.turned(tmp_path), stokes="I", padding_copy="drop")
+        table = tmp_path / "v.txt"
+        table.write_text("1 2 3 4 5\n")
+        with pytest.raises(UVTableError, match="padding_copy= applies to UVFITS"):
+            read_uvtable(table, uv_unit="m", padding_copy="keep")
 
 
 class TestAntennas:
