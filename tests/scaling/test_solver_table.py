@@ -34,6 +34,12 @@ MAX_GB = 3.0
 NATS_PER_SAMPLE = {"spectrum": 0.0035, "image": 0.01}
 
 
+def test_a_solver_the_table_does_not_know_is_refused(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        solver_table.main(["--solvers", "fourier"])
+    assert "invalid choice" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("shape", solver_table.SHAPES)
 @pytest.mark.parametrize("backend", ["jax", "torch"])
 def test_every_solver_times_the_same_number(

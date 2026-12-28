@@ -1052,7 +1052,7 @@ CPU.
 ### 10.2a Both assemblies of `EquispacedFourierGP` (W8.37)
 
 *W8.37, 2026-12-28, Opus.* §10.2 is W8.7's measurement, when the solver had the direct
-sums alone. This is the whole table again at 10³ to 10⁵ points with its non-uniform FFT
+sums alone. This is the whole table again at 10³ to 10⁶ points with its non-uniform FFT
 beside them (`finufft` 2.6.0, `jax-finufft` 1.4.0, one thread a transform), on the
 same machine and the same shared, noisy terms: **indicative only**, one-minute load 3.7
 to 9.7. `OMP_NUM_THREADS` was 4. Milliseconds unless marked "s"; the best of five. The
@@ -1081,6 +1081,8 @@ another job had disturbed them (19 ms and 1.30 s for the gradient in the first r
 | 10⁵ | `HilbertSpaceGP` | — | 115 | 251 | > 3 GB | > 3 GB | 0.9 / — | 856 / — |
 | 10⁵ | `EquispacedFourierGP` | direct | 86.0 | 95.0 | 135 | 200 | 1.0 / 1.0 | 592 / 1314 |
 | 10⁵ | `EquispacedFourierGP` | nufft | 7.5 | 14.9 | 254 | 581 | 1.1 / 0.9 | 457 / 909 |
+| 10⁶ | `EquispacedFourierGP` | direct | 1.41 s | 1.58 s | > 3 GB | > 3 GB | 2.7 / — | 2246 / — |
+| 10⁶ | `EquispacedFourierGP` | nufft | 78.2 | 143 | > 3 GB | > 3 GB | 2.0 / — | 1017 / — |
 
 **jax, image**
 
@@ -1097,6 +1099,8 @@ another job had disturbed them (19 ms and 1.30 s for the gradient in the first r
 | 99 856 | `HilbertSpaceGP` | — | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — / — | — / — |
 | 99 856 | `EquispacedFourierGP` | direct | 106 | 205 | > 3 GB | > 3 GB | 1.4 / — | 900 / — |
 | 99 856 | `EquispacedFourierGP` | nufft | 31.8 | 83.6 | 691 | 2.90 s | 1.3 / 0.8 | 535 / 2088 |
+| 10⁶ | `EquispacedFourierGP` | direct | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — / — | — / — |
+| 10⁶ | `EquispacedFourierGP` | nufft | 365 | 732 | > 3 GB | > 3 GB | 2.4 / — | 1010 / — |
 
 **torch, spectrum**
 
@@ -1116,6 +1120,8 @@ another job had disturbed them (19 ms and 1.30 s for the gradient in the first r
 | 10⁵ | `HilbertSpaceGP` | — | 159 | 485 | not batchable | not batchable | 741 / — |
 | 10⁵ | `EquispacedFourierGP` | direct | 77.1 | 107 | 222 | 402 | 486 / 685 |
 | 10⁵ | `EquispacedFourierGP` | nufft | 12.8 | 22.5 | 277 | 586 | 347 / 613 |
+| 10⁶ | `EquispacedFourierGP` | direct | 2.58 s | 2.33 s | > 3 GB | > 3 GB | 1871 / — |
+| 10⁶ | `EquispacedFourierGP` | nufft | 208 | 358 | 4.62 s | 10.3 s | 465 / 2610 |
 
 **torch, image**
 
@@ -1132,11 +1138,30 @@ another job had disturbed them (19 ms and 1.30 s for the gradient in the first r
 | 99 856 | `HilbertSpaceGP` | — | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — / — |
 | 99 856 | `EquispacedFourierGP` | direct | 235 | 376 | 3.17 s | 7.22 s | 507 / 1919 |
 | 99 856 | `EquispacedFourierGP` | nufft | 57.1 | 124 | 1.48 s | 4.00 s | 388 / 1291 |
+| 10⁶ | `EquispacedFourierGP` | direct | 3.31 s | 5.34 s | > 3 GB | > 3 GB | 1585 / — |
+| 10⁶ | `EquispacedFourierGP` | nufft | 366 | 728 | 10.0 s | 31.7 s | 496 / 3019 |
+
+The rows at 10⁶ are a third run, the same day, of this solver alone, at a load of 4 to 7;
+§10.2 has the others at that size. The million-pixel image is 1000 × 1000.
+
+**reference** (numpy; it has no gradient and no batch), from the same data, load 7 to 8:
+
+| N | assembly | spectrum: value | peak RSS (MB) | image: value | peak RSS (MB) |
+|---|---|---|---|---|---|
+| 10³ | direct | 11.9 | 116 | 37.0 | 136 |
+| 10³ | nufft | 1.4 | 116 | 41.0 | 139 |
+| 10⁴ | direct | 98.6 | 162 | 144 | 141 |
+| 10⁴ | nufft | 2.7 | 117 | 47.7 | 140 |
+| 10⁵ | direct | 914 | 609 | 913 | 408 |
+| 10⁵ | nufft | 19.3 | 124 | 86.5 | 145 |
+| 10⁶ | direct | > 3 GB | > 3 GB | 8.37 s | 2806 |
+| 10⁶ | nufft | 249 | 215 | 582 | 218 |
 
 What it says:
 
 1. **One evaluation: the transform wins from 10⁴ points up in every cell**, by 1.6 to
-   3.5 times for a gradient at 10⁴ and 2.5 to 6.4 at 10⁵. At 10³ it wins or is level on
+   3.5 times for a gradient at 10⁴, 2.5 to 6.4 at 10⁵ and 6.5 to 11 at 10⁶, where its
+   memory is also a half to a quarter of the direct sums'. At 10³ it wins or is level on
    jax and loses on torch, whose eager wrapper has more overhead. That is what
    `ASSEMBLY_THRESHOLD = 10 000` rests on, provisionally.
 2. **A batch of 32 on one axis: the direct sums win everywhere**, by 1.5 to 2.9 times
