@@ -1349,7 +1349,11 @@ class Dataset:
             )
         if _masks_equal(self._effective_mask, current):
             return predicted
-        return predicted.with_values(predicted.values, mask=self._effective_mask)
+        # The effective mask is flat; a gridded container wants it on its axes.
+        mask = self._effective_mask
+        if mask is not None:
+            mask = mask.reshape(np.shape(predicted.values))
+        return predicted.with_values(predicted.values, mask=mask)
 
     def log_likelihood(
         self, result: ModelResult, values: Mapping[str, Value] | ArrayLike | None = None
