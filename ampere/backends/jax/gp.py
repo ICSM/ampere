@@ -1028,7 +1028,7 @@ class QuasisepGP(GPSolver):
     Notes
     -----
     **``dataclasses.replace`` does not carry ``device`` or ``provider`` over.**
-    Both are ``InitVar``\ s, so a copy made with it takes the defaults (the
+    Each is an ``InitVar``, so a copy made with it takes the defaults (the
     CPU, ``"auto"``) whatever the original was built with; pass both again,
     ``dataclasses.replace(solver, jitter=..., device=..., provider=...)``.
 
