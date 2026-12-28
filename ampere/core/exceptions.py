@@ -394,13 +394,17 @@ class OptionalDependencyError(AmpereError, ImportError):
 
     Attributes
     ----------
-    package, extra, context, install_command
-        As above; kept as attributes so tests and tooling can assert on the
-        cause without parsing the message.
-    args
-        ``(package, extra, context, install_command)``, the arguments that
-        reconstruct the exception, so that it survives pickling and copying.
-        The message is ``str(err)``.
+    package
+        As above; this and the three below are kept as attributes so tests and
+        tooling can assert on the cause without parsing the message.
+    extra
+        As above.
+    context
+        As above.
+    install_command
+        As above. The inherited ``args`` holds these four in the constructor's
+        order, so that the exception survives pickling and copying; the message
+        is ``str(err)``.
 
     Examples
     --------
