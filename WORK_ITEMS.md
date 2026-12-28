@@ -5647,7 +5647,25 @@ intended to REPLACE the current direct-sum assembly with non-uniform FFTs
 on all backends** (reference, torch, jax). The direct sums survive as the
 tests' oracle, and as a small-N path only if the benchmark shows them
 faster there; where the text below says "kept and selectable", read it
-under this ruling. **The record's gap:** Peter recalls deciding in an earlier discussion that
+under this ruling. **Ruled 2026-12-28 (Peter) on stage 1's five questions** (the report:
+`/tmp/claude-1000/w8.37/REPORT.md`; its findings are in the handoff).
+**(1) The libraries:** `finufft` as a CORE dependency (his "either c or
+a; c definitely if the EFGP is available on the native backend ... C might
+be better overall" — the solver is on all three backends, so (c)), and
+`jax-finufft` in the existing `jax` extra except on Windows, where no
+wheel exists and the direct sums remain. **(2) Torch:** our own wrapper
+over `finufft`/`cufinufft` for now (`pytorch-finufft` returns silently
+wrong second derivatives and is dormant), the door left open to that
+package if its Hessian is fixed; a bug report is drafted for upstream and
+posted only on his word. **(3) Hashing:** the path and the tolerance stay
+OUT of the hash; the tolerance is fixed at 1e-12 and nothing looser than
+1e-9 is accepted; path, tolerance, library and version go in
+`provenance_config()`. **(4) Scope:** the type-2 quantities (conditional
+mean and variance, leave-one-out, the latent draw) are in this item.
+**(5) jax on the GPU:** `jax-finufft` is built from source on the cluster
+for the benchmark, and what users get is decided from the numbers. These
+settle the matching "questions the record does not settle" below; the
+exact Cholesky log-determinant stays. **The record's gap:** Peter recalls deciding in an earlier discussion that
 `finufft` is the way to implement an EFGP; nothing in the plan, the items
 or the handoff recorded it, W5.6's prototype assembled by direct sums, and
 W8.7's item said only "by FFT". The decision-log row of 2026-12-28 now
