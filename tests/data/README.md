@@ -138,3 +138,23 @@ citations of Rodrigo et al. (2012, 2020, 2024):
 funded by MCIN/AEI/10.13039/501100011033/ through grant PID2023-146210NB-I00.*
 VizieR asks that the service and the catalogues used be cited (Ochsenbein, Bauer
 & Marcout 2000, *A&AS* 143, 23).
+
+## `spec-0266-51602-0001.fits`
+
+| | |
+|---|---|
+| What | The Sloan Digital Sky Survey DR17 optical spectrum of one object, plate 266, MJD 51602, fibre 1, in the "lite" per-object form: the primary header, the `COADD` table (3835 rows; `flux` in 1e-17 erg/s/cm²/Å, `loglam`, `ivar`, `and_mask`, `or_mask`, `wdisp`, `sky`, `model`), `SPECOBJ` and `SPZLINE`. 14 pixels have a non-zero `and_mask`; none has `ivar` = 0. |
+| Size | 172 800 bytes, as served: not reduced or rewritten |
+| SHA-256 | `2cc165705a3eddbd68bc3daca83fdea2fbec0aab3708fea26284c137230fbf42` |
+| URL | <https://data.sdss.org/sas/dr17/sdss/spectro/redux/26/spectra/lite/0266/spec-0266-51602-0001.fits> |
+| Fetched | 2026-12-28 |
+| Read by | `tests/spectroscopy/test_specutils.py` (W8.11) |
+
+**Redistribution basis.** SDSS data releases are public: DR17 is served without
+authentication by the SDSS Science Archive Server, and SDSS publishes its
+releases for general use, asking that publications carry its acknowledgement
+(<https://www.sdss.org/collaboration/citing-sdss/>). That page's wording was not
+fetched when the file was added, so the basis is to be confirmed at review.
+
+**Verifying.** `sha256sum tests/data/spec-0266-51602-0001.fits` must print the
+checksum above; the test checks it too.
