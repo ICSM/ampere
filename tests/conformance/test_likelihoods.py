@@ -1829,17 +1829,42 @@ BOUNDARY_FACTOR = 2.0
 UV_BOUNDARY_FACTOR = 3.0
 
 
-def hilbert_likelihood(
+#: The reduced-rank spectral solvers (*W8.7* added the second). Every row of
+#: :class:`TestApproximateSolverConvergence` holds both, because both are held
+#: to the same claim: a rank-``m`` covariance that converges to the kernel's.
+SPECTRAL_KINDS: tuple[SolverKind, ...] = (SolverKind.HILBERT, SolverKind.FOURIER)
+
+
+def counts_for(kind: SolverKind, basis_size: Any) -> Any:
+    """*basis_size* as *kind* declares the same frequency reach.
+
+    ``HilbertSpaceGP``'s ``m`` members run to ``pi m / (2 L)`` and
+    ``EquispacedFourierGP``'s ``2 M + 1`` grid points to ``pi M / L``, so an even
+    ``m`` is matched by ``m + 1`` — which is also the odd count a grid
+    symmetric about zero needs.
+    """
+    if kind is not SolverKind.FOURIER:
+        return basis_size
+    if isinstance(basis_size, tuple):
+        return tuple(count + 1 for count in basis_size)
+    return basis_size + 1
+
+
+def spectral_likelihood(
     backend: ConformanceBackend,
     covariance: CovarianceSpec = MATERN32,
     *,
+    kind: SolverKind,
     basis_size: Any = 32,
     boundary_factor: float = BOUNDARY_FACTOR,
     family: Any = None,
 ) -> Likelihood:
-    """A likelihood over *backend*'s kernel and its reduced-rank solver."""
+    """A likelihood over *backend*'s kernel and its reduced-rank solver of this *kind*.
+
+    *basis_size* is in ``HilbertSpaceGP``'s terms; :func:`counts_for` translates.
+    """
     solver = backend.gp_solver(
-        SolverKind.HILBERT, basis_size=basis_size, boundary_factor=boundary_factor
+        kind, basis_size=counts_for(kind, basis_size), boundary_factor=boundary_factor
     )
     noise = GaussianProcessNoise(backend.kernel(covariance), solver)
     return Likelihood(GaussianFamily() if family is None else family, noise)
@@ -1886,8 +1911,11 @@ def converges(
     )
 
 
+@pytest.mark.parametrize("kind", SPECTRAL_KINDS, ids=str)
 class TestApproximateSolverConvergence:
-    """``HilbertSpaceGP``↔``DenseGP``: the convergence rows W5.4 adds.
+    """``HilbertSpaceGP`` and ``EquispacedFourierGP``↔``DenseGP``: convergence.
+
+    Added at W5.4 for the first and run for the second since W8.7.
 
     ``horizon_notes.md`` §2 asked what a conformance row can assert about an
     ``EXACT = False`` solver, given that the battery compares the exact ones
@@ -1904,38 +1932,46 @@ class TestApproximateSolverConvergence:
     members converge to the wrong process just as happily as to the right one.
     """
 
-    def _skip_unless_available(self, backend: ConformanceBackend) -> None:
-        if SolverKind.HILBERT not in backend.capabilities.solvers:
+    def _skip_unless_available(self, backend: ConformanceBackend, kind: SolverKind) -> None:
+        if kind not in backend.capabilities.solvers:
             pytest.skip(
-                f"backend {backend.name!r} declares no reduced-rank spectral solver. Supply one "
-                f"and add SolverKind.HILBERT to its capabilities; these rows then compare it "
+                f"backend {backend.name!r} declares no {kind} solver. Supply one "
+                f"and add it to its capabilities; these rows then compare it "
                 f"against DenseGP at a sequence of basis sizes under the approximation "
                 f"tolerance class."
             )
 
-    def test_the_solver_declares_itself_approximate(self, backend: ConformanceBackend) -> None:
+    def test_the_solver_declares_itself_approximate(
+        self, backend: ConformanceBackend, kind: SolverKind
+    ) -> None:
         """The declaration the rest of this class relies on, on every column."""
-        self._skip_unless_available(backend)
-        solver = backend.gp_solver(SolverKind.HILBERT, basis_size=32)
-        assert solver.NAME == "HilbertSpaceGP"
+        self._skip_unless_available(backend, kind)
+        solver = backend.gp_solver(kind, basis_size=counts_for(kind, 32))
+        names = {
+            SolverKind.HILBERT: "HilbertSpaceGP",
+            SolverKind.FOURIER: "EquispacedFourierGP",
+        }
+        assert solver.NAME == names[kind]
         assert not solver.EXACT
         assert solver.IMPLEMENTED
         assert solver.STACKED_RESIDUALS
         # The approximation is visible in the run's attrs, per fold-in 10.
         config = solver.provenance_config()
-        assert config["basis_size"] == [32]
+        assert config["basis_size"] == [counts_for(kind, 32)]
         assert config["boundary_factor"] == pytest.approx(2.0)
 
     def test_the_marginal_likelihood_converges_to_the_dense_one(
-        self, backend: ConformanceBackend, tolerances: Tolerances
+        self, backend: ConformanceBackend, kind: SolverKind, tolerances: Tolerances
     ) -> None:
         """The headline row: ``log p`` against ``DenseGP``'s, at four basis sizes."""
-        self._skip_unless_available(backend)
+        self._skip_unless_available(backend, kind)
         predicted, observed = spectra()
         exact = gp_likelihood(backend, MATERN32, SolverKind.DENSE).log_prob(predicted, observed)
         errors = [
             abs(
-                hilbert_likelihood(backend, MATERN32, basis_size=size).log_prob(predicted, observed)
+                spectral_likelihood(backend, MATERN32, kind=kind, basis_size=size).log_prob(
+                    predicted, observed
+                )
                 - exact
             )
             for size in BASIS_SIZES
@@ -1965,6 +2001,7 @@ class TestApproximateSolverConvergence:
     def test_every_family_with_a_spectral_density_converges(
         self,
         backend: ConformanceBackend,
+        kind: SolverKind,
         tolerances: Tolerances,
         spec: CovarianceSpec,
         final: float | None,
@@ -1986,12 +2023,14 @@ class TestApproximateSolverConvergence:
         that hid it behind the same number as the smooth families would be
         asserting something untrue about the method.
         """
-        self._skip_unless_available(backend)
+        self._skip_unless_available(backend, kind)
         predicted, observed = spectra()
         exact = gp_likelihood(backend, spec, SolverKind.DENSE).log_prob(predicted, observed)
         errors = [
             abs(
-                hilbert_likelihood(backend, spec, basis_size=size).log_prob(predicted, observed)
+                spectral_likelihood(backend, spec, kind=kind, basis_size=size).log_prob(
+                    predicted, observed
+                )
                 - exact
             )
             for size in BASIS_SIZES
@@ -1999,10 +2038,10 @@ class TestApproximateSolverConvergence:
         converges(errors, BASIS_SIZES, tolerances, final=final)
 
     def test_the_conditioned_moments_converge(
-        self, backend: ConformanceBackend, tolerances: Tolerances
+        self, backend: ConformanceBackend, kind: SolverKind, tolerances: Tolerances
     ) -> None:
         """§4.8's localisation diagnostic must converge too, on and off the grid."""
-        self._skip_unless_available(backend)
+        self._skip_unless_available(backend, kind)
         predicted, observed = spectra()
         expected = gp_likelihood(backend, MATERN32, SolverKind.DENSE).conditional(
             predicted, observed
@@ -2010,7 +2049,7 @@ class TestApproximateSolverConvergence:
         means: list[float] = []
         variances: list[float] = []
         for size in BASIS_SIZES:
-            got = hilbert_likelihood(backend, MATERN32, basis_size=size).conditional(
+            got = spectral_likelihood(backend, MATERN32, kind=kind, basis_size=size).conditional(
                 predicted, observed
             )
             means.append(float(np.max(np.abs(np.asarray(got.mean) - np.asarray(expected.mean)))))
@@ -2022,13 +2061,13 @@ class TestApproximateSolverConvergence:
         # And the posterior variance is a variance at every basis size, which
         # a subtracted quadratic form would not guarantee near the boundary.
         for size in BASIS_SIZES:
-            got = hilbert_likelihood(backend, MATERN32, basis_size=size).conditional(
+            got = spectral_likelihood(backend, MATERN32, kind=kind, basis_size=size).conditional(
                 predicted, observed
             )
             assert np.all(np.asarray(got.variance) >= 0.0)
 
     def test_the_leave_one_out_terms_converge_rather_than_refusing(
-        self, backend: ConformanceBackend, tolerances: Tolerances
+        self, backend: ConformanceBackend, kind: SolverKind, tolerances: Tolerances
     ) -> None:
         """W5.4 allowed a refusal and did not need one: Woodbury gives ``A_ii``.
 
@@ -2037,22 +2076,22 @@ class TestApproximateSolverConvergence:
         over. A reduced-rank representation has one in closed form, so these
         terms exist and converge with everything else.
         """
-        self._skip_unless_available(backend)
+        self._skip_unless_available(backend, kind)
         predicted, observed = spectra()
         expected = gp_likelihood(backend, MATERN32, SolverKind.DENSE).pointwise_log_prob(
             predicted, observed
         )
         errors: list[float] = []
         for size in BASIS_SIZES:
-            got = hilbert_likelihood(backend, MATERN32, basis_size=size).pointwise_log_prob(
-                predicted, observed
-            )
+            got = spectral_likelihood(
+                backend, MATERN32, kind=kind, basis_size=size
+            ).pointwise_log_prob(predicted, observed)
             assert got.shape == expected.shape
             errors.append(float(np.max(np.abs(got - expected))))
         converges(errors, BASIS_SIZES, tolerances)
 
     def test_the_tensor_product_basis_converges_on_a_visibility_set(
-        self, backend: ConformanceBackend, tolerances: Tolerances
+        self, backend: ConformanceBackend, kind: SolverKind, tolerances: Tolerances
     ) -> None:
         """The 2-D row, on W4.2's ``(u, v)`` fixture — where ``QuasisepGP`` cannot go.
 
@@ -2063,7 +2102,7 @@ class TestApproximateSolverConvergence:
         is the square of the per-axis count — which is why a spectral method
         is a low-dimension method and why this row's counts are small.
         """
-        self._skip_unless_available(backend)
+        self._skip_unless_available(backend, kind)
         if not backend.capabilities.complex_models:
             pytest.skip(f"backend {backend.name!r} declares no complex models")
         predicted, observed = visibility_pair()
@@ -2072,9 +2111,10 @@ class TestApproximateSolverConvergence:
         )
         errors = [
             abs(
-                hilbert_likelihood(
+                spectral_likelihood(
                     backend,
                     UV_SPEC,
+                    kind=kind,
                     basis_size=(size, size),
                     boundary_factor=UV_BOUNDARY_FACTOR,
                     family=ComplexGaussianFamily(),
@@ -2086,7 +2126,7 @@ class TestApproximateSolverConvergence:
         converges(errors, UV_BASIS_SIZES, tolerances, final=UV_FINAL)
 
     def test_the_latent_block_is_the_basis_size_and_one_whitening_serves_both_paths(
-        self, backend: ConformanceBackend, tolerances: Tolerances
+        self, backend: ConformanceBackend, kind: SolverKind, tolerances: Tolerances
     ) -> None:
         """W5.4's ruling on ``inference.md`` §17.4, asserted rather than asserted about.
 
@@ -2100,10 +2140,11 @@ class TestApproximateSolverConvergence:
         and the latent-GP path agreeing *means*, written so that a solver
         whose two paths had drifted apart could not pass it.
         """
-        self._skip_unless_available(backend)
+        self._skip_unless_available(backend, kind)
         predicted, observed = spectra()
-        size = 24
-        likelihood = hilbert_likelihood(backend, MATERN32, basis_size=size)
+        basis_size = 24
+        size = counts_for(kind, basis_size)
+        likelihood = spectral_likelihood(backend, MATERN32, kind=kind, basis_size=basis_size)
         noise = likelihood.noise
         assert isinstance(noise, GaussianProcessNoise)
         assert noise.solver.latent_size(noise.kernel, observed.n_samples) == size
@@ -2111,8 +2152,8 @@ class TestApproximateSolverConvergence:
         # path: a Gaussian under a GP marginalises analytically and declares no
         # latent values at all, which is §9's table rather than anything to do
         # with this solver. Poisson + GP is the latent shape.
-        latent = hilbert_likelihood(
-            backend, MATERN32, basis_size=size, family=family_named("poisson")()
+        latent = spectral_likelihood(
+            backend, MATERN32, kind=kind, basis_size=basis_size, family=family_named("poisson")()
         )
         assert latent.marginalisation is Marginalisation.LATENT
         declaration = latent.latent_declaration(observed.n_samples)
@@ -2143,7 +2184,7 @@ class TestApproximateSolverConvergence:
         )
 
     def test_a_kernel_with_no_spectral_density_is_refused_by_name(
-        self, backend: ConformanceBackend
+        self, backend: ConformanceBackend, kind: SolverKind
     ) -> None:
         """The declared-slot discipline, one level down from ``QuasisepGP``'s.
 
@@ -2152,7 +2193,7 @@ class TestApproximateSolverConvergence:
         has to name the *node* rather than the leaf, and this row is what says
         so on every column.
         """
-        self._skip_unless_available(backend)
+        self._skip_unless_available(backend, kind)
         product = CovarianceSpec(
             KernelFamily.PRODUCT,
             terms=(
@@ -2165,7 +2206,7 @@ class TestApproximateSolverConvergence:
             (product, "Product"),
             (CovarianceSpec(KernelFamily.ROTATION, AMPLITUDE, LENGTH_SCALE), "RotationTerm"),
         ):
-            likelihood = hilbert_likelihood(backend, spec)
+            likelihood = spectral_likelihood(backend, spec, kind=kind)
             with pytest.raises(LikelihoodError) as refusal:
                 likelihood.noise.check_compatible(likelihood.family, observed)
             message = str(refusal.value)
@@ -2174,7 +2215,7 @@ class TestApproximateSolverConvergence:
             assert "DenseGP" in message
 
     def test_a_basis_size_of_the_wrong_rank_is_refused_at_composition(
-        self, backend: ConformanceBackend
+        self, backend: ConformanceBackend, kind: SolverKind
     ) -> None:
         """One count per selected axis, checked against the container, not the arithmetic.
 
@@ -2183,9 +2224,158 @@ class TestApproximateSolverConvergence:
         container would be discovered as a matrix-shape error inside a solve
         after a sampler had already been built around the wrong dimension.
         """
-        self._skip_unless_available(backend)
+        self._skip_unless_available(backend, kind)
         _, observed = spectra()
-        likelihood = hilbert_likelihood(backend, MATERN32, basis_size=(8, 8))
+        likelihood = spectral_likelihood(backend, MATERN32, kind=kind, basis_size=(8, 8))
         with pytest.raises(LikelihoodError) as refusal:
             likelihood.noise.check_compatible(likelihood.family, observed)
         assert "tensor product" in str(refusal.value)
+
+
+# ---------------------------------------------------------------------------
+# The two shapes a large-N solver is for (W8.7)
+# ---------------------------------------------------------------------------
+
+#: A spectrum sixteen length scales long, irregularly sampled. Long enough that
+#: the boundary is a small part of it, small enough for the dense oracle.
+LONG_SPECTRUM_SIZE = 240
+#: A 14 x 14 image two length scales across, in the plane's own coordinate. Its
+#: kernel is Matérn-5/2, as a PSF-smoothed field is, and its box is three data
+#: half-ranges, as the 2-D row above: at a factor of two ``HilbertSpaceGP``'s error
+#: stops falling at half a nat, which is its boundary and not its basis
+#: (:func:`test_the_hilbert_space_floor_falls_with_the_box_and_not_the_basis`).
+IMAGE_SIDE = 14
+
+LONG_SPECTRUM_SWEEP: tuple[int, ...] = (32, 64, 128, 256)
+IMAGE_SWEEP: tuple[int, ...] = (6, 12, 24)
+
+
+def large_n_problem(shape: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, CovarianceSpec]:
+    """``(coordinates, residual, variance, kernel)`` for one of the two shapes.
+
+    The residual is a fixed smooth structure plus seeded noise rather than a
+    draw from the kernel, and the uncertainties are unequal.
+    """
+    rng = np.random.default_rng(20261227)
+    if shape == "spectrum":
+        points = np.sort(rng.uniform(0.0, 16.0, LONG_SPECTRUM_SIZE))[:, None]
+        structure = 0.4 * np.sin(points[:, 0]) * np.exp(-0.05 * points[:, 0])
+    else:
+        side = np.linspace(-1.0, 1.0, IMAGE_SIDE)
+        points = np.stack([axis.ravel() for axis in np.meshgrid(side, side)], axis=-1)
+        structure = 0.4 * np.cos(2.0 * points[:, 0]) * np.sin(1.5 * points[:, 1])
+    level, family = (
+        (0.1, KernelFamily.MATERN32) if shape == "spectrum" else (0.2, KernelFamily.MATERN52)
+    )
+    sigma = level * rng.uniform(0.7, 1.4, points.shape[0])
+    residual = structure + sigma * rng.normal(size=points.shape[0])
+    return points, residual, sigma**2, CovarianceSpec(family, 0.4, 1.0)
+
+
+@pytest.mark.parametrize(
+    ("shape", "sweep"),
+    [("spectrum", LONG_SPECTRUM_SWEEP), ("image", IMAGE_SWEEP)],
+    ids=["long-spectrum", "image"],
+)
+class TestLargeNSolverAgreement:
+    """Every solver that could serve a shape, on that shape, against ``DenseGP``.
+
+    The solver table (``docs/source/solvers.rst``) compares these strategies by
+    speed; a speed comparison means something only if they answer one question,
+    which is what these rows hold — each approximate one inside its envelope,
+    and the two of them against each other.
+    """
+
+    def test_each_spectral_solver_converges_to_the_dense_answer(
+        self,
+        backend: ConformanceBackend,
+        tolerances: Tolerances,
+        shape: str,
+        sweep: tuple[int, ...],
+    ) -> None:
+        points, residual, variance, spec = large_n_problem(shape)
+        kernel = backend.kernel(spec)
+        arguments = (kernel, points, residual, variance, kernel.resolve({}))
+        dense = backend.gp_solver(SolverKind.DENSE)
+        exact = dense.log_marginal_likelihood(*arguments)
+        exact_mean = np.asarray(dense.condition(*arguments).mean)
+        finest: dict[SolverKind, float] = {}
+        for kind in SPECTRAL_KINDS:
+            if kind not in backend.capabilities.solvers:
+                continue
+            values: list[float] = []
+            means: list[float] = []
+            for size in sweep:
+                solver = backend.gp_solver(
+                    kind,
+                    basis_size=counts_for(kind, size if shape == "spectrum" else (size, size)),
+                    boundary_factor=BOUNDARY_FACTOR if shape == "spectrum" else UV_BOUNDARY_FACTOR,
+                )
+                values.append(abs(solver.log_marginal_likelihood(*arguments) - exact))
+                mean = np.asarray(solver.condition(*arguments).mean)
+                means.append(float(np.max(np.abs(mean - exact_mean))))
+                finest[kind] = solver.log_marginal_likelihood(*arguments)
+            converges(values, sweep, tolerances)
+            converges(means, sweep, tolerances)
+        if not finest:
+            pytest.skip(f"backend {backend.name!r} declares no reduced-rank spectral solver.")
+        # Two different quadratures of one integral, so where both are close to
+        # the exact answer they are close to each other.
+        assert max(finest.values()) - min(finest.values()) <= tolerances.approximation_final
+
+    def test_the_quasiseparable_solver_is_exact_on_the_long_spectrum(
+        self,
+        backend: ConformanceBackend,
+        tolerances: Tolerances,
+        shape: str,
+        sweep: tuple[int, ...],
+    ) -> None:
+        """The exact column of the same table; an image has no ordering for it to use."""
+        if shape != "spectrum" or SolverKind.QUASISEP not in backend.capabilities.solvers:
+            pytest.skip("a quasiseparable solve needs one ordered axis and a backend that has it.")
+        points, residual, variance, spec = large_n_problem(shape)
+        kernel = backend.kernel(spec)
+        arguments = (kernel, points, residual, variance, kernel.resolve({}))
+        exact = backend.gp_solver(SolverKind.DENSE).log_marginal_likelihood(*arguments)
+        got = backend.gp_solver(SolverKind.QUASISEP).log_marginal_likelihood(*arguments)
+        assert got == pytest.approx(exact, rel=tolerances.cross_solver)
+
+
+def test_the_hilbert_space_floor_falls_with_the_box_and_not_the_basis(
+    backend: ConformanceBackend,
+) -> None:
+    """The limit the image scenario above steps round, held where it bites.
+
+    The scenario as first written: Matérn-3/2 with half the noise the image row
+    has now, its length scale **equal to the data's half-extent**, in the default
+    box of two half-extents. Both solvers miss ``approximation_final`` there at 24
+    members per axis, for different reasons. ``EquispacedFourierGP`` is still
+    converging (0.19 nat at 24 per axis, 0.10 at 36, 0.07 at 48).
+    ``HilbertSpaceGP`` is on a floor (0.65, 0.56, 0.52): its eigenfunctions vanish
+    at the walls, and a process with so long a length scale reaches them. More
+    basis members buy next to nothing there; a wider box does (0.18 at 36 per axis
+    and three half-extents, 0.11 at 48).
+    """
+    if SolverKind.HILBERT not in backend.capabilities.solvers:
+        pytest.skip(f"backend {backend.name!r} declares no HilbertSpaceGP.")
+    points, _, _, _ = large_n_problem("image")
+    rng = np.random.default_rng(20261227)
+    sigma = 0.1 * rng.uniform(0.7, 1.4, points.shape[0])
+    structure = 0.4 * np.cos(2.0 * points[:, 0]) * np.sin(1.5 * points[:, 1])
+    residual = structure + sigma * rng.normal(size=points.shape[0])
+    kernel = backend.kernel(CovarianceSpec(KernelFamily.MATERN32, 0.4, 1.0))
+    arguments = (kernel, points, residual, sigma**2, kernel.resolve({}))
+    exact = backend.gp_solver(SolverKind.DENSE).log_marginal_likelihood(*arguments)
+
+    def error(kind: SolverKind, size: int, boundary_factor: float) -> float:
+        solver = backend.gp_solver(
+            kind, basis_size=counts_for(kind, (size, size)), boundary_factor=boundary_factor
+        )
+        return abs(solver.log_marginal_likelihood(*arguments) - exact)
+
+    # More than twice the members in all, and still above 0.45 nat.
+    assert error(SolverKind.HILBERT, 24, BOUNDARY_FACTOR) > 0.45
+    assert error(SolverKind.HILBERT, 36, BOUNDARY_FACTOR) > 0.45
+    assert error(SolverKind.HILBERT, 36, UV_BOUNDARY_FACTOR) < 0.25
+    if SolverKind.FOURIER in backend.capabilities.solvers:
+        assert error(SolverKind.FOURIER, 36, BOUNDARY_FACTOR) < 0.15

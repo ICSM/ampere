@@ -99,7 +99,8 @@ Vehtari's regularised horseshoe is declarable today and which is not, and
 (``likelihoods.md`` §14) as the point of comparison M2 needs, but it
 declares ``QUASISEPARABLE = False``: infinitely smooth, so no polynomial
 generator represents it exactly, and it composes on :class:`~ampere.core.DenseGP`
-only — or, since **W5.4**, on :class:`~ampere.core.HilbertSpaceGP`.
+only — or on one of the two reduced-rank solvers, :class:`~ampere.core.HilbertSpaceGP`
+and :class:`~ampere.core.EquispacedFourierGP` (:doc:`solvers`).
 
 Every stationary family above has a second representation too: its **power
 spectral density**, :meth:`~ampere.core.Kernel.spectral_density`, which is

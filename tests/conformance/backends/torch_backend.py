@@ -81,6 +81,7 @@ from ampere.backends.torch import (
     UniformDisc,
     UniformDiscVisibilities,
     DenseGP,
+    EquispacedFourierGP,
     HilbertSpaceGP,
     FixedCovarianceNoise,
     GaussianProcessNoise,
@@ -539,7 +540,9 @@ class TorchBackend:
         # ``test_image.py`` runs on this column instead of skipping.
         image=True,
         # Both, since W2.4 slice 2: see the module docstring.
-        solvers=frozenset({SolverKind.DENSE, SolverKind.QUASISEP, SolverKind.HILBERT}),
+        solvers=frozenset(
+            {SolverKind.DENSE, SolverKind.QUASISEP, SolverKind.HILBERT, SolverKind.FOURIER}
+        ),
         # **W7.9**: the inheriting line-integration twin.
         line_fluxes=True,
         foreign=True,  # W8.0
@@ -575,6 +578,8 @@ class TorchBackend:
             return DenseGP()
         if kind is SolverKind.HILBERT:
             return HilbertSpaceGP(basis_size=basis_size, boundary_factor=boundary_factor)
+        if kind is SolverKind.FOURIER:
+            return EquispacedFourierGP(basis_size=basis_size, boundary_factor=boundary_factor)
         return QuasisepGP()
 
     def independent_noise(self) -> NoiseModel:

@@ -27,6 +27,7 @@ form exists, it is used instead.
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import astropy.constants as const
 import astropy.units as u
@@ -44,6 +45,7 @@ from ampere.backends.torch import (
     BlackBody,
     CalibrationScale,
     DenseGP,
+    EquispacedFourierGP,
     HilbertSpaceGP,
     LSFConvolution,
     ModifiedBlackBody,
@@ -62,6 +64,9 @@ from ampere.backends.torch import (
 )
 from ampere.core import (
     DenseGP as CoreDenseGP,
+)
+from ampere.core import (
+    EquispacedFourierGP as CoreEquispacedFourierGP,
 )
 from ampere.core import (
     HilbertSpaceGP as CoreHilbertSpaceGP,
@@ -716,6 +721,276 @@ class TestHilbertSpaceGP:
         ]
         assert HilbertSpaceGP().provenance_config()["basis_size"] == [32]
         assert "dtype" in HilbertSpaceGP().provenance_config()
+
+
+class TestEquispacedFourierGP:
+    """W8.7's native twin of the equispaced-Fourier solver.
+
+    The conformance battery states the convergence claim on every column. What
+    is asserted here is what belongs to this backend: that the real-arithmetic
+    normal equations give the reference's complex ones' numbers in one, two and
+    three axes, that the hyperparameters and the noise carry a gradient, and
+    that a batch is the loop.
+    """
+
+    @staticmethod
+    def _case(axes: int) -> tuple[Any, tuple[Any, ...], tuple[Any, ...]]:
+        """``(basis_size, native arguments, reference arguments)`` in *axes* dimensions."""
+        rng = np.random.default_rng(20261227 + axes)
+        points = rng.uniform(-1.0, 3.0, (90, axes))
+        residual = rng.normal(0.0, 0.3, 90)
+        shared = (points, residual, rng.uniform(0.02, 0.06, 90))
+        counts = {1: 33, 2: (9, 7), 3: (5, 3, 7)}[axes]
+        native, reference = TorchMatern32(0.7, 1.3), Matern32(0.7, 1.3)
+        return (
+            counts,
+            (native, *shared, native.resolve(None)),
+            (reference, *shared, reference.resolve(None)),
+        )
+
+    @pytest.mark.parametrize(
+        ("axes", "jitter"), [(1, 0.0), (2, 0.0), (3, 0.0), (1, 0.05), (2, 0.05)]
+    )
+    def test_every_quantity_agrees_with_the_reference_solver(
+        self, axes: int, jitter: float
+    ) -> None:
+        """A jitter as large as the noise, so that dropping it cannot pass."""
+        counts, native, reference = self._case(axes)
+        solver = EquispacedFourierGP(basis_size=counts, jitter=jitter)
+        core = CoreEquispacedFourierGP(basis_size=counts, jitter=jitter)
+        assert solver.log_marginal_likelihood(*native) == pytest.approx(
+            core.log_marginal_likelihood(*reference), abs=1e-9
+        )
+        assert solver.conditional_loo(*native) == pytest.approx(
+            core.conditional_loo(*reference), abs=1e-9
+        )
+        for at in (None, np.random.default_rng(3).uniform(-1.0, 3.0, (17, axes))):
+            got, expected = solver.condition(*native, at=at), core.condition(*reference, at=at)
+            assert got.mean == pytest.approx(expected.mean, abs=1e-9)
+            assert got.variance == pytest.approx(expected.variance, abs=1e-9)
+        # One whitened vector is one draw, whichever backend whitens it.
+        whitened = np.random.default_rng(4).normal(size=solver.latent_size(native[0], 90))
+        assert solver.latent_transform(native[0], native[1], whitened, native[4]) == pytest.approx(
+            core.latent_transform(reference[0], reference[1], whitened, reference[4]), abs=1e-9
+        )
+
+    def test_a_block_of_residuals_agrees_with_the_reference_solver(self) -> None:
+        """``STACKED_RESIDUALS``: the circular complex GP's two columns."""
+        counts, native, reference = self._case(2)
+        block = np.random.default_rng(8).normal(0.0, 0.3, (90, 2))
+        native, reference = (
+            (call[0], call[1], block, call[3], call[4]) for call in (native, reference)
+        )
+        solver = EquispacedFourierGP(basis_size=counts)
+        core = CoreEquispacedFourierGP(basis_size=counts)
+        assert solver.log_marginal_likelihood(*native) == pytest.approx(
+            core.log_marginal_likelihood(*reference), abs=1e-9
+        )
+        assert solver.conditional_loo(*native) == pytest.approx(
+            core.conditional_loo(*reference), abs=1e-9
+        )
+        assert solver.condition(*native).mean == pytest.approx(
+            core.condition(*reference).mean, abs=1e-9
+        )
+
+    def test_the_whitening_refuses_a_block_of_the_wrong_size(self) -> None:
+        from ampere.core.exceptions import LikelihoodError
+
+        _, native, _ = self._case(1)
+        with pytest.raises(LikelihoodError, match="grid size m, not the sample count"):
+            EquispacedFourierGP(basis_size=33).latent_transform(
+                native[0], native[1], np.zeros(90), native[4]
+            )
+
+    @pytest.mark.parametrize("axes", [1, 2])
+    def test_the_gradient_is_the_central_difference_of_the_reference(self, axes: int) -> None:
+        """Amplitude, length scale and a noise scale, singly and as a batch.
+
+        Against finite differences of the *reference* solver, so that a native
+        gradient is never compared with another native quantity. The noise
+        scale is the one that reaches the Toeplitz generator itself.
+        """
+        counts, native, _ = self._case(axes)
+        kernel, points, residual, variance, _ = native
+        solver = EquispacedFourierGP(basis_size=counts)
+        core = CoreEquispacedFourierGP(basis_size=counts)
+
+        def density(theta: Any) -> Any:
+            return solver.log_marginal_likelihood_native(
+                kernel,
+                points,
+                residual,
+                tensor(variance) * theta[2],
+                {"amplitude": theta[0], "length_scale": theta[1]},
+            )
+
+        def exact(theta: np.ndarray) -> float:
+            values = {"amplitude": theta[0], "length_scale": theta[1]}
+            return core.log_marginal_likelihood(
+                Matern32(0.7, 1.3), points, residual, variance * theta[2], values
+            )
+
+        stack = np.array([[0.7, 1.3, 1.0], [0.5, 0.9, 1.2], [1.1, 2.0, 0.8]])
+        step = 1e-5 * np.eye(3)
+        differences = np.array(
+            [[(exact(row + move) - exact(row - move)) / 2e-5 for move in step] for row in stack]
+        )
+        leaf = tensor(stack).requires_grad_(True)
+        batched = torch.func.vmap(density)(leaf)
+        (gradients,) = torch.autograd.grad(batched.sum(), leaf)
+        row = tensor(stack[0]).requires_grad_(True)
+        (single,) = torch.autograd.grad(density(row), row)
+        batched = batched.detach()
+        assert np.asarray(batched) == pytest.approx([exact(row) for row in stack], abs=1e-9)
+        assert np.asarray(gradients) == pytest.approx(differences, rel=1e-5)
+        assert np.asarray(single) == pytest.approx(differences[0], rel=1e-5)
+
+    def test_an_underflowed_spectral_density_leaves_the_gradient_finite(self) -> None:
+        """A long squared exponential empties the high frequencies to exactly zero.
+
+        The derivative of a square root at zero is infinite, and an infinity
+        times the density's own zero slope is NaN — a gradient-based sampler's
+        dead end at a point whose density is perfectly ordinary.
+        """
+        _, (_, points, residual, variance, _), _ = self._case(1)
+        solver = EquispacedFourierGP(basis_size=33)
+        kernel = TorchSquaredExponential(0.7, 30.0)
+        assert float(kernel.spectral_density(np.asarray(20.0), kernel.resolve(None))) == 0.0
+
+        def density(length_scale: Any) -> Any:
+            return solver.log_marginal_likelihood_native(
+                kernel,
+                points,
+                residual,
+                variance,
+                {"amplitude": 0.7, "length_scale": length_scale},
+            )
+
+        leaf = torch.tensor(30.0, dtype=torch.float64, requires_grad=True)
+        gradient = float(torch.autograd.grad(density(leaf), leaf)[0])
+        assert np.isfinite(gradient)
+        assert gradient == pytest.approx(
+            (float(density(30.0 + 1e-3)) - float(density(30.0 - 1e-3))) / 2e-3, rel=1e-3
+        )
+
+    def test_failure_is_minus_infinity_on_the_native_surface_and_loud_on_the_other(self) -> None:
+        from ampere.core.exceptions import LikelihoodError
+
+        _, (kernel, points, residual, variance, values), _ = self._case(1)
+        solver = EquispacedFourierGP(basis_size=33)
+        native = solver.log_marginal_likelihood_native
+        silent = np.zeros_like(variance)
+        missing = {"amplitude": np.nan, "length_scale": 1.3}
+        assert float(native(kernel, points, residual, silent, values)) == -np.inf
+        assert float(native(kernel, points, residual, variance, missing)) == -np.inf
+        with pytest.raises(LikelihoodError, match="strictly positive noise diagonal"):
+            solver.log_marginal_likelihood(kernel, points, residual, silent, values)
+
+    def test_the_declaration_matches_the_reference_solver_field_for_field(self) -> None:
+        import dataclasses
+
+        solver = EquispacedFourierGP(basis_size=(5, 5))
+        assert [field.name for field in dataclasses.fields(solver)] == [
+            field.name for field in dataclasses.fields(CoreEquispacedFourierGP())
+        ]
+        assert solver.BACKEND == BACKEND
+        assert solver.DIFFERENTIABLE and solver.BATCHABLE and not solver.EXACT
+        assert solver.provenance_config()["basis_size"] == [5, 5]
+        assert "dtype" in solver.provenance_config()
+
+    def test_the_float32_opt_out_is_recorded_and_close(self) -> None:
+        _, native, _ = self._case(1)
+        solver = EquispacedFourierGP(basis_size=33)
+        reduced = solver.configured(dtype=torch.float32)
+        assert "float32" in reduced.provenance_config()["dtype"]
+        assert reduced.log_marginal_likelihood(*native) == pytest.approx(
+            solver.log_marginal_likelihood(*native), rel=1e-3
+        )
+
+    def test_float32_survives_coordinates_far_from_the_origin(self) -> None:
+        """Julian dates: float32 resolves a quarter of a day at 2.45e6.
+
+        The representation is centred on the data, so the offset must cost
+        nothing: every quantity is compared with float64 at the *same* dates.
+        """
+        _, (kernel, points, residual, variance, values), _ = self._case(1)
+        case = (kernel, points + 2_450_000.5, residual, variance, values)
+        exact = EquispacedFourierGP(basis_size=33)
+        reduced = EquispacedFourierGP(basis_size=33).configured(dtype=torch.float32)
+        assert reduced.log_marginal_likelihood(*case) == pytest.approx(
+            exact.log_marginal_likelihood(*case), abs=0.05
+        )
+        at = np.linspace(-1.0, 3.0, 11) + 2_450_000.5
+        assert reduced.condition(*case, at=at).mean == pytest.approx(
+            exact.condition(*case, at=at).mean, abs=1e-3
+        )
+        whitened = np.random.default_rng(4).normal(size=33)
+        assert reduced.latent_transform(kernel, case[1], whitened, values) == pytest.approx(
+            exact.latent_transform(kernel, case[1], whitened, values), abs=1e-3
+        )
+
+    def test_an_overflowed_density_is_refused_as_the_reference_refuses_it(self) -> None:
+        """Not as a normal matrix that needs jitter, which would send the reader astray."""
+        from ampere.core.exceptions import LikelihoodError
+
+        _, native, reference = self._case(1)
+        values = {"amplitude": 1e160, "length_scale": 1.3}
+        solver = EquispacedFourierGP(basis_size=33)
+        for refuse in (
+            lambda: solver.log_marginal_likelihood(*native[:4], values),
+            lambda: solver.conditional_loo(*native[:4], values),
+            lambda: solver.condition(*native[:4], values),
+            lambda: CoreEquispacedFourierGP(basis_size=33).condition(*reference[:4], values),
+        ):
+            with pytest.raises(LikelihoodError, match="spectral density is not finite"):
+                refuse()
+        assert float(solver.log_marginal_likelihood_native(*native[:4], values)) == -np.inf
+
+    def test_bad_input_is_refused_as_the_reference_refuses_it(self) -> None:
+        """A NaN residual, and a conditioning grid with the wrong number of axes."""
+        from ampere.core.exceptions import LikelihoodError
+
+        counts, native, reference = self._case(2)
+        broken = native[2].copy()
+        broken[7] = np.nan
+        for solver, case in (
+            (EquispacedFourierGP(basis_size=counts), native),
+            (CoreEquispacedFourierGP(basis_size=counts), reference),
+        ):
+            kernel, points, _, variance, values = case
+            for quantity in (
+                solver.log_marginal_likelihood,
+                solver.conditional_loo,
+                solver.condition,
+            ):
+                with pytest.raises(LikelihoodError, match="residuals contains non-finite"):
+                    quantity(kernel, points, broken, variance, values)
+            with pytest.raises(LikelihoodError, match="conditioning grid has 3 coordinate"):
+                solver.condition(*case, at=np.zeros((5, 3)))
+        silent = EquispacedFourierGP(basis_size=counts).log_marginal_likelihood_native
+        assert float(silent(native[0], native[1], broken, *native[3:])) == -np.inf
+
+    def test_the_two_gradients_the_grid_cannot_give_are_refused_by_name(self) -> None:
+        """The frequency grid is a constant computed from the coordinates in numpy."""
+        from ampere.core.exceptions import LikelihoodError
+
+        _, (kernel, points, residual, variance, values), _ = self._case(1)
+        solver = EquispacedFourierGP(basis_size=33)
+
+        def density(amplitude: Any, coordinates: Any) -> Any:
+            return solver.log_marginal_likelihood_native(
+                kernel, coordinates, residual, variance, {**values, "amplitude": amplitude}
+            )
+
+        amplitude = torch.tensor(0.7, dtype=torch.float64)
+        with pytest.raises(LikelihoodError, match="Pass the coordinates as a numpy array"):
+            torch.func.grad(density)(amplitude, tensor(points))
+        # The workaround it names gives autograd's own gradient.
+        leaf = amplitude.clone().requires_grad_(True)
+        (expected,) = torch.autograd.grad(density(leaf, tensor(points)), leaf)
+        assert float(torch.func.grad(density)(amplitude, points)) == pytest.approx(float(expected))
+        with pytest.raises(LikelihoodError, match="no gradient with respect to the coordinates"):
+            density(amplitude, tensor(points).requires_grad_(True))
 
 
 class TestQuasisepGP:

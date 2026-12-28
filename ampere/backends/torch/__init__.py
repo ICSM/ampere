@@ -188,6 +188,7 @@ from .astropy import TRANSLATIONS, NativeAstropyModel, from_astropy
 from .gp import (
     SHO,
     DenseGP,
+    EquispacedFourierGP,
     HilbertSpaceGP,
     Matern12,
     Matern32,
@@ -294,6 +295,7 @@ __all__ = [
     "DenseGP",
     "DistributedSharder",
     "EpochSample",
+    "EquispacedFourierGP",
     "FixedCovarianceNoise",
     "ForeignFunction",
     "ForeignModel",

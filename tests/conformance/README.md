@@ -148,11 +148,12 @@ refuses a quasiseparable solver a kernel that has no such representation.
 
 ### `gp_solver(kind, *, basis_size=32, boundary_factor=2.0) -> GPSolver`
 
-`DENSE`, `QUASISEP` or `HILBERT`. Only called for a kind present in
+`DENSE`, `QUASISEP`, `HILBERT` or `FOURIER`. Only called for a kind present in
 `capabilities.solvers`; you may raise for anything else.
 
 The two keywords describe the **approximation** and so mean nothing to the
-exact kinds — ignore them unless `kind is SolverKind.HILBERT`. They are on
+exact kinds — ignore them unless `kind` is `SolverKind.HILBERT` or, since W8.7,
+`SolverKind.FOURIER` (whose per-axis counts are odd). They are on
 this one method rather than on a second one because W5.4's convergence rows
 ask for the same solver at four basis sizes, and a row that had to know which
 method to call for which kind would be naming solvers rather than kinds.
@@ -243,7 +244,7 @@ anyone else's.
 ### The approximation class (W5.4)
 
 An approximate solver cannot be held to a number. How close `HilbertSpaceGP`
-comes to `DenseGP` depends on the kernel, on the data and on the
+(or, since W8.7, `EquispacedFourierGP`, on the same rows) comes to `DenseGP` depends on the kernel, on the data and on the
 approximation's own parameters, so a fixed tolerance would be either so loose
 it asserted nothing or so tight it encoded one fixture's arithmetic. What *is*
 a property of the method — and what a wrong implementation breaks — is that
