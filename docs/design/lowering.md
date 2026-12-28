@@ -1108,8 +1108,9 @@ are all held fixed, no Jacobian is needed and the piece stays differentiable:
   another problem cannot loosen the check, and `log_prob`, a gradient-free engine and
   a simulation are not subject to it. A `capabilities=` given by hand turns it off,
   as it does the flag. A piece whose calls change in number or order from one
-  evaluation to the next (a Python branch on a value, on torch) may be refused
-  although each passes a constant.
+  evaluation to the next (a Python branch on a value, on torch), or one call that a
+  loop inside the trace repeats with several constants (`lax.scan`), may be refused
+  although nothing moves; a `vmap` over the constants is not.
 - **Elsewhere the author declares it**, `ForeignFunction(fn, [...],
   fixed_arguments=True)`, since which value reaches an argument is that piece's
   own code. The declaration is checked as the fit runs: the first call's
