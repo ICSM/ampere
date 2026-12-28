@@ -105,7 +105,7 @@ class TestTheDifferences:
     def test_a_relative_step_follows_the_value(self) -> None:
         a = 1e-8
         expected = GRID / (2.0 * math.sqrt(a))
-        absolute = slope(differenced(root, 1e-4), a)
+        absolute = slope(differenced(root, 1e-5), a)
         assert np.all(np.abs(absolute / expected - 1.0) > 0.9)  # the survey's 94 per cent
         forward = slope(differenced(root, RelativeStep(1e-4)), a)
         np.testing.assert_allclose(forward, expected, rtol=3e-5)

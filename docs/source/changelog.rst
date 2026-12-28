@@ -38,6 +38,18 @@ Unreleased
   ``density=`` of yours at the reference values, as ``NUTSEngine`` did.
   Setting ``DIFFERENTIABLE = True`` by hand no longer does. A place that AMPERE
   could not look into is named in a warning when the problem is composed.
+* **Better slopes for your own routine.** A finite difference on a
+  ``ForeignModel`` now stays inside the parameter's prior, so a table valid
+  only there no longer stops a NUTS run at its edge.
+  ``jacobian="central-difference"`` and :class:`~ampere.core.RelativeStep` are
+  new options, and :func:`~ampere.core.check_jacobian` says, before a fit,
+  whether a step or a Jacobian of yours can be trusted. A slope that you know to
+  be approximate, such as a fitted one, is declared
+  ``approximate_jacobian=True``: NUTS corrects for it, and VI,
+  ``optimise(method="map")`` and ``BlackjaxEngine``, which cannot, warn
+  (:class:`~ampere.inference.ApproximateJacobianWarning`). ``optimise`` also
+  says when a foreign function forced its covariance onto finite differences
+  (:class:`~ampere.inference.HessianFallbackWarning`). See :doc:`advanced`.
 * **Photometry has a front door,** ``ampere.photometry``.
   :func:`~ampere.photometry.read_photometry` reads a table of fluxes (CSV,
   VOTable or astropy ``Table``), or VizieR's photometry for a target, into a

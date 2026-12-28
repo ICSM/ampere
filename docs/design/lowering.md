@@ -1047,21 +1047,45 @@ A callable may be wrapped that way when all of the following hold:
    piece says `DIFFERENTIABLE = False`, the gradient engines refuse the problem
    naming it, and a gradient taken by hand raises. A user-supplied Jacobian, or
    `"finite-difference"` with an explicit step, makes it `True`, at one extra
-   call per differentiated argument element per gradient. `gradient` (`none`,
-   `user`, `finite-difference`) says which, and provenance records it. There is
-   no second derivative and none with respect to the coordinates; both raise
-   rather than return a zero. A finite difference is a call at
-   `value + step`, which **can lie outside the prior's support**: a callable
-   valid only on that support fails within one step of its upper bound. A
-   negative step is accepted and differences backwards, which moves this to the
-   lower bound; rule 6 says what the failure does. The step is absolute. **One
+   call per differentiated argument element per gradient; so does
+   `"central-difference"` (*added W8.21*), at two. `gradient` (`none`, `user`,
+   `finite-difference`, `central-difference`) says which, and provenance records
+   it. There is no second derivative and none with respect to the coordinates;
+   both raise rather than return a zero. A finite difference is a call at
+   `value + step`. **On a `ForeignModel` it does not leave the support of the
+   parameter's prior** (*amended W8.21*): a step that would cross a bound is
+   taken the other way, and is shortened to the farther bound where neither way
+   has room; a central difference within one step of a bound takes both its
+   points on the inner side, and keeps its second order. A value that is itself
+   outside is stepped inwards where a bound is within a step, and otherwise as if
+   there were no bound. **The rule depends on the value alone**, so the gradient
+   is a function of position and NUTS stays exact. Away from the bounds a forward
+   difference is bit-identical to what it was. The bounds are those of the priors
+   the model declares, whatever the problem ties or puts a population over; a
+   hierarchical prior's count where ampere can infer its unconstraining bijection
+   (or was given one), which is where they do not follow the hyperparameters, and
+   a derived parameter has none. A bare `ForeignFunction` knows no prior, so its
+   step **can lie outside the prior's support**: a callable valid only on that
+   support fails within one step of its upper bound or, with a negative step, of
+   its lower one; rule 6 says what the failure does. A number is an absolute step;
+   `RelativeStep(fraction, smallest=0)` is a fraction of the value (*added
+   W8.21*). **One
    that carries no information is not passed over**: a step lost in the rounding
    of the value it is added to, or a non-finite quotient of finite outputs,
    raises `ForeignDerivativeError` naming the parameter, its value and the step;
    an output left bit-identical in every element gives the zero slope it implies
    and warns, once per parameter per `ForeignFunction`, because a routine may
    truly be flat there. Neither is raised at a point whose own output has no
-   finite element, which has already failed.
+   finite element, which has already failed. **A step that moves only some of the
+   outputs is not detected at run time** (Peter, 2026-12-25): that is
+   `check_jacobian`'s to report, which compares two steps, or a user's Jacobian
+   with a central difference, where the user asks (*added W8.21*).
+   **`approximate_jacobian=True`** declares that a Jacobian is not the callable's
+   slope to working accuracy (*added W8.21*). It moves no number. Engines with no
+   accept step (variational inference, the optimiser's gradient route, blackjax's
+   MCLMC and Pathfinder) warn once a run, naming the function, because the
+   answer inherits the slope's error; NUTS corrects for it and is silent. A
+   finite difference does not count as approximate unless it is declared so.
 5. **Its batching is honest about cost.** Under `vmap` the whole stack crosses
    to the host once. `vectorised=True` hands it to the callable in one call;
    otherwise the host loops, and only the rest of the density is batched.

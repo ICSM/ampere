@@ -171,22 +171,42 @@ Anything else is refused by name. Set ``fixed_grid=True`` on the output if it on
 You can declare one.
 ``jacobian="finite-difference"`` needs an explicit ``step=``, in each parameter's own unit (``{"temperature": 1e-3, "scale": 1e-5}``), and costs **one extra call per parameter per gradient**: a good trade for a millisecond routine with five parameters, and a bad one for a radiative-transfer code.
 If you have the derivatives, pass a function returning them by parameter name instead.
-The step is absolute, not a fraction of the value, and should be small beside the parameter's scale.
-A step that is too large biases the gradient and one that is too small drowns it in rounding, or in the routine's own convergence noise, so check it against a second step before trusting a NUTS run.
+A number is an absolute step, not a fraction of the value, and should be small beside the parameter's scale.
+A step that is too large biases the gradient and one that is too small drowns it in rounding, or in the routine's own convergence noise, so check it, as below, before trusting a NUTS run.
 A routine that works in float32 needs a larger step than you might expect: about 2e-5 of the parameter's own size is the smallest that is safe.
+
+There are two options for when a plain forward difference is not good enough:
+
+* ``jacobian="central-difference"`` steps both ways. It costs two calls per parameter instead of one, and its error falls with the square of the step: on the opacity routine below, with a step of 1e-4, it is wrong by 1.4e-7 where a forward difference is wrong by 4.9e-3.
+* :class:`~ampere.core.RelativeStep` makes the step a fraction of the value, for a parameter that ranges over decades. For ``sqrt(a)`` at ``a = 1e-8``, a step of 1e-4 gives a slope that is 98 per cent too small; ``RelativeStep(1e-4)`` is right to 3e-5. At zero a fraction of the value is no step at all, so give a ``smallest=`` if the parameter can pass through it. It can be given for one parameter among others: ``step={"temperature": 1e-3, "abundance": RelativeStep(1e-4)}``.
+
+**Check the slope before the fit.**
+:func:`~ampere.core.check_jacobian` takes the slope again with another step, or, if you wrote the Jacobian yourself, compares it with a central difference whose step you give:
+
+.. code-block:: python
+
+    from ampere.core import check_jacobian
+
+    print(check_jacobian(model, {"temperature": 60.0, "scale": 1.2}))
+
+It reports, by parameter, a slope that is zero, one that changes with the step, and a Jacobian that disagrees with the difference.
+Try a few points, and some near the edges of the prior.
 
 **A step the routine cannot see.**
 Two faults stop the run, with an error naming the parameter, its value and the step: a step so small that adding it does not change the value (1e-5 on a value of 1e12), and a difference that is not finite although the routine's output is.
 A third gives a warning, once per parameter: the step left the whole output bit-identical, so the gradient there is exactly zero.
 That is right for a routine that is flat there, because it clips or saturates, and wrong for one that computes in float32, or reads a table or rounds its output, and never saw the step.
 If you were not expecting a flat routine, give a larger ``step=`` or a callable ``jacobian=`` before using the fit.
+A fourth is silent: a step that moves *some* of the outputs of such a routine and not the others gives a wrong slope and no warning, and only ``check_jacobian`` finds it.
 On jax the error arrives as a ``JaxRuntimeError`` with a long traceback inside it: the line that begins ``ForeignDerivativeError`` is the one to read.
 
-**The step can leave your prior.**
-A table valid on ``[0, 4]`` under a ``U(0, 4)`` prior is called at ``a + step``, so with ``step=1e-3`` a NUTS run stops with the table's own error once it reaches ``a = 3.9997``.
-A negative step differences backwards, which cures the upper bound and moves the problem to the lower one.
-Listing the exception in ``failures=`` keeps the run going, but the gradient is then NaN within one step of the bound, and the sampler tends to turn back before that last sliver.
-If you can, let the table reach one step further than the prior.
+**The step stays inside your prior.**
+A table valid on ``[0, 4]`` under a ``U(0, 4)`` prior can be differentiated up to its edges: where a ``ForeignModel``'s step would cross a bound of the parameter's prior, it is taken the other way.
+Which way depends on the parameter's value and on nothing else, so NUTS stays exact.
+A parameter that is derived, or whose hierarchical prior has bounds that move with its hyperparameters, has no fixed bounds to respect.
+Nor has a bare ``ForeignFunction`` (``self.FOREIGN``, below), which does not know your priors: it is called at ``value + step``, and the routine's own error stops the run if that is outside its table.
+There, let the table reach one step further than the prior if you can.
+A negative step cures the upper bound and moves the problem to the lower one, and listing the exception in ``failures=`` keeps the run going with a gradient that is NaN within one step of the bound.
 
 **One foreign piece in a native model** is usually the better shape, because the native part then keeps its own exact gradient and only the routine's own arguments need a declared one.
 Inside a :class:`~ampere.core.PortableModel`, ``self.FOREIGN`` is the wrapper for whichever backend the model runs on:
@@ -243,6 +263,37 @@ For a second fit at another fixed value, wrap the routine again.
    Pass the parameter to the routine as an argument, with a ``jacobian=``, and shift the grid inside it.
 
 ``examples/foreign_opacity/`` is that model in full: a grain-size quadrature with a Fortran calling convention, its ``ctypes`` wrapper, one-line twins on both backends and a NUTS fit.
+
+**A fitted slope.**
+A callable ``jacobian=`` need not be the routine's own derivative.
+You can tabulate the routine beforehand, fit something smooth, and return the *fit's* derivative, while the routine itself still supplies every value:
+
+.. literalinclude:: ../../examples/foreign_opacity/surrogate.py
+   :language: python
+   :pyobject: fitted_slope
+
+.. code-block:: python
+
+    problem = build_problem("jax", jacobian=fitted_slope(GRID), approximate_jacobian=True)
+    run = NUTSEngine(problem).run(draws=500, warmup=500, initial=optimise(problem, method="scipy"))
+
+``python -m examples.foreign_opacity.surrogate jax`` runs this example in full. Its slope is about five per cent wrong at the answer, and its posterior agrees with emcee's.
+Change ``version=`` when you refit, because the hash of the function's source cannot see the fit's numbers.
+
+NUTS accepts or refuses each step on the density itself, so a poor slope costs calls and does not move the answer.
+**That holds on two conditions**: the routine is deterministic, and the fit is frozen before the first kept draw.
+Variational inference, ``optimise(method="map")`` and :class:`~ampere.inference.BlackjaxEngine` have no such step and inherit the slope's error.
+``approximate_jacobian=True`` tells AMPERE that the slope is not exact, and those engines then warn, naming the routine.
+
+We measured fitted slopes with numpyro's NUTS:
+
+* *The answer stays right.* At eight arguments the largest shift of a posterior mean was 0.011 standard deviations; a deliberately wrong target, for comparison, moved it by 0.85.
+* *It can pay.* At three arguments it took 13 calls of the routine per effective sample, against 52 for forward differences; with 24 native parameters beside them, 118 against 472. Both posteriors were nearly Gaussian.
+* *A wrong slope caps the acceptance rate, however small the step.* The cap was 1.00 at three arguments, 0.91 at eight, and 0.74 on an optical-depth degeneracy. Where it is below the sampler's target, the step size collapses. On that degeneracy a fitted slope took 138,000 calls per effective sample, against 4,230 for forward differences and 146 for emcee; on a sharp moving edge, 576,000 against 318 and 89.
+* *Raising the target makes it worse.* A ``target_accept_prob`` of 0.95, the usual answer to divergences, collapsed six of seven runs at eight arguments.
+
+**Use emcee, started from the optimiser's mode, instead** when the whole model is the routine and the posterior is curved, bounded or multimodal, or has about eight arguments.
+We have not measured pyro or the torch backend, AMPERE's default diagonal mass matrix, noisy routines, or a few foreign arguments among many native parameters with a *curved* posterior.
 
 **What it costs.** Every evaluation leaves the compiled computation.
 On a GPU the arguments are copied to the host, the device waits, and the result is copied back, so a foreign model is worth placing there (``device="cuda"``) only when something else in the likelihood, a large Gaussian process say, is what the GPU is for.
