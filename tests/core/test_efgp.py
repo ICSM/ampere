@@ -453,3 +453,33 @@ def test_the_real_normal_equations_are_the_complex_ones(counts: tuple[int, ...])
     assert np.linalg.slogdet(real_form)[1] == pytest.approx(
         np.linalg.slogdet(complex_form)[1], rel=1e-12
     )
+
+
+@pytest.mark.parametrize(
+    ("amplitude", "sigma"),
+    [(0.7, 0.04), (1e6, 0.04), (1e10, 0.04), (0.7, 1e-8)],
+    ids=["ordinary", "amplitude-1e6", "amplitude-1e10", "sigma-1e-8"],
+)
+def test_the_conditional_mean_survives_a_high_signal_to_noise(
+    amplitude: float, sigma: float
+) -> None:
+    """The posterior mean against a least-squares solve that never forms ``M``.
+
+    ``Psi^T (K + D)^-1 r`` is ``M^-1 Psi^T D^-1 r``, and also ``b - (M - I) M^-1 b``
+    with ``b = Psi^T D^-1 r``: equal in exact arithmetic, but the second subtracts
+    two numbers that agree in all their digits once the signal dwarfs the noise.
+    The oracle is the ridge regression the posterior mean is, solved by QR.
+    """
+    rng = np.random.default_rng(42)
+    points = rng.uniform(-1.0, 3.0, (24, 1))
+    residual = rng.normal(0.0, 0.3, 24)
+    kernel = Matern32(amplitude, 1.3)
+    values = kernel.resolve(None)
+    solver = EquispacedFourierGP(basis_size=9)
+    grid = fourier_grid(points, (9,), 2.0)
+    features = real_features(grid, spectral_weights(kernel, grid, values), points)
+    design = np.vstack([features / sigma, np.eye(9)])
+    target = np.concatenate([residual / sigma, np.zeros(9)])
+    coefficients = np.linalg.lstsq(design, target, rcond=None)[0]
+    got = solver.condition(kernel, points, residual, np.full(24, sigma**2), values)
+    assert got.mean == pytest.approx(features @ coefficients, abs=1e-7)

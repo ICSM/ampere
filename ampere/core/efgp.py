@@ -1067,10 +1067,9 @@ class EquispacedFourierGP(GPSolver):
         diagonal = self._diagonal(variance)
         root, factor = self._normal_factor(grid, selected, weights, diagonal)
         projected = self._right_hand_side(grid, selected, root, residuals, diagonal)
-        # tilde-Phi^H alpha, with alpha = (K + D)^-1 r, entirely on the grid.
-        coefficients = projected - (
-            self._normal_projection(grid, selected, root, diagonal, projected, factor)
-        )
+        # tilde-Phi^H (K + D)^-1 r is M^-1 tilde-Phi^H D^-1 r. The same vector written as
+        # b - (M - I) M^-1 b loses every digit once the signal dwarfs the noise.
+        coefficients = _cho_solve(factor, projected)
         if at is None:
             target = selected
         else:
@@ -1088,35 +1087,6 @@ class EquispacedFourierGP(GPSolver):
             triangular = scipy.linalg.solve_triangular(factor[0], block.conj().T, lower=True)
             posterior[start:stop] = np.sum(np.abs(triangular) ** 2, axis=0)
         return GPConditional(mean=mean, variance=posterior)
-
-    def _normal_projection(
-        self,
-        grid: FourierGrid,
-        points: np.ndarray,
-        root: np.ndarray,
-        diagonal: np.ndarray,
-        projected: np.ndarray,
-        factor: tuple[np.ndarray, bool],
-    ) -> np.ndarray:
-        """:math:`C M^{-1} \\tilde\\Phi^{\\mathsf H} D^{-1} r`, with ``C = M - I``.
-
-        The identity that keeps :meth:`condition` off the ``(N, m)`` block for
-        its *mean*: :math:`\\tilde\\Phi^{\\mathsf H}(K+D)^{-1} r = (I -
-        C M^{-1}) \\tilde\\Phi^{\\mathsf H} D^{-1} r` with
-        :math:`C = \\tilde\\Phi^{\\mathsf H} D^{-1}\\tilde\\Phi`, and ``C``
-        applies by FFT.
-        """
-        generator = toeplitz_generator(grid, points, 1.0 / diagonal)
-        solved = _cho_solve(factor, projected)
-        if solved.ndim == 1:
-            return root * toeplitz_matvec(grid, generator, root * solved)
-        return np.stack(
-            [
-                root * toeplitz_matvec(grid, generator, root * solved[:, column])
-                for column in range(solved.shape[1])
-            ],
-            axis=-1,
-        )
 
     def latent_transform(
         self,

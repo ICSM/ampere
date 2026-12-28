@@ -1570,10 +1570,13 @@ name: `DIFFERENTIABLE`, `BATCHABLE`, and in the conformance battery at the same
   coordinates, so it is assembled by the separable products of W5.6
   (`O(N 2^d m)`), not by a transform; a non-uniform FFT would reach
   `O(N + m log m)` for that step at the price of an approximation of its own, and
-  the assembly is not the step that limits the method. The FFT appears where W5.6
-  put it, in the reference path's `toeplitz_matvec` for `condition`'s mean. The
-  twins need none there either: `Φᴴ(K + D)⁻¹ r = M⁻¹ Φᴴ D⁻¹ r`, one solve against
-  the factor already in hand.
+  the assembly is not the step that limits the method. The FFT remains in
+  `toeplitz_matvec` and the conjugate-gradient route built on it, which W5.6
+  measured and no solver calls.
+* **`condition`'s mean is one solve against the factor**, on every backend:
+  `Φᴴ(K + D)⁻¹ r = M⁻¹ b` with `b = Φᴴ D⁻¹ r`. W5.6's reference path evaluated the
+  equal `b − (M − I) M⁻¹ b` instead, which cancels: at an amplitude of 1e6 over a
+  noise of 0.04 its mean was wrong by 5.7. The likelihood never used it.
 * **The latent block's column order is `real_features`'** on every backend, so
   one whitened vector is one draw.
 * **The error of either spectral solver grows with N at a fixed basis.** What a
