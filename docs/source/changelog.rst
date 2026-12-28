@@ -71,6 +71,13 @@ Unreleased
   no longer drops a predictive check already stored in that group.
   :meth:`~ampere.inference.SBIEngine.calibrate` runs the check on the run given
   by ``attach_to`` unless ``predictive=False``.
+* **The predictive check says what its excess should be.**
+  :class:`~ampere.results.PredictiveCheck` gains ``excess_expected``, what an exact
+  Gaussian posterior averages with your numbers of parameters and draws, and
+  ``excess_tail``, the fraction of such posteriors whose excess is at least yours.
+  Neither is a verdict: a narrow prior or a non-Gaussian posterior makes the tail
+  small too, and :doc:`sbi` gives the measured rates. A latent Gaussian process or a
+  population is reported ``inapplicable`` by name.
 * **Models can be compared across runs of the same data.**
   :func:`~ampere.results.evidence_table` gives evidences, Bayes factors and model
   probabilities with their errors; :func:`~ampere.results.bridge_evidence`

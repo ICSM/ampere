@@ -120,6 +120,8 @@ rather than a network. Both return the same :class:`xarray.Dataset`,
 observation rather than across the prior (:doc:`sbi`), written into the same
 group and drawn by :func:`~ampere.results.plot_predictive_check`.
 
+.. autofunction:: ampere.results.predictive.excess_reference
+.. autodata:: ampere.results.predictive.EXCESS_REFERENCE_SIZE
 .. autodata:: ampere.results.predictive.PREDICTIVE_P_THRESHOLD
 .. autodata:: ampere.results.predictive.PREDICTIVE_FAILURE_FRACTION
 .. autodata:: ampere.results.predictive.PREDICTIVE_MIN_DRAWS

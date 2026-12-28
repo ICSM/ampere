@@ -823,6 +823,50 @@ is about the number of free parameters for a roughly Gaussian posterior as
 narrow as the data allow, far above it for a broader one, and unmoved by
 misspecification.)*
 
+*(**Added W8.25**: the excess has a reference, and still no verdict.
+`excess_expected` and `excess_tail` are the mean of, and the observed excess's
+upper-tail position in, the distribution simulated for exact Gaussian posteriors
+under a flat prior with the problem's own numbers of free parameters and usable
+draws (`excess_reference`: the mean less the minimum of that many chi-square
+variables, 4999 times, from a fixed seed). For the posterior it describes it is
+right: over 2000 regressions in each of twelve cells (1, 5, 16, 50 parameters;
+100, 500, 2000 draws) a tail of 0.01 or less came up in 0.65 to 1.5 per cent, and
+in every data set tried with one direction 6 or 23 times too wide.*
+
+*It does not support a verdict, because it is also sharp enough to reject exact
+posteriors that differ a little from the one it describes. Percentage of exact
+posteriors with a tail of 0.01 or less:*
+
+| exact posterior | 100 draws | 500 | 2000 |
+|---|---|---|---|
+| linear, 5 parameters, prior 10 times as wide as the likelihood | 0.8 | 1.5 | 2.5 |
+| the same, prior 3 times as wide | 3.4 | 11 | 21 |
+| the same, prior as narrow as the likelihood | 19 | 30 | 37 |
+| exponential decay, 2 parameters, signal-to-noise 30 | 1.0 | 0.8 | 1.3 |
+| the same, signal-to-noise 3 | 17 | 64 | 85 |
+| a mean and a free noise scale, 100 data | 1.3 | 2.2 | 2.3 |
+| the same, 10 data | 11 | 49 | 98 |
+
+*The mismatch is a few to some tens of per cent of the excess, but the reference
+narrows as the square root of the draws, so more draws make it worse and no
+level repairs it. The logic of a verdict is built behind a private switch
+(`_EXCESS_VERDICT`), which is off pending the owner's reading of the measured
+table; its word is not chosen. What a reader should do meanwhile is compare the
+excess with `excess_expected` as a ratio, and look at the tail second. Further:*
+
+- *`inapplicable`, by name in `excess_note` and with no tail, for a latent
+  Gaussian process, a `Population` or a hierarchical prior, where the count of
+  free parameters is not the effective number.*
+- *A dataset's own entry has no tail beside others: for one of two alike datasets
+  sharing their parameters, 3 to 34 per cent of exact posteriors fall below 0.01.*
+- *Draws of a Markov chain are worth fewer for the mean, not for the minimum. At
+  autocorrelation times of 5 and 20 the raw count gives a tail of 0.01 or less in up
+  to 21 per cent of exact posteriors and the effective number in up to 13; the
+  larger of the two tails, which is the one reported, in up to 4.*
+- *A displaced posterior raises the excess too. At ten standard deviations p is 0,
+  where one direction 23 times too wide leaves its median near 0.06; at three,
+  p is about 0.3 and the pair of numbers does not tell the two apart.)*
+
 **On evolution generally** (Peter's second point): diagnostics are
 expected to grow as the field produces new ones. This document's structure
 is the extension template — a new family states its pipeline stage, its

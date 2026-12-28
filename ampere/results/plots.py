@@ -1482,7 +1482,8 @@ def plot_predictive_check(
     -------
     matplotlib.figure.Figure
         With :func:`~ampere.results.figure_metadata` carrying each entry's
-        p-value, verdict and excess.
+        p-value, verdict, excess and, where it has one, the excess's position
+        (``excess_tail``).
 
     See Also
     --------
@@ -1506,6 +1507,7 @@ def plot_predictive_check(
     figure, axes = _p.grid_axes(1, len(labels), size=(4.0, 3.8))
     marker = {"s": 8, "alpha": 0.6, **kwargs}
     n_free = int(group.attrs[f"{ATTR_PREFIX}predictive_free_parameters"])
+    has_tail = "predictive_excess_tail" in group.data_vars
     for index, label in enumerate(labels):
         panel = axes[0, index]
         entry = group.sel(predictive_dataset=label)
@@ -1514,6 +1516,8 @@ def plot_predictive_check(
         p_value = float(entry["predictive_p_value"].values)
         verdict = str(entry["predictive_verdict"].values)
         excess = float(entry["predictive_excess"].values)
+        # NaN for a dataset beside others, and absent from a check stored before W8.25.
+        tail = float(entry["predictive_excess_tail"].values) if has_tail else math.nan
         finite = np.concatenate([observed, replicated])
         finite = finite[np.isfinite(finite)]
         if finite.size == 0:
@@ -1535,6 +1539,8 @@ def plot_predictive_check(
         _p.attach_metadata(figure, f"{label}.predictive_p_value", f"{p_value:.6g}")
         _p.attach_metadata(figure, f"{label}.predictive_verdict", verdict)
         _p.attach_metadata(figure, f"{label}.predictive_excess", f"{excess:.6g}")
+        if not math.isnan(tail):
+            _p.attach_metadata(figure, f"{label}.predictive_excess_tail", f"{tail:.6g}")
     figure.tight_layout()
     return figure
 

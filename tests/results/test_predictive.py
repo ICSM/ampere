@@ -22,6 +22,7 @@ import matplotlib
 import numpy as np
 import pytest
 import scipy.stats as st
+import xarray
 from test_joint_pointwise import _problem as joint_problem
 
 matplotlib.use("Agg")
@@ -29,8 +30,10 @@ matplotlib.use("Agg")
 from ampere.core import (
     Dataset,
     FittingProblem,
+    HierarchicalPrior,
     Model,
     Parameter,
+    Population,
     Spectrum,
 )
 from ampere.core.exceptions import ResultsError
@@ -47,7 +50,12 @@ from ampere.results import (
     predictive_check,
     to_netcdf,
 )
-from ampere.results.predictive import validate_predictive_inputs
+from ampere.results import predictive as predictive_module
+from ampere.results.predictive import (
+    EXCESS_REFERENCE_SIZE,
+    excess_reference,
+    validate_predictive_inputs,
+)
 
 SIGMA = 0.5
 PRIOR_SD = 10.0
@@ -220,6 +228,193 @@ class TestTheExcess:
         figure = plot_predictive_check(run, datasets=["total"])
         assert "2 free parameter(s)" in figure.axes[0].get_title()
         assert figure_metadata(figure)["total.predictive_excess"] == f"{check.excess['total']:.6g}"
+
+
+class TestThePositionOfTheExcess:
+    """W8.25: ``excess_tail``, the excess against simulated exact posteriors.
+
+    The rates over 2000 data sets per cell are in ``diagnostics.md`` §11; these
+    rows pin a few of them with bounds a correct check breaks less than once in
+    a thousand seeds' choices.
+    """
+
+    @staticmethod
+    def _regressions(k: int, n: int, seeds: int) -> np.ndarray:
+        """Excesses of explicit regressions with a flat prior: no chi-square is assumed."""
+        excesses = np.empty(seeds)
+        for seed in range(seeds):
+            rng = np.random.default_rng([25, k, n, seed])
+            design = rng.normal(size=(60, k))
+            data = design @ np.ones(k) + SIGMA * rng.normal(size=60)
+            covariance = np.linalg.inv(design.T @ design) * SIGMA**2
+            mean = covariance @ design.T @ data / SIGMA**2
+            thetas = rng.multivariate_normal(mean, covariance, size=n)
+            d_obs = np.sum((data - thetas @ design.T) ** 2, axis=1) / SIGMA**2
+            excesses[seed] = d_obs.mean() - d_obs.min()
+        return excesses
+
+    @pytest.mark.parametrize(("k", "n"), [(1, 500), (5, 100), (16, 500)])
+    def test_the_reference_is_the_distribution_of_exact_posteriors(self, k: int, n: int) -> None:
+        reference = excess_reference(k, n)
+        assert len(reference) == EXCESS_REFERENCE_SIZE
+        excesses = self._regressions(k, n, 400)
+        assert st.ks_2samp(excesses, reference).pvalue > 0.001
+        # 4 expected above the 1 % point; more than 12 has probability 4e-4.
+        assert np.sum(excesses >= np.quantile(reference, 0.99)) <= 12
+
+    def test_the_reference_is_fixed_by_the_counts(self) -> None:
+        again = excess_reference.__wrapped__(5, 200)
+        np.testing.assert_array_equal(again, excess_reference(5, 200))
+        assert np.all(np.diff(again) >= 0.0)
+        # The averages the documentation quotes for 500 draws, to its rounding.
+        for k, mean in ((5, 4.8), (16, 12.0), (50, 25.0)):
+            assert excess_reference(k, 500).mean() == pytest.approx(mean, abs=0.2)
+
+    @pytest.mark.parametrize("ratio", [6.0, 23.0])
+    def test_too_wide_is_in_the_tail_and_the_verdict_is_untouched(self, ratio: float) -> None:
+        for seed in range(5):
+            problem, run = exact_run(100, 1, seed, inflate=ratio**2)
+            check = predictive_check(run, problem, draws=200)
+            assert check.excess_tail["total"] == 1.0 / (EXCESS_REFERENCE_SIZE + 1)
+            assert check.excess_tail["default"] == check.excess_tail["total"]
+            assert check.excess["total"] > 10.0 * check.excess_expected
+            # The switch is off: the verdict is the p-value's alone.
+            assert check.verdict["total"] == (
+                "overdispersed" if check.p_value["total"] < 0.01 else "ok"
+            )
+
+    def test_the_exact_posterior_is_not(self) -> None:
+        tails = []
+        for seed in range(40):
+            problem, run = exact_run(100, 5, seed)
+            tails.append(predictive_check(run, problem, draws=200).excess_tail["total"])
+        # Binomial(40, 0.01): more than 4 has probability 6e-5.
+        assert np.sum(np.array(tails) <= 0.01) <= 4
+        assert np.median(tails) > 0.2
+
+    def test_an_exact_curved_posterior_can_be_in_the_tail_too(self) -> None:
+        """Why there is no verdict: a free noise scale, 10 data, sampled exactly.
+
+        The conjugate posterior of a mean and a noise scale under the flat prior
+        on both (the scale's logarithm): inverse-chi-square, then normal.
+        """
+        flagged = 0
+        for seed in range(40):
+            rng = np.random.default_rng([26, seed])
+            data = rng.normal(size=10)
+            squares = np.sum((data - data.mean()) ** 2)
+            variance = squares / rng.chisquare(9, size=2000)
+            centre = data.mean() + np.sqrt(variance / 10) * rng.normal(size=2000)
+            d_obs = 10 * np.log(variance) + (squares + 10 * (centre - data.mean()) ** 2) / variance
+            excess = float(d_obs.mean() - d_obs.min())
+            flagged += predictive_module._excess_tail(excess, 2, 2000, 2000.0) <= 0.01
+        # Measured 0.98 over 1000 data sets.
+        assert flagged >= 30
+
+    def test_the_verdict_behind_the_switch(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert predictive_module._EXCESS_VERDICT is False
+        problem, broad = exact_run(100, 1, 0, inflate=36.0)
+        assert predictive_check(broad, problem, draws=200).verdict["total"] == "ok"
+        monkeypatch.setattr(predictive_module, "_EXCESS_VERDICT", True)
+        check = predictive_check(broad, problem, draws=200)
+        assert check.verdict["total"] == predictive_module._EXCESS_WORD
+        # Never a dataset's own entry, never over the p-value's, never from a NaN.
+        assert check.verdict["default"] == "ok"
+        for verdict, tail in (("overdispersed", 1e-4), ("inapplicable", 1e-4)):
+            assert predictive_module._with_excess_verdict(verdict, tail) == verdict
+        assert predictive_module._with_excess_verdict("ok", np.nan) == "ok"
+
+    def test_only_the_total_has_a_position_when_there_are_several(self) -> None:
+        rng = np.random.default_rng(1)
+        design = rng.normal(size=(20, 2))
+        datasets = [
+            Dataset(spectrum(design @ np.ones(2) + SIGMA * rng.normal(size=20)), label=label)
+            for label in ("a", "b")
+        ]
+        problem = FittingProblem(Linear(design), datasets, seed=1)
+        run = run_of(problem, np.ones((120, 2)) + 0.05 * rng.normal(size=(120, 2)))
+        check = predictive_check(run, problem, draws=120)
+        assert np.isnan(check.excess_tail["a"]) and np.isnan(check.excess_tail["b"])
+        assert 0.0 < check.excess_tail["total"] <= 1.0
+
+    def test_correlated_draws_are_worth_fewer(self) -> None:
+        problem, mean, covariance = linear(40, 1, 3)
+        rng = np.random.default_rng(3)
+        walk = np.empty(4000)
+        walk[0] = rng.normal()
+        for i in range(1, len(walk)):
+            walk[i] = 0.9 * walk[i - 1] + np.sqrt(1 - 0.81) * rng.normal()
+        run = run_of(problem, mean + np.sqrt(covariance[0, 0]) * walk[:, None])
+        # D is quadratic in the walk: its autocorrelation time is 1.81/0.19 = 9.5.
+        every = predictive_check(run, problem, draws=4000)
+        assert 200 < every.n_effective < 800
+        # 200 taken at random from the 4000 are nearly independent of each other.
+        some = predictive_check(run, problem, draws=200)
+        assert 100 < some.n_effective < 180
+        # The larger of the two tails, so never below the raw count's.
+        excess = every.excess["total"]
+        raw = predictive_module._excess_tail(excess, 1, 4000, 4000.0)
+        assert every.excess_tail["total"] >= raw
+
+    def test_a_latent_process_and_a_population_are_inapplicable_by_name(self) -> None:
+        # Imported here: at module level pytest would collect that class again.
+        from test_results import TestArrayValuedParameters
+
+        class Slope(Model):
+            def __init__(self, prior: Any) -> None:
+                self.register_buffer("grid", np.arange(1.0, 21.0), unit=u.um)
+                self.register_parameter(Parameter("slope", prior))
+
+            def evaluate(self, **values: Any) -> Spectrum:
+                ctx = self.context(values)
+                return Spectrum(ctx["grid"] * u.um, ctx["slope"] * ctx["grid"] * u.Jy)
+
+        rng = np.random.default_rng(2)
+        observed = spectrum(np.arange(1.0, 21.0) + SIGMA * rng.normal(size=20))
+        population = Population(
+            "objects",
+            members=[Parameter("slope", HierarchicalPrior("norm", {"loc": "mu"}))],
+            hyperpriors=[Parameter("mu", st.norm(1.0, 1.0))],
+            over=["model"],
+        )
+        hierarchical = FittingProblem(
+            Slope(st.norm(0.0, 1.0)), [Dataset(observed)], populations=[population], seed=1
+        )
+        latent = TestArrayValuedParameters.latent_problem()
+        for problem, reason in (
+            (hierarchical, "the population 'objects'"),
+            (latent, "the latent Gaussian process of dataset 'counts'"),
+        ):
+            thetas = 1.0 + 0.01 * rng.normal(size=(100, problem.free_size))
+            run = run_of(problem, thetas)
+            check = predictive_check(run, problem, draws=100)
+            assert check.excess_note.startswith("inapplicable: ")
+            assert reason in check.excess_note
+            assert np.all(np.isnan(list(check.excess_tail.values())))
+            assert np.isnan(check.excess_expected)
+            assert np.isfinite(check.excess["total"])
+            assert run["calibration"].attrs["ampere_predictive_excess_note"] == check.excess_note
+        problem, run = exact_run(32, 2, 4)
+        assert predictive_check(run, problem, draws=100).excess_note == ""
+
+    def test_it_is_stored_and_drawn(self, tmp_path: Any) -> None:
+        problem, run = exact_run(32, 2, 4)
+        check = predictive_check(run, problem, draws=200)
+        assert f"(tail {check.excess_tail['total']:.2g})" in repr(check)
+        path = tmp_path / "run.nc"
+        to_netcdf(run, path)
+        stored = from_netcdf(path)["calibration"].dataset
+        assert float(stored["predictive_excess_tail"].values[-1]) == check.excess_tail["total"]
+        assert float(stored.attrs["ampere_predictive_effective_draws"]) == check.n_effective
+        assert float(stored.attrs["ampere_predictive_excess_expected"]) == check.excess_expected
+        assert stored.attrs["ampere_predictive_excess_note"] == ""
+        metadata = figure_metadata(plot_predictive_check(run))
+        assert metadata["total.predictive_excess_tail"] == f"{check.excess_tail['total']:.6g}"
+        # A check stored before the position existed is still drawn.
+        run["calibration"] = xarray.DataTree(
+            run["calibration"].to_dataset().drop_vars("predictive_excess_tail")
+        )
+        assert "total.predictive_excess_tail" not in figure_metadata(plot_predictive_check(run))
 
 
 class TestTheDiscrepancies:
@@ -434,6 +629,13 @@ class TestAnUnderTrainedNetworkIsFlagged:
             engine = SBIEngine(problem, method="npe", budget=budget)
             run = engine.run(draws=500, training={"max_num_epochs": epochs})
         check = predictive_check(run, problem, draws=200)
+        # W8.25: the excess tells the two networks apart as well.
+        ratio = check.excess["total"] / check.excess_expected
+        if flagged:
+            assert check.excess_tail["total"] <= 0.01
+            assert ratio > 1000.0
+        else:
+            assert ratio < 4.0
         for label in ("a", "b", "total"):
             if flagged:
                 # The exact posterior's sd is about 0.06; this network's is tens.
