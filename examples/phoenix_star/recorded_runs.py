@@ -3,8 +3,12 @@
 A run is a set of independent chains, each its own ``NUTSEngine`` run with its
 own sampler seed, written to its own file as it ends. Running the same command
 again computes only the chains that are missing, so an interrupted run resumes
-and a run can be extended by asking for more ``--chains``. Nothing is written
-into the repository: the files go to ``--output``.
+and a run can be extended by asking for more ``--chains``. ``settings.json`` keeps
+the sampler settings and the problem's hash (``ampere_problem_hash``: data, priors,
+model and its tables, noise and solver, and ampere's provenance schema), and a
+directory made with other settings, from another problem, or without the hash is
+refused; ``--summary`` still reads it. Nothing is written into the repository: the
+files go to ``--output``.
 
 Sixteen L-BFGS-B runs from prior draws look for the modes of the unconstrained
 density (``modes.json`` lists their end points, best first), and chain ``i`` starts
@@ -39,6 +43,7 @@ from typing import Any
 import numpy as np
 
 from ampere.core import FittingProblem
+from ampere.results import hash_of, problem_fingerprint
 
 from .phoenix_star import QUALIFIED_TRUTH, build_problem
 
@@ -147,10 +152,27 @@ def run_chains(
         "target_accept_prob": target_accept_prob,
         "max_tree_depth": max_tree_depth,
     }
+    identity = hash_of(problem_fingerprint(problem))
     recorded = directory / "settings.json"
-    if recorded.exists() and json.loads(recorded.read_text()) != settings:
-        raise SystemExit(f"{directory} holds a run with other settings; use another directory.")
-    recorded.write_text(json.dumps(settings))
+    if recorded.exists():
+        held = json.loads(recorded.read_text())
+        held_identity = held.pop("problem_hash", None)
+        if held != settings:
+            raise SystemExit(f"{directory} holds a run with other settings; use another directory.")
+        if held_identity is None:
+            raise SystemExit(
+                f"{directory} holds a run that does not say which problem it fitted, so its chains "
+                f"may not belong with new ones. Use another directory; or, if you know that the "
+                f'problem is unchanged, add "problem_hash": "{identity}" to {recorded}.'
+            )
+        if held_identity != identity:
+            raise SystemExit(
+                f"{directory} holds a run of another problem: the data, a prior, the model, the "
+                f"noise or ampere's provenance schema has changed since (hash {held_identity}, "
+                f"now {identity}). Use another directory."
+            )
+    else:
+        recorded.write_text(json.dumps({**settings, "problem_hash": identity}))
     if chains > STARTS:
         raise SystemExit(f"at most {STARTS} chains, got {chains}.")
     starts = _starts(problem, directory)

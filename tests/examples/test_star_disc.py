@@ -11,6 +11,7 @@ the tracked CASSIS spectrum, and a tiny
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 
 import numpy as np
@@ -391,7 +392,7 @@ def _agreement(backend: str) -> FittingProblem:
 
 
 def _finite_difference_gradient(point: np.ndarray, step: float = 1e-5) -> np.ndarray:
-    """Central differences of the *reference* backend's density, so independent of the native one."""
+    """Central differences of the reference backend's density, not of the native one's."""
     density = build_problem(synthetic=True).log_prob_unconstrained
     shifts = step * np.eye(point.size)
     return np.array([(density(point + h) - density(point - h)) / (2.0 * step) for h in shifts])
@@ -435,11 +436,37 @@ def test_jax_agrees_with_the_reference_and_has_its_gradient() -> None:
 
 
 @needs_jax
+def test_the_recorded_runs_find_their_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two starts, on the cheapest problem: the two datasets with no GP and no IRS.
+    from examples.phoenix_star import recorded_runs
+
+    monkeypatch.setattr(recorded_runs, "STARTS", 2)
+    problem = build_problem("jax", synthetic=True, gp=False, irs=None)
+    starts = recorded_runs._starts(problem, tmp_path)
+    assert starts.shape == (2, problem.free_size) and np.isfinite(starts).all()
+    record = json.loads((tmp_path / "modes.json").read_text())
+    found = record["log_prob_unconstrained"]
+    assert found == sorted(found, reverse=True) and len(record["modes"]) == 2
+    best = problem.unconstrain(np.array(list(record["modes"][0].values())))
+    assert problem.log_prob_unconstrained(best) == pytest.approx(found[0], rel=1e-6)
+    # Kept: a second call reads the file and optimises nothing.
+    assert np.array_equal(recorded_runs._starts(problem, tmp_path), starts)
+
+
+@needs_jax
 def test_the_recorded_runs_resume(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # A two-chain run made in two sittings: the second leaves the first's chain
     # alone. Five draws say nothing about the posterior, and none is asserted.
+    # The starts are given: finding them is most of a short run's time.
+    from examples.phoenix_star.recorded_runs import STARTS, run_chains
     from examples.star_disc.recorded_runs import main as recorded
 
+    labels = build_problem().parameters.free_labels()
+    start = [{**QUALIFIED_TRUTH, **UNITY, **NOISE}[label] for label in labels]
+    (tmp_path / "synthetic").mkdir()
+    np.save(tmp_path / "synthetic" / "starts.npy", np.tile(start, (STARTS, 1)))
     argv = ["synthetic", "--output", str(tmp_path), "--warmup", "2", "--draws", "5"]
     argv += ["--max-tree-depth", "2"]
     assert recorded([*argv, "--chains", "1"]) == 0
@@ -451,3 +478,24 @@ def test_the_recorded_runs_resume(tmp_path: Path, capsys: pytest.CaptureFixture[
     assert "NOT CONVERGED" in capsys.readouterr().out
     with pytest.raises(SystemExit, match="other settings"):
         recorded([*argv, "--draws", "6"])
+
+    # Nor is the run continued with another problem, or when it does not name its own.
+    def resume(**changed: bool) -> None:
+        run_chains(
+            lambda: build_problem("jax", solver="quasisep", synthetic=True, **changed),
+            tmp_path / "synthetic",
+            chains=2,
+            warmup=2,
+            draws=5,
+            max_tree_depth=2,
+        )
+
+    resume()
+    with pytest.raises(SystemExit, match="another problem"):
+        resume(limits=False)
+    settings = tmp_path / "synthetic" / "settings.json"
+    held = json.loads(settings.read_text())
+    identity = held.pop("problem_hash")
+    settings.write_text(json.dumps(held))
+    with pytest.raises(SystemExit, match=f"does not say which problem.*{identity}"):
+        resume()

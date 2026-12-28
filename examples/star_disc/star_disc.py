@@ -302,9 +302,9 @@ LL GP length          6.8e-2 [3.7e-3, 2.4e-1]        7.0e-2 [4.2e-3, 2.3e-1]
 
 The last two rows are the model's flux at the limits' bands. The declaration moves
 ``beta`` by 0.03, about a third of a posterior standard deviation, and lowers both
-fluxes, the direction it implies; every other parameter moves by less than that. The model lies above
-the recorded 2.1 mJy at 500 micron, by about 1.6 times its 7 mJy uncertainty, and
-below the recorded 10.7 mJy at 870.
+fluxes, the direction it implies; every other parameter moves by less than that.
+The model lies above the recorded 2.1 mJy at 500 micron, by about 1.6 times its
+7 mJy uncertainty, and below the recorded 10.7 mJy at 870.
 
 All the chains, here and in the coverage run, start at the best optimum the
 optimiser finds, each with its own jitter, so R-hat does not test separate basins.
