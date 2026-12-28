@@ -127,7 +127,7 @@ approximate on top of an approximation.
 rank-``m`` factorisation, on an *equispaced grid of frequencies* instead of a box
 of sines, and that choice has one consequence: the ``m``-by-``m`` matrix the solve
 needs is Toeplitz, so it is assembled from sums over the data at
-``O(N 2^d m)`` and the ``(N, m)`` block of basis functions that dominates
+``O(N 2^d m)`` (work item W8.37 is to replace those sums with a non-uniform FFT), and the ``(N, m)`` block of basis functions that dominates
 ``HilbertSpaceGP``'s memory is never formed. The factorisation itself is still an
 exact ``O(m³)`` Cholesky: a likelihood needs a log-determinant, and the fast
 estimates of one are random, which would hand a sampler a noisy target.

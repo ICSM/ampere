@@ -1569,8 +1569,9 @@ name: `DIFFERENTIABLE`, `BATCHABLE`, and in the conformance battery at the same
 * **There is no FFT in the likelihood.** `G` is a sum over samples at arbitrary
   coordinates, so it is assembled by the separable products of W5.6
   (`O(N 2^d m)`), not by a transform; a non-uniform FFT would reach
-  `O(N + m log m)` for that step at the price of an approximation of its own, and
-  the assembly is not the step that limits the method. The FFT remains in
+  `O(N + m log m)` for that step at the price of a tolerance of its own. The direct
+  sums are the first assembly and not the intended one: W8.37 is to replace them
+  with non-uniform FFTs (`finufft`) on every backend. The uniform FFT remains in
   `toeplitz_matvec` and the conjugate-gradient route built on it, which W5.6
   measured and no solver calls.
 * **`condition`'s mean is one solve against the factor**, on every backend:
