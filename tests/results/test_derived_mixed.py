@@ -7,6 +7,7 @@ real dataset, and the readers follow the same rule for the real one.
 from __future__ import annotations
 
 import json
+import warnings
 from typing import Any
 
 import astropy.units as u
@@ -83,7 +84,7 @@ class Both(Model):
         )
 
 
-def problem(real: str = "sed", *, upper: float = 2.0) -> FittingProblem:
+def problem(real: str = "sed", *, upper: float = 2.0, extra: str | None = None) -> FittingProblem:
     vis = VisibilitySet(
         U, V, np.full(3, 2.2) * u.micron, np.ones(3) + 0j, uncertainty=np.full(3, 0.1)
     )
@@ -104,6 +105,13 @@ def problem(real: str = "sed", *, upper: float = 2.0) -> FittingProblem:
             label=real,
         ),
     }
+    if extra is not None:
+        datasets[extra] = Dataset(
+            sed,
+            Instrument([], channel="sed"),
+            Likelihood(GaussianFamily(), sed_noise),
+            label=extra,
+        )
     return FittingProblem(Both(upper), DatasetCollection(datasets), seed=1)
 
 
@@ -158,11 +166,93 @@ def test_component_with_no_complex_dataset_is_refused(name: str) -> None:
         ADDERS[name](run(fitting), fitting, datasets=["sed"], component="real")
 
 
+@pytest.mark.parametrize("component", ["real", "imag", "abs", "phase"])
 @pytest.mark.parametrize("name", list(ADDERS))
-def test_a_view_that_would_overwrite_a_real_dataset_is_refused(name: str) -> None:
-    fitting = problem("vis_abs")
-    with pytest.raises(ResultsError, match="would be stored as 'vis_abs'"):
-        ADDERS[name](run(fitting), fitting, component="abs")
+def test_a_view_that_would_overwrite_a_real_dataset_is_refused(name: str, component: str) -> None:
+    fitting = problem(f"vis_{component}")
+    recorder = DrawRecorder(fitting)
+    recorder.record({"model.flux": 1.0})
+    # observed=True would refuse vis_real and vis_imag at emission.
+    tree = recorder.emit(engine="fixture", observed=False)
+    with pytest.raises(ResultsError, match=f"would be stored as 'vis_{component}'"):
+        ADDERS[name](tree, fitting, component=component)
+
+
+class Pair(Model):
+    """Two visibility channels, the second at three times the first."""
+
+    def __init__(self, labels: tuple[str, str]) -> None:
+        self.labels = labels
+        self.register_parameter(Parameter("flux", st.loguniform(0.5, 2.0)))
+
+    def evaluate(self, **values: Any) -> ModelResult:
+        flux = self.context(values)["flux"]
+        return ModelResult(
+            {
+                label: VisibilitySet(
+                    U,
+                    V,
+                    np.full(3, 2.2) * u.micron,
+                    (1 + 2 * (label == max(self.labels, key=len))) * flux * np.ones(3) + 0j,
+                )
+                for label in self.labels
+            }
+        )
+
+
+def pair(labels: tuple[str, str]) -> FittingProblem:
+    datasets = {}
+    for label in labels:
+        observed = VisibilitySet(
+            U, V, np.full(3, 2.2) * u.micron, np.ones(3) + 0j, uncertainty=np.full(3, 0.1)
+        )
+        noise = GaussianProcessNoise(Matern32(0.3, 1.0, axes=("u", "v")), solver=DenseGP())
+        datasets[label] = Dataset(
+            observed,
+            Instrument([], channel=label),
+            Likelihood(ComplexGaussianFamily(), noise),
+            label=label,
+        )
+    return FittingProblem(Pair(labels), DatasetCollection(datasets), seed=1)
+
+
+@pytest.mark.parametrize("component", ["real", "abs"])
+@pytest.mark.parametrize("suffixed_first", [False, True])
+@pytest.mark.parametrize("name", list(ADDERS))
+def test_two_complex_datasets_whose_names_chain_are_both_kept(
+    name: str, suffixed_first: bool, component: str
+) -> None:
+    labels = ("a", f"a_{component}")
+    if suffixed_first:
+        labels = labels[::-1]
+    fitting = pair(labels)
+    both = ADDERS[name](run(fitting), fitting, component=component)[name]
+    for label in labels:
+        fitting = pair(labels)
+        alone = ADDERS[name](run(fitting), fitting, datasets=[label], component=component)[name]
+        for variable in alone.data_vars:
+            assert both[variable].dims == alone[variable].dims, variable
+            np.testing.assert_array_equal(both[variable].values, alone[variable].values)
+
+
+@pytest.mark.parametrize(
+    ("taken", "observed"),
+    [("vis_index", True), ("vis__plot_coordinate", True), ("vis_u", False)],
+)
+@pytest.mark.parametrize("name", ["posterior_predictive", "residuals", "predictions"])
+def test_a_name_taken_by_an_axis_is_refused(name: str, taken: str, observed: bool) -> None:
+    fitting = problem(taken)
+    recorder = DrawRecorder(fitting)
+    recorder.record({"model.flux": 1.0})
+    tree = recorder.emit(engine="fixture", observed=observed)
+    with pytest.raises(ResultsError, match=rf"cannot hold \['{taken}'\]"):
+        ADDERS[name](tree, fitting, component="real")
+    assert name not in tree.children
+
+
+def test_base_label_refuses_a_string_for_real() -> None:
+    with pytest.raises(ResultsError, match="as a collection, not the string"):
+        base_label("vis_real", "real", real='["other_vis_real"]')
 
 
 @pytest.mark.parametrize("name", list(ADDERS))
@@ -185,30 +275,60 @@ def test_a_call_over_one_kind_has_no_new_attribute(name: str) -> None:
         assert "ampere_uncomponented_datasets" not in group_of(name, "sed", **kwargs).attrs
 
 
+def drawn(axis: Any) -> list[np.ndarray]:
+    """What an axis holds: its lines, its filled regions and its bars."""
+    held = [np.asarray(line.get_xydata(), dtype=float) for line in axis.lines]
+    held += [path.vertices for collection in axis.collections for path in collection.get_paths()]
+    held += [np.asarray(patch.get_path().vertices) for patch in axis.patches]
+    held += [np.asarray(patch.get_patch_transform().get_matrix()) for patch in axis.patches]
+    return held
+
+
 @pytest.mark.parametrize("real", ["sed", "sed_real"])
-def test_the_plots_and_readers_draw_both(real: str) -> None:
+def test_the_plots_and_readers_match_separate_calls(real: str) -> None:
     plt = pytest.importorskip("matplotlib.pyplot")
-    fitting = problem(real)
-    tree = run(fitting)
-    for adder in ADDERS.values():
-        adder(tree, fitting, component="real")
+    both = ["vis", real]
+    trees = {}
+    for key, labels, component in (
+        ("both", both, "real"),
+        ("vis", ["vis"], "real"),
+        (real, [real], None),
+    ):
+        fitting = problem(real)
+        tree = run(fitting)
+        for adder in ADDERS.values():
+            adder(tree, fitting, datasets=labels, component=component)
+        trees[key] = (tree, component)
+
     # Named: with ``datasets=None`` a multi-axis kind's raw axes are listed as
     # datasets too, a fault older than this item and not specific to a mixed group.
-    both = ["vis", real]
-    with pytest.warns(UserWarning, match="Gaussian-process"):
-        residuals = plot_residuals(tree, datasets=both, component="real", n_permutations=19)
-    for figure in (
-        plot_posterior_predictive(tree, datasets=both, component="real"),
-        plot_gp_localisation(tree, datasets=both, component="real"),
-        residuals,
-    ):
-        titles = " ".join(axis.get_title() + axis.get_ylabel() for axis in figure.axes)
-        assert "vis" in titles and real in titles
-        assert "vis_real" not in titles
-    for label in ("vis", real):
-        residual_whiteness(tree, dataset=label, component="real", n_permutations=19)
-        score = gp_localisation_score(tree, dataset=label, component="real")
-        assert np.asarray(score.values).shape == (3 if label == "vis" else 4,)
+    plots = (
+        (plot_posterior_predictive, {}, 2),
+        (plot_residuals, {"n_permutations": 19}, 2),
+        (plot_gp_localisation, {}, 1),
+    )
+    for plot, options, panels in plots:
+        figures = {}
+        for key, (tree, component) in trees.items():
+            labels = both if key == "both" else [key]
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", "dataset", UserWarning)
+                figures[key] = plot(tree, datasets=labels, component=component, **options)
+        for index, label in enumerate(both):
+            together = figures["both"].axes[panels * index : panels * (index + 1)]
+            for mine, alone in zip(together, figures[label].axes, strict=True):
+                assert mine.get_title() == alone.get_title()
+                for x, y in zip(drawn(mine), drawn(alone), strict=True):
+                    np.testing.assert_array_equal(x, y)
+    for label in both:
+        tree, component = trees[label]
+        for reader, options, field in (
+            (residual_whiteness, {"n_permutations": 19}, "p_value"),
+            (gp_localisation_score, {}, "values"),
+        ):
+            mine = reader(trees["both"][0], dataset=label, component="real", **options)
+            alone = reader(tree, dataset=label, component=component, **options)
+            np.testing.assert_array_equal(getattr(mine, field), getattr(alone, field))
     plt.close("all")
 
 
@@ -232,9 +352,37 @@ def test_an_averaged_group_still_draws_both(group: str) -> None:
     assert sorted(average.tree[group].data_vars)[:1] == ["sed_real"]
     attrs = average.tree[group].attrs
     assert json.loads(attrs["ampere_uncomponented_datasets"]) == ["sed_real"]
+    averaged = average.tree[group]
+    for variable in ("vis_real", "sed_real"):
+        for model, stored in runs.items():
+            rows = averaged[variable].values[0][averaged["model"].values == model]
+            held = stored[group][variable].values.reshape(-1, rows.shape[1])
+            assert len(rows) == average.counts[model] > 0
+            assert {row.tobytes() for row in rows} <= {row.tobytes() for row in held}
     if group == "posterior_predictive":
         figure = plot_posterior_predictive(
             average.tree, datasets=["vis", "sed_real"], component="real"
         )
         assert len(figure.axes) == 4
         plt.close(figure)
+
+
+def test_a_view_is_not_averaged_with_a_real_dataset_of_the_same_name() -> None:
+    runs = {}
+    for name, upper in (("view", 2.0), ("real", 3.0)):
+        fitting = problem(upper=upper, extra="vis_abs")
+        tree = run(fitting)
+        if name == "view":
+            add_predictions(tree, fitting, datasets=["vis", "sed"], component="abs")
+        else:
+            add_predictions(tree, fitting, datasets=["vis_abs", "sed"])
+        tree.attrs.update(
+            {
+                "ampere_log_evidence": -1.0,
+                "ampere_log_evidence_err": 0.1,
+                "ampere_evidence_method": "nested_sampling",
+            }
+        )
+        runs[name] = tree
+    with pytest.raises(ResultsError, match="differently"):
+        average_predictives(evidence_table(runs), runs, group="predictions")

@@ -128,6 +128,7 @@ __all__ = [
     "component_variable",
     "gp_localisation",
     "pointwise_as_log_likelihood",
+    "uncomponented_datasets",
 ]
 
 #: Replicate observations ``y_rep ~ p(y | θ_k)``, one variable per dataset,
@@ -264,7 +265,7 @@ def _require_component_applies(
         )
     for label in labels:
         stored = component_variable(label, component)
-        if complex_valued[label] and stored in labels:
+        if complex_valued[label] and stored in labels and not complex_valued[stored]:
             raise ResultsError(
                 f"dataset {label!r}'s {component!r} view would be stored as {stored!r}, which "
                 f"is also the label of a real-valued dataset in this call. Rename one of the "
@@ -320,6 +321,11 @@ def base_label(name: str, component: str | None, *, real: Collection[str] = ()) 
     datasets stored bare beside the component views. Such a name is its own
     label, even where it ends in ``_<component>``.
     """
+    if isinstance(real, str):
+        raise ResultsError(
+            f"base_label's real= takes the labels as a collection, not the string {real!r}; "
+            f"ampere.results.uncomponented_datasets(group) returns them."
+        )
     if name in real:
         return name
     if component and name.endswith(f"_{component}") and len(name) > len(component) + 1:
@@ -338,10 +344,24 @@ def _rename_for_component(
     Applied identically to the ``variables`` payload and to ``dims``, so a
     variable and its own dimension list are found under the same key.
     """
-    renamed = dict(mapping)
-    for label in labels:
-        if complex_valued.get(label, False) and label in renamed:
-            renamed[component_variable(label, component)] = renamed.pop(label)
+    names = {
+        label: component_variable(label, component)
+        for label in labels
+        if complex_valued.get(label, False) and label in mapping
+    }
+    return _renamed(mapping, names)
+
+
+def _renamed(mapping: Mapping[str, Any], names: Mapping[str, str]) -> dict[str, Any]:
+    """A new dict with the keys in *names* renamed, in that order, after the rest.
+
+    Built from *mapping* as it was: renaming in place would let one dataset's
+    new name replace another's entry before that one was renamed (datasets ``a``
+    and ``a_abs`` under ``component="abs"``).
+    """
+    renamed = {key: value for key, value in mapping.items() if key not in names}
+    for old, new in names.items():
+        renamed[new] = mapping[old]
     return renamed
 
 
@@ -958,16 +978,14 @@ def _rename_roles_for_component(
     (:func:`component_variable`), which is what lets a reader recover "the
     label" from either half of the pair the same way.
     """
-    renamed = dict(mapping)
-    for label in labels:
-        if not complex_valued.get(label, False):
-            continue
-        stored = component_variable(label, component)
-        for role in roles:
-            old_key = f"{label}_{role}"
-            if old_key in renamed:
-                renamed[f"{stored}_{role}"] = renamed.pop(old_key)
-    return renamed
+    names = {
+        f"{label}_{role}": f"{component_variable(label, component)}_{role}"
+        for label in labels
+        if complex_valued.get(label, False)
+        for role in roles
+        if f"{label}_{role}" in mapping
+    }
+    return _renamed(mapping, names)
 
 
 def gp_localisation(
@@ -1691,6 +1709,14 @@ def _attach(
     dims — bypassing arviz's assumption that every variable named in the
     ``group`` dict above carries the group's own leading ``(chain, draw)``.
     """
+    taken = {*(extra_variables or {}), *coords, *(dim for names in dims.values() for dim in names)}
+    clashes = sorted(set(variables) & taken)
+    if clashes:
+        raise ResultsError(
+            f"the {group!r} group cannot hold {clashes}: each is also the name of another "
+            f"dataset's axis or coordinate in this group, so one would replace the other. "
+            f"Rename the dataset, or ask for them in separate calls."
+        )
     arviz = _require_arviz()
     resolved = dict(coords)
     resolved[DRAW_DIM] = kept

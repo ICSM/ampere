@@ -1155,7 +1155,11 @@ def plot_residuals(
         label
         for label in labels
         if label in _p.gp_datasets(tree)
-        and len(set(group[component_variable(label, component)].dims) - {"chain", "draw"}) == 1
+        and len(
+            set(group[component_variable(label, component_of_label(label, component, real))].dims)
+            - {"chain", "draw"}
+        )
+        == 1
     ]
     if fitted_with_gp:
         warnings.warn(
