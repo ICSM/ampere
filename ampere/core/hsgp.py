@@ -148,11 +148,13 @@ def basis_size(counts: Sequence[int]) -> int:
     return total
 
 
-def normalise_counts(basis_size_declaration: int | Sequence[int]) -> tuple[int, ...]:
+def normalise_counts(
+    basis_size_declaration: int | Sequence[int], *, owner: str = "HilbertSpaceGP"
+) -> tuple[int, ...]:
     """Read a ``basis_size`` declaration as a per-axis tuple, validating it.
 
     An integer is one axis; a sequence is one entry per axis, in the order the
-    kernel selects them.
+    kernel selects them. *owner* is the solver a refusal names.
     """
     if isinstance(basis_size_declaration, (int, np.integer)):
         counts: tuple[int, ...] = (int(basis_size_declaration),)
@@ -160,13 +162,13 @@ def normalise_counts(basis_size_declaration: int | Sequence[int]) -> tuple[int, 
         counts = tuple(int(count) for count in basis_size_declaration)
     if not counts:
         raise LikelihoodError(
-            "HilbertSpaceGP's basis_size must name at least one axis; an empty sequence "
+            f"{owner}'s basis_size must name at least one axis; an empty sequence "
             "declares no basis at all."
         )
     for count in counts:
         if count < 1:
             raise LikelihoodError(
-                f"HilbertSpaceGP's basis_size must be positive on every axis, got {counts!r}."
+                f"{owner}'s basis_size must be positive on every axis, got {counts!r}."
             )
     return counts
 

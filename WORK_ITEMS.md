@@ -5647,7 +5647,25 @@ intended to REPLACE the current direct-sum assembly with non-uniform FFTs
 on all backends** (reference, torch, jax). The direct sums survive as the
 tests' oracle, and as a small-N path only if the benchmark shows them
 faster there; where the text below says "kept and selectable", read it
-under this ruling. **The record's gap:** Peter recalls deciding in an earlier discussion that
+under this ruling. **Ruled 2026-12-28 (Peter) on stage 1's five questions** (the report:
+`/tmp/claude-1000/w8.37/REPORT.md`; its findings are in the handoff).
+**(1) The libraries:** `finufft` as a CORE dependency (his "either c or
+a; c definitely if the EFGP is available on the native backend ... C might
+be better overall" — the solver is on all three backends, so (c)), and
+`jax-finufft` in the existing `jax` extra except on Windows, where no
+wheel exists and the direct sums remain. **(2) Torch:** our own wrapper
+over `finufft`/`cufinufft` for now (`pytorch-finufft` returns silently
+wrong second derivatives and is dormant), the door left open to that
+package if its Hessian is fixed; a bug report is drafted for upstream and
+posted only on his word. **(3) Hashing:** the path and the tolerance stay
+OUT of the hash; the tolerance is fixed at 1e-12 and nothing looser than
+1e-9 is accepted; path, tolerance, library and version go in
+`provenance_config()`. **(4) Scope:** the type-2 quantities (conditional
+mean and variance, leave-one-out, the latent draw) are in this item.
+**(5) jax on the GPU:** `jax-finufft` is built from source on the cluster
+for the benchmark, and what users get is decided from the numbers. These
+settle the matching "questions the record does not settle" below; the
+exact Cholesky log-determinant stays. **The record's gap:** Peter recalls deciding in an earlier discussion that
 `finufft` is the way to implement an EFGP; nothing in the plan, the items
 or the handoff recorded it, W5.6's prototype assembled by direct sums, and
 W8.7's item said only "by FFT". The decision-log row of 2026-12-28 now
@@ -6044,6 +6062,7 @@ reasoning is the horizon memo's §11 and the user-journeys memo's §5–§6.
 | W8.10 | merged 2026-12-27 at `94a92e4` (PR #99). `read_cassis` and the star-disc twin's real IRS spectrum; `mask_flags` defaults to `("status", "flag2", "flag3")`. The HD 105 optical-photometry diagnosis is **held by Peter**. Follow-up: W8.30 |
 | W8.17 | merged 2026-12-27 at `be4fec4` (PR #100). `predictive_check` and `plot_predictive_check` in observation space; `excess` stays a number without a verdict. Follow-up: W8.25 |
 | W8.6 | merged 2026-12-27 at `498a7aa` (PR #101). `ampere.results.compare`: the evidence table, `bridge_evidence`, `savage_dickey`; `harmonic_evidence` refuses. One hand-resolved merge in `overview.rst`'s engine table (`d933129`). Follow-ups: W8.23, W8.24, W8.27 |
+| W8.7 | merged 2026-12-28 at `4136551` (PR #113, on Peter's word of 2026-12-28; CI green on `269c652`). `EquispacedFourierGP` on torch and jax (twins agreeing with the reference to 1e-12 in log p; `SolverKind.FOURIER` in the conformance battery; `likelihoods.md` §7 'shipped'), the timing harness and the CPU column of the solver-by-device table. Opus-authored, Fable-reviewed (no correctness fault; five medium findings fixed in nine commits, among them the reference's conditional mean at high signal-to-noise, dating from W5.6). **Left for W8.37, as ruled:** no FFT in the assembly (direct sums, to be replaced by non-uniform FFTs on all backends) and the GPU column (pending the cluster run). Follow-up: W8.37 |
 | W8.20–W8.34 | **drafted and ruled**, merged as text 2026-12-27 at `fc4313c` (PR #102); none started. `1.0.0b3` waits for W8.20, W8.26, W8.27, W8.30 (less its held part) and W8.31 |
 | W8.12 | merged 2026-12-27 at `3023027` (PR #98, on Peter's word). `read_uvtable`: text, `.npz` and UVFITS; CASA's exports read natively from the header, `convention="casa"`/`"ampere"` elsewhere; a simulated CASA fixture in `tests/data`. Checked against CASA 6.7.6 and 6.4.4 (twelve fixes), then an adversarial review (findings 1–7 and 9 fixed in eight commits; finding 8 settled by amending the Accept line). Follow-ups: W8.35, W8.36 |
 | SBI leftovers | merged 2026-12-27 at `df9ee9d` (PR #105). The visibilities coverage row is the median of five fits at 1000 simulations; the narrowed arms assert spread, not a p-value; `sbi.rst`'s `c2st_ranks` passage corrected |

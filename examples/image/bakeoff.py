@@ -63,10 +63,7 @@ from typing import Any
 import numpy as np
 
 from ampere.core import (
-    DenseGP,
-    EquispacedFourierGP,
     GaussianFamily,
-    HilbertSpaceGP,
     Likelihood,
     VecchiaResponseGP,
     negotiate,
@@ -197,7 +194,9 @@ def kernel_for(
     return getattr(module, family)(amplitude, length_scale, axes=("x", "y"))
 
 
-def solver_arms(*, coarse: bool = False, include_dense: bool = True) -> list[tuple[str, Any]]:
+def solver_arms(
+    *, coarse: bool = False, include_dense: bool = True, backend: str = "reference"
+) -> list[tuple[str, Any]]:
     """The arms, at matched resolution: HSGP, EFGP and Vecchia, plus the anchor.
 
     ``m`` is matched *by frequency reach* rather than by count. HSGP's ``m``
@@ -206,24 +205,31 @@ def solver_arms(*, coarse: bool = False, include_dense: bool = True) -> list[tup
     reaches the same place. That is why the counts below are 8 against 9, and
     16 against 17, rather than being equal numbers that would quietly compare
     two different bandwidths.
+
+    On *backend*'s own solver classes since W8.7, which gave EFGP its native
+    twins. Vecchia is a reference-path prototype and appears there alone.
     """
+    module = study._noise_module(backend)
     hilbert, fourier, width = (8, 9, 10) if coarse else (16, 17, 30)
     arms: list[tuple[str, Any]] = []
     if include_dense:
-        arms.append(("DenseGP", DenseGP()))
+        arms.append(("DenseGP", module.DenseGP()))
     arms.append(
         (
             f"HSGP m={hilbert**2}",
-            HilbertSpaceGP(basis_size=(hilbert, hilbert), boundary_factor=BOUNDARY_FACTOR),
+            module.HilbertSpaceGP(basis_size=(hilbert, hilbert), boundary_factor=BOUNDARY_FACTOR),
         )
     )
     arms.append(
         (
             f"EFGP m={fourier**2}",
-            EquispacedFourierGP(basis_size=(fourier, fourier), boundary_factor=BOUNDARY_FACTOR),
+            module.EquispacedFourierGP(
+                basis_size=(fourier, fourier), boundary_factor=BOUNDARY_FACTOR
+            ),
         )
     )
-    arms.append((f"Vecchia k={width}", VecchiaResponseGP(neighbours=width, seed=gen.SEED)))
+    if backend == "reference":
+        arms.append((f"Vecchia k={width}", VecchiaResponseGP(neighbours=width, seed=gen.SEED)))
     return arms
 
 
@@ -275,6 +281,11 @@ def _accuracy(case: Case, kernel: Any, solver: Any, exact_log_prob: float) -> tu
     )
 
 
+def _dense(backend: str) -> Any:
+    """*backend*'s exact solver, so that a native kernel meets a native solve."""
+    return study._noise_module(backend).DenseGP()
+
+
 def measure_accuracy(
     *,
     sizes: Sequence[int] = ACCURACY_SIZES,
@@ -293,10 +304,10 @@ def measure_accuracy(
     for pixels in sizes:
         case = study_case(pixels, backend=backend, seed=seed)
         kernel = kernel_for(case, "Matern32", backend=backend)
-        exact = DenseGP().log_marginal_likelihood(
+        exact = _dense(backend).log_marginal_likelihood(
             kernel, case.coordinates, case.residual, case.variance, {}
         )
-        for name, solver in solver_arms(coarse=coarse, include_dense=True):
+        for name, solver in solver_arms(coarse=coarse, include_dense=True, backend=backend):
             measured = _accuracy(case, kernel, solver, exact)
             results.append(
                 SolverAccuracy(
@@ -359,10 +370,10 @@ def measure_smoothness(
     for length_scale in length_scales:
         for family in SMOOTHNESS:
             kernel = kernel_for(case, family, length_scale=length_scale, backend=backend)
-            exact = DenseGP().log_marginal_likelihood(
+            exact = _dense(backend).log_marginal_likelihood(
                 kernel, case.coordinates, case.residual, case.variance, {}
             )
-            for name, solver in solver_arms(coarse=coarse, include_dense=False):
+            for name, solver in solver_arms(coarse=coarse, include_dense=False, backend=backend):
                 measured = _accuracy(case, kernel, solver, exact)
                 results.append(
                     SolverAccuracy(
@@ -420,7 +431,9 @@ def _measure(call: Callable[[], float]) -> tuple[float, float, float]:
     :mod:`tracemalloc` rather than ``resource.getrusage``, for
     :func:`examples.image.study.benchmark_solvers`' reason: the question is
     what this *solve* allocates, and a process high-water mark would be
-    dominated by whatever ran before it.
+    dominated by whatever ran before it. It sees numpy's allocations and
+    neither torch's nor jax's, so the peak column is the reference backend's
+    alone; ``tests/scaling/solver_table.py`` has the native solvers' memory.
     """
     gc.collect()
     tracemalloc.start()
@@ -458,7 +471,9 @@ def measure_cost(
         case = study_case(pixels, backend=backend, seed=seed)
         kernel = kernel_for(case, "Matern32", backend=backend)
         noise_module = study._noise_module(backend)
-        for name, solver in solver_arms(coarse=coarse, include_dense=pixels < dense_below):
+        for name, solver in solver_arms(
+            coarse=coarse, include_dense=pixels < dense_below, backend=backend
+        ):
             likelihood = Likelihood(
                 GaussianFamily(), noise_module.GaussianProcessNoise(kernel, solver)
             )
@@ -528,11 +543,13 @@ def measure_resolution(
         arms: list[tuple[str, Any]] = [
             (
                 f"HSGP m={per_axis**2}",
-                HilbertSpaceGP(basis_size=(per_axis, per_axis), boundary_factor=BOUNDARY_FACTOR),
+                noise_module.HilbertSpaceGP(
+                    basis_size=(per_axis, per_axis), boundary_factor=BOUNDARY_FACTOR
+                ),
             ),
             (
                 f"EFGP m={(per_axis + 1) ** 2}",
-                EquispacedFourierGP(
+                noise_module.EquispacedFourierGP(
                     basis_size=(per_axis + 1, per_axis + 1), boundary_factor=BOUNDARY_FACTOR
                 ),
             ),

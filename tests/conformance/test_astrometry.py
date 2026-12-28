@@ -765,29 +765,31 @@ class TestHeteroscedasticJointNoise:
         through = problem.log_likelihood(THETA_JOINT)
         assert abs(through - reference) < tolerances.cross_solver * max(1.0, abs(reference))
 
+    @pytest.mark.parametrize("kind", [SolverKind.HILBERT, SolverKind.FOURIER], ids=str)
     def test_the_reduced_rank_route_converges_to_the_dense_answer(
-        self, backend: ConformanceBackend, tolerances: Tolerances
+        self, backend: ConformanceBackend, tolerances: Tolerances, kind: SolverKind
     ) -> None:
-        """``HilbertSpaceGP`` bound: W5.4's convergence class, tightening with ``m``."""
+        """A feature solver bound: W5.4's convergence class, tightening with ``m``."""
         pieces = pieces_or_skip(backend)
         joint_or_skip(backend)
-        if SolverKind.HILBERT not in backend.capabilities.solvers:
-            pytest.skip(f"{backend.name} declares no reduced-rank spectral solver.")
+        if kind not in backend.capabilities.solvers:
+            pytest.skip(f"{backend.name} declares no {kind} solver.")
         _, _, residual, variance = self._pieces(backend, pieces, CHANNEL_SIGMAS)
         reference = oracle_log_density(variance, residual)
         columns = [residual[: EPOCHS.size], residual[EPOCHS.size :]]
         errors = []
         for size in REDUCED_RANK_SIZES:
+            rank = size + 1 if kind is SolverKind.FOURIER else size  # equal frequency reach
             _, noise, _, _ = self._pieces(
                 backend,
                 pieces,
                 CHANNEL_SIGMAS,
-                solver=SolverKind.HILBERT,
-                basis_size=size,
+                solver=kind,
+                basis_size=rank,
                 boundary_factor=REDUCED_RANK_BOX,
             )
             assert noise.route(variance) == "reduced_rank"
-            assert noise.latent_size(EPOCHS.size, "reduced_rank") == 2 * size
+            assert noise.latent_size(EPOCHS.size, "reduced_rank") == 2 * rank
             got = noise.log_prob(columns, variance, EPOCHS.reshape(-1, 1), COUPLING)
             errors.append(abs(got - reference))
         coarsest = errors[0]
