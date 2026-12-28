@@ -125,7 +125,7 @@ import numpy as np
 
 from ampere.core.dataset import Evaluation, FittingProblem, part_name
 from ampere.core.exceptions import LoweringError
-from ampere.core.foreign import HeldArguments
+from ampere.core.foreign import CallNotHeldError, HeldArguments
 from ampere.core.realisation import (
     log_likelihood_terms_of,
     realise,
@@ -1181,15 +1181,52 @@ def _has_gradient(problem: FittingProblem) -> bool:
     )
 
 
-def _held_density(problem: FittingProblem, density: Callable[[Any], Any]) -> Callable[[Any], Any]:
-    """A caller's own *density*, held to its first arguments as a realised one is (W8.20).
+def _supplied_density(
+    engine: str, problem: FittingProblem, density: Callable[[Any], Any]
+) -> Callable[[Any], Any]:
+    """A caller's own *density*, checked at the reference values and held to its arguments there.
 
-    See :class:`ampere.core.foreign.HeldArguments`. Unchanged where the problem has no
+    **The check** is the cheapest necessary condition that *density* is this problem's.
+    Not a proof — they are two implementations of one quantity, and only
+    the conformance and backend suites compare them properly. But a driver
+    handed the *wrong* problem's density would sample a healthy-looking
+    posterior of something else entirely, and one point costs nothing.
+
+    **The hold** is what a realised density has (W8.20): see
+    :class:`ampere.core.foreign.HeldArguments`. There is none where the problem has no
     foreign function, or was given its ``capabilities=`` by hand.
     """
-    if not (problem.gradient_on_trust and problem.foreign_functions):
-        return density
-    return HeldArguments().hold(density)
+    held: HeldArguments | None = None
+    if problem.gradient_on_trust and problem.foreign_functions:
+        held = HeldArguments(problem.functions_held_fixed)
+        density = held.hold(density)
+    reference = problem.unconstrain(problem.reference_values)
+    expected = problem.log_prob_unconstrained(reference)
+
+    def evaluate() -> float:
+        # ``float()``, not ``float(np.asarray(...))``: a CUDA tensor has no
+        # ``__array__`` (W6.18, as in ampere.core.realisation's self-check).
+        return float(density(reference))
+
+    try:
+        got = evaluate() if held is None else held.at_reference(evaluate)
+    except CallNotHeldError as error:
+        raise EngineError(f"{engine} cannot use the supplied density: {error}") from error
+    except Exception as error:  # the lowering refusing is not this driver's to interpret
+        raise EngineError(
+            f"{engine} could not evaluate the supplied density at the problem's reference "
+            f"values: {error}. It must be a callable of the unconstrained free vector "
+            f"(length {problem.free_size}) returning a scalar."
+        ) from error
+    if not math.isclose(got, expected, rel_tol=1e-6, abs_tol=1e-6):
+        raise EngineError(
+            f"{engine} was given a density that disagrees with the problem it was given: "
+            f"at the problem's reference values the lowered density is {got!r} and "
+            f"FittingProblem.log_prob_unconstrained is {expected!r}. The two are meant to be "
+            f"the same quantity computed twice; sampling the first and recording the second "
+            f"would produce a run that looks healthy and describes a different posterior."
+        )
+    return density
 
 
 def _non_differentiable_parts(problem: FittingProblem) -> str:

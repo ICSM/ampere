@@ -82,7 +82,12 @@ import astropy.units as u
 import numpy as np
 
 from ampere.core.dataset import Dataset, FittingProblem, foreign_holders
-from ampere.core.foreign import WalkNotes, foreign_callables, held_foreign_functions
+from ampere.core.foreign import (
+    WalkNotes,
+    foreign_callables,
+    held_foreign_functions,
+    walking_once,
+)
 from ampere.core.likelihood import Likelihood
 from ampere.core.parameter import HierarchicalPrior, describe_prior
 from ampere.core.results_schema import FunctionSamples
@@ -894,6 +899,7 @@ def free_priors(problem: FittingProblem) -> dict[str, dict[str, Any]]:
     return priors
 
 
+@walking_once()  # the record asks where the foreign functions are about six times
 def provenance_attrs(
     problem: FittingProblem,
     *,

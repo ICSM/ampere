@@ -55,6 +55,7 @@ from .exceptions import TransformationError
 
 __all__ = [
     "FINITE_DIFFERENCE",
+    "CallNotHeldError",
     "ForeignDerivativeError",
     "ForeignFunction",
     "HeldArguments",
@@ -62,9 +63,11 @@ __all__ = [
     "callable_identity",
     "evaluating",
     "foreign_callables",
+    "functions_held_fixed",
     "held_foreign_functions",
     "model_foreign_functions",
     "underivable_functions",
+    "walking_once",
     "warn_walk",
 ]
 
@@ -83,6 +86,15 @@ _FIXED_ZERO = 1e-15
 _FIXED_GRIDS = 64
 _GRIDS_LOCK = threading.Lock()
 _PRECISION = {"float16": 2.0**-10, "bfloat16": 2.0**-7, "float32": 2.0**-23}
+
+
+class CallNotHeldError(TransformationError):
+    """A foreign call that a gradient-based fit was accepted on cannot be held to its arguments.
+
+    Raised at the evaluation at the reference values, before a fit starts, by
+    :meth:`HeldArguments.at_reference`, in words of its own where jax would give a
+    callback's traceback. An engine gives it as its own error's text.
+    """
 
 
 class ForeignDerivativeError(TransformationError):
@@ -200,10 +212,57 @@ class HeldArguments:
     function, so no other problem, engine or gradient-free call is concerned.
 
     :func:`ampere.core.realise` makes one, unless it is told ``gradient=False``.
+
+    A call is held where it is made inside the marked evaluation: on the same thread,
+    and in a trace that began there. One that is made elsewhere cannot be, so
+    :meth:`at_reference` looks for one, among *functions*, at the reference values.
+
+    Parameters
+    ----------
+    functions
+        Those that were accepted without a derivative on this condition, by path
+        (:attr:`~ampere.core.FittingProblem.functions_held_fixed`).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, functions: Mapping[str, ForeignFunction] | None = None) -> None:
+        self._functions = dict(functions or {})
         self._first: dict[int, dict[str, tuple[np.ndarray, float]]] = {}
+        #: Why the last call that was refused was, for a message that jax would bury.
+        self._refused: str | None = None
+
+    def accepted(self, function: ForeignFunction) -> bool:
+        """Whether *function* is one of those the condition is about."""
+        return any(known is function for known in self._functions.values())
+
+    def at_reference(self, evaluate: Callable[[], float]) -> float:
+        """*evaluate()*, the evaluation at the reference values that later ones are held to.
+
+        Raises :class:`CallNotHeldError` where a call was refused, or
+        where one of the functions was called and could not be held, which is what a
+        helper compiled before the fit and a call from another thread look like. Warns
+        where one was not called at all, as nothing is then known of it.
+        """
+        watch = _Watch()
+        _WATCHES.append(watch)
+        try:
+            result = evaluate()
+        except Exception as error:
+            if self._refused is None:
+                raise
+            raise CallNotHeldError(self._refused) from error
+        finally:
+            _WATCHES.remove(watch)
+        loose = {p: f for p, f in self._functions.items() if watch.has(f, held=False)}
+        if loose:
+            raise CallNotHeldError(_call_not_held(loose))
+        idle = {
+            p: f
+            for p, f in self._functions.items()
+            if p not in loose and not watch.has(f, held=True)
+        }
+        if idle:
+            warnings.warn(_never_called(idle), UserWarning, stacklevel=4)
+        return result
 
     def hold(self, density: Callable[..., Any]) -> Callable[..., Any]:
         """*density*, each call of it one evaluation."""
@@ -214,6 +273,57 @@ class HeldArguments:
                 return density(*args, **kwargs)
 
         return held
+
+
+class _Watch:
+    """The foreign functions called while one evaluation runs, on whatever thread."""
+
+    def __init__(self) -> None:
+        self._seen: dict[tuple[int, bool], ForeignFunction] = {}
+
+    def saw(self, function: ForeignFunction, *, held: bool) -> None:
+        self._seen[id(function), held] = function
+
+    def has(self, function: ForeignFunction, *, held: bool) -> bool:
+        return (id(function), held) in self._seen
+
+
+#: The watches under way: empty but for the moment when an engine is built. Shared by every
+#: thread, because the calls looked for are the ones that this thread's mark does not reach.
+_WATCHES: list[_Watch] = []
+
+
+def _listed(functions: Mapping[str, ForeignFunction]) -> str:
+    return "; ".join(f"{path} = {function!r}" for path, function in functions.items())
+
+
+def _call_not_held(functions: Mapping[str, ForeignFunction]) -> str:
+    return (
+        f"ampere: the arguments of {_listed(functions)} cannot be checked. It has no derivative, "
+        f"and was accepted because it belongs to a ForeignModel whose parameters are all held "
+        f"fixed, on condition that the piece round it always passes it the same values. But it "
+        f"was called from outside the evaluation that the gradient is taken of, so a value that "
+        f"varies would lose its derivative and nothing would say so. The two known causes are a "
+        f"helper (or a whole density) that was compiled with jit before the fit, which keeps the "
+        f"trace it was given then, and a call from another thread. Do not compile the helper "
+        f"yourself, since the whole density is compiled anyway; call the routine on the thread "
+        f"that evaluates the density; or hold a ForeignFunction with fixed_arguments=True in "
+        f"place of the ForeignModel, which checks itself wherever it is called. If you are sure "
+        f"that nothing varies, pass capabilities= to the FittingProblem, which turns this check "
+        f"off."
+    )
+
+
+def _never_called(functions: Mapping[str, ForeignFunction]) -> str:
+    return (
+        f"ampere: {_listed(functions)} was not called when the density was evaluated at the "
+        f"problem's reference values. It has no derivative, and was accepted because it belongs "
+        f"to a ForeignModel whose parameters are all held fixed. If a later evaluation calls it "
+        f"directly, its arguments are held to that first call. If one calls it from another "
+        f"thread or through a helper compiled with jit, nothing checks them, and a value that "
+        f"varies would make the gradient silently wrong. If this fit never calls it, nothing is "
+        f"wrong."
+    )
 
 
 class _Evaluation:
@@ -512,10 +622,12 @@ class ForeignFunction:
         *crossing* is what :meth:`crossing` noted on the caller's side.
         """
         site = None if crossing is None else crossing.site
+        for watch in tuple(_WATCHES):
+            watch.saw(self, held=site is not None)
         if self.fixed_arguments or site is not None:
             first = self._first if site is None else site.arguments()
             given = None if crossing is None else crossing.given
-            self._check_fixed(ndims, values, given, first, several=site is not None)
+            self._check_fixed(ndims, values, given, first, site)
             self._check_grid(ndims, grid)
         lead, grids, shared, stacks = self._unstack(ndims, grid, values)
         result = self._rows(grids, shared, stacks)
@@ -532,6 +644,9 @@ class ForeignFunction:
         evaluation = _EVALUATION.get()
         # One with a derivative loses nothing by varying; a declared one checks itself.
         site = None if evaluation is None or self.DIFFERENTIABLE else evaluation.next_site()
+        if site is not None:  # noted here too: a traced branch may not run at the reference
+            for watch in tuple(_WATCHES):
+                watch.saw(self, held=True)
         return Crossing(self.precisions(values), site)
 
     def __getstate__(self) -> dict[str, Any]:
@@ -543,14 +658,13 @@ class ForeignFunction:
         values: Sequence[Any],
         given: Sequence[float] | None,
         firsts: dict[str, tuple[np.ndarray, float]],
-        *,
-        several: bool,
+        site: _Site | None,
     ) -> None:
         """Refuse a call whose arguments are not the first call's, whatever the batch axes.
 
         Finite values may differ by rounding, in the coarser of the two precisions they
         came in (*given*, before a backend's cast); infinities and NaN may not differ at all.
-        *firsts* is where the first call's are kept. With *several*, a first call that was
+        *firsts* is where the first call's are kept. With a *site*, a first call that was
         itself mapped over a stack of constants allows each of them.
         """
         arrays = [np.asarray(value) for value in values]
@@ -561,7 +675,9 @@ class ForeignFunction:
                 continue
             rows = array.astype(np.float64).reshape((-1, *array.shape[array.ndim - int(rank) :]))
             # setdefault, because a callback may arrive on more than one thread.
-            kinds = np.unique(rows, axis=0) if several and len(rows) > 1 else rows[:1].copy()
+            kinds = (
+                np.unique(rows, axis=0) if site is not None and len(rows) > 1 else rows[:1].copy()
+            )
             first, kept = firsts.setdefault(name, (kinds, mine))
             same = np.zeros(len(rows), dtype=bool)
             if rows.shape[1:] == first.shape[1:]:
@@ -570,7 +686,11 @@ class ForeignFunction:
                     if same.all():
                         break
             if not same.all():
-                raise TransformationError(self.argument_moved(name, first, rows))
+                if site is None:
+                    raise TransformationError(self.argument_moved(name, first, rows))
+                why = self.call_moved(name, first, rows, site.held.accepted(self))
+                site.held._refused = why
+                raise TransformationError(why)
 
     @staticmethod
     def _same(rows: np.ndarray, first: np.ndarray, precision: float) -> np.ndarray:
@@ -893,17 +1013,7 @@ class ForeignFunction:
 
     def argument_moved(self, name: str, first: np.ndarray, rows: np.ndarray) -> str:
         """Why a call that breaks ``fixed_arguments=True`` is refused."""
-        seen = np.unique(rows, axis=0)[:3].tolist()
-        was = (first[0] if len(first) == 1 else first[:3]).tolist()
-        if not self.fixed_arguments:
-            return (
-                f"ampere: {self!r} has no derivative. A gradient was asked for because it belongs "
-                f"to a ForeignModel whose parameters are all held fixed, inside another piece, and "
-                f"that piece called it with another {name!r}: it was {was!r} at the first "
-                f"evaluation and is now among {seen!r}, so this routine's derivative would be "
-                f"missing from the fit. If {name!r} varies, give that ForeignModel a jacobian=, or "
-                f"use a gradient-free engine, which this check does not concern."
-            )
+        seen, was = self._apart(first, rows)
         return (
             f"ampere: {self!r} was declared fixed_arguments=True, and its argument {name!r} "
             f"changed: it was {was!r} at the first call and is now among {seen!r}. The "
@@ -911,6 +1021,45 @@ class ForeignFunction:
             f"which would be missing from the fit. If {name!r} varies, drop fixed_arguments and "
             f"pass jacobian=, or use a gradient-free engine; if this is another fit at another "
             f"fixed value, build a ForeignFunction for it."
+        )
+
+    @staticmethod
+    def _apart(first: np.ndarray, rows: np.ndarray) -> tuple[Any, Any]:
+        """What a call was given and what the first one was, briefly."""
+        was = (first[0] if len(first) == 1 else first[:3]).tolist()
+        return np.unique(rows, axis=0)[:3].tolist(), was
+
+    def call_moved(self, name: str, first: np.ndarray, rows: np.ndarray, accepted: bool) -> str:
+        """Why a call that :class:`HeldArguments` holds is refused.
+
+        *accepted* where the function was found and let through as a ``ForeignModel``'s;
+        otherwise the walk did not see it, and this is the first that is known of it.
+        """
+        seen, was = self._apart(first, rows)
+        if accepted:
+            why = (
+                "It was accepted because it belongs to a ForeignModel whose parameters are all "
+                "held fixed, inside another piece, and that piece"
+            )
+            remedy = f"If {name!r} varies, give that ForeignModel a jacobian="
+        else:
+            why = (
+                "The problem was accepted because this function was not found in any of its "
+                "pieces (it is built at each call, say, or kept in a module-level dictionary), "
+                "and the piece that uses it"
+            )
+            remedy = (
+                f"If {name!r} varies, give the function a jacobian=, and hold it as an attribute "
+                f"of the piece that calls it"
+            )
+        return (
+            f"ampere: {self!r} has no derivative. {why} called it with another {name!r}: it was "
+            f"{was!r} at the first evaluation and is now among {seen!r}, so this routine's "
+            f"derivative would be missing from the fit. {remedy}, or use a gradient-free engine, "
+            f"which this check does not concern. If nothing varies, and only the order or the "
+            f"number of the calls does (a Python branch, or lax.scan or lax.map over several "
+            f"constants), pass the constants in one call mapped with vmap, or, if you are sure, "
+            f"pass capabilities= to the FittingProblem, which turns this check off."
         )
 
     def grid_moving(self) -> str:
@@ -1046,9 +1195,9 @@ class _Unreadable(Exception):
 def _instance_dict(obj: Any) -> Mapping[str, Any]:
     """The attributes stored on *obj* itself; empty for one that has no dictionary."""
     kind = type(obj)
-    if kind is threading.local:  # its dictionary is this thread's
+    if _is(kind, (threading.local,)):  # its dictionary is this thread's, a subclass's too
         return threading.local.__getattribute__(obj, "__dict__")
-    replaced = _is(kind, (threading.local,))
+    replaced = False
     for cls in _mro(kind):
         stored = _namespace(cls).get("__dict__")
         if type(stored) is types.GetSetDescriptorType or type(stored) is types.MemberDescriptorType:
@@ -1496,7 +1645,39 @@ class _Entry(NamedTuple):
     unpaired: tuple[tuple[str, str], ...] = ()
 
 
+#: What each walk found, while :func:`walking_once` is in force.
+_WALKED: contextvars.ContextVar[dict[Any, tuple[Any, _Found]] | None] = contextvars.ContextVar(
+    "ampere_walked", default=None
+)
+
+
+@contextlib.contextmanager
+def walking_once() -> Iterator[None]:
+    """Make each walk once, for a caller that asks the same question several times.
+
+    Only where nothing that was walked can change in between.
+    """
+    if _WALKED.get() is not None:
+        yield
+        return
+    token = _WALKED.set({})
+    try:
+        yield
+    finally:
+        _WALKED.reset(token)
+
+
 def _walk(roots: Mapping[str, object], *, aside: bool = True) -> _Found:
+    known = _WALKED.get()
+    if known is None:
+        return _walk_now(roots, aside=aside)
+    key = (aside, *((name, id(root)) for name, root in roots.items()))
+    if key not in known:  # with the roots, so that no id is reused
+        known[key] = (tuple(roots.values()), _walk_now(roots, aside=aside))
+    return known[key][1]
+
+
+def _walk_now(roots: Mapping[str, object], *, aside: bool = True) -> _Found:
     closed, pieces, foreign_model = _known_types()
     model_class = pieces[0]
     # Both for this walk only: a class can change between two.
@@ -1736,13 +1917,21 @@ def _directly_held(owner: object, notes: WalkNotes) -> dict[str, ForeignFunction
             continue
         if _library(kind) or _plain_data(value):
             continue
+        # isinstance, and not issubclass, so that an object which says it is a mapping, as a
+        # proxy round one does, is named as W8.0 named it. This asks it for its __class__.
         try:
-            if isinstance(value, (list, tuple)):
-                items = [(str(index), item) for index, item in enumerate(value)]
-            elif isinstance(value, Mapping):
-                items = [(_key_text_w8_0(key), item) for key, item in value.items()]
-            else:
+            listed = isinstance(value, (list, tuple))
+            if not listed and not isinstance(value, Mapping):
                 continue
+        except Exception as error:  # the walk has looked into it, but for a mapping's items
+            if _is(kind, (Mapping,)) and _raw_items(value) is None:
+                _note_unreadable(notes, name, kind, error)
+            continue
+        try:
+            if listed:
+                items = [(str(index), item) for index, item in enumerate(value)]
+            else:
+                items = [(_key_text_w8_0(key), item) for key, item in value.items()]
         except Exception as error:
             # W8.0 raised here. Python's own containers are read all the same, by the walk.
             if _raw_items(value) is None and not issubclass(kind, (list, tuple)):
@@ -1824,12 +2013,33 @@ def underivable_functions(
                 if id(function) not in known:
                     named.setdefault(".".join(filter(None, (name, path))), function)
     _hand_over(found, notes)
-    settled: set[int] = set()
-    for model in found.models:
-        with contextlib.suppress(Exception):  # an overridden property: not known to be fixed
-            settled.update(map(id, model._foreign_held_fixed()))
+    settled = _settled(found)
     return {
         path: function
         for path, function in named.items()
         if not (function.DIFFERENTIABLE or function.fixed_arguments or id(function) in settled)
+    }
+
+
+def _settled(found: _Found) -> set[int]:
+    """The functions met that some ``ForeignModel`` says no free parameter of its own reaches."""
+    settled: set[int] = set()
+    for model in found.models:
+        with contextlib.suppress(Exception):  # an overridden property: not known to be fixed
+            settled.update(map(id, model._foreign_held_fixed()))
+    return settled
+
+
+def functions_held_fixed(roots: Mapping[str, object]) -> dict[str, ForeignFunction]:
+    """Those that :func:`underivable_functions` leaves out on a ``ForeignModel``'s word.
+
+    They have no derivative, and what they are called with is for :class:`HeldArguments`
+    to check.
+    """
+    found = _walk(roots)
+    settled = _settled(found)
+    return {
+        path: function
+        for path, function in _named(found).items()
+        if id(function) in settled and not function.DIFFERENTIABLE
     }

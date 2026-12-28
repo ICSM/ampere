@@ -143,6 +143,7 @@ from .exceptions import (
 from .foreign import (
     ForeignFunction,
     WalkNotes,
+    functions_held_fixed,
     held_foreign_functions,
     model_foreign_functions,
     underivable_functions,
@@ -3210,6 +3211,19 @@ class FittingProblem:
         False where ``capabilities=`` was passed and said so instead (**W8.20**).
         """
         return self.differentiable and not self.capabilities_given
+
+    @property
+    def functions_held_fixed(self) -> dict[str, ForeignFunction]:
+        """Those with no derivative that a ``ForeignModel`` with every parameter fixed calls.
+
+        By full path. A gradient engine accepts them on condition that each call passes
+        what the first one did: :class:`~ampere.core.foreign.HeldArguments` (**W8.20**).
+        """
+        return {
+            f"{label}.{path}": function
+            for label, roots in self._foreign_holders().items()
+            for path, function in functions_held_fixed(roots).items()
+        }
 
     @property
     def underivable_functions(self) -> dict[str, ForeignFunction]:

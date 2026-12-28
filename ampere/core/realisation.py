@@ -53,7 +53,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 
 from .exceptions import LoweringError, ParameterError
-from .foreign import HeldArguments
+from .foreign import CallNotHeldError, HeldArguments
 
 if TYPE_CHECKING:
     from .dataset import FittingProblem
@@ -375,7 +375,9 @@ def realise(problem: FittingProblem, *, gradient: bool = True) -> Realisation:
         Jacobian, but as a part of another piece it is called with whatever that piece
         passes. With ``True`` each such call is held to the arguments it had at the
         first evaluation, the one made here at the reference values, and one that moves
-        raises, since its derivative would be missing. With ``False``, what a
+        raises, since its derivative would be missing. One that this evaluation makes
+        where it cannot be held (from another thread, or in a helper compiled with
+        ``jit`` beforehand) is refused here. With ``False``, what a
         gradient-free engine or a simulation passes, nothing is held.
 
     Raises
@@ -435,7 +437,8 @@ def realise(problem: FittingProblem, *, gradient: bool = True) -> Realisation:
             ),
         )
     if gradient and hasattr(realised, "held_arguments") and problem.gradient_on_trust:
-        setattr(realised, "held_arguments", HeldArguments())  # noqa: B010 - optional, as above
+        held = HeldArguments(problem.functions_held_fixed)
+        setattr(realised, "held_arguments", held)  # noqa: B010 - optional, as above
     _check_agrees_at_reference(problem, realised)
     return realised
 
@@ -444,6 +447,11 @@ def _check_agrees_at_reference(problem: FittingProblem, realised: Realisation) -
     """The cheapest necessary condition that the realisation is *this* problem's."""
     reference = problem.unconstrain(problem.reference_values)
     expected = float(problem.log_prob_unconstrained(reference))
+    held: HeldArguments | None = getattr(realised, "held_arguments", None)
+
+    def evaluate() -> float:
+        return float(realised.log_prob_unconstrained(reference))
+
     try:
         # ``float()`` and not ``float(np.asarray(...))``: a torch tensor on a CUDA
         # device has no ``__array__`` (the device-to-host copy must be explicit),
@@ -451,7 +459,9 @@ def _check_agrees_at_reference(problem: FittingProblem, realised: Realisation) -
         # first GPU run's finding (W6.18, 2026-10-05). A 0-d tensor, a jax array
         # and a numpy scalar all implement ``__float__``, and torch copies to the
         # host inside it.
-        got = float(realised.log_prob_unconstrained(reference))
+        got = evaluate() if held is None else held.at_reference(evaluate)
+    except CallNotHeldError as error:  # in its own words, which say what to do
+        raise LoweringError("realisation", backend=problem.backend, detail=str(error)) from error
     except Exception as error:
         raise LoweringError(
             "realisation",
