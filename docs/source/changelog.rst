@@ -81,8 +81,9 @@ Unreleased
   trust each.
 * **A recipe for the learnt harmonic mean,** for those who install the third-party
   package ``harmonic`` themselves: :ref:`compare-learnt-harmonic` gives the code,
-  the package's non-commercial licence condition, and what it measured against
-  known evidences. ampere does not depend on the package.
+  the package's non-commercial licence condition, what it measured against known
+  evidences beside the bridge, and when to prefer which. The recipe warns when the chains
+  have not converged. ampere does not depend on the package.
 
 * **A covariance you already have.** ``FixedCovarianceNoise(matrix)`` takes a
   given covariance over a dataset's samples, full or block-diagonal, as its

@@ -12,8 +12,8 @@ dust model, the worked example of `docs/source/advanced.rst`'s "Your own
 routine in a native problem".
 `harmonic_evidence` (W8.23) computes a run's evidence with the third-party package
 `harmonic`, which you install yourself (its licence has a non-commercial condition):
-see `docs/source/compare.rst`. No test runs it, because no environment here has
-that package.
+see `docs/source/compare.rst`. `tests/examples/test_harmonic_recipe.py` tests
+everything but the call into that package, which no environment here has.
 `population` has no example package of its own; its code is small enough to
 live in the tutorial page inline.
 

@@ -9,8 +9,8 @@ estimator reads the same draws. The results are written a seed at a time, and
 
 "exact" rows take independent draws from the closed-form posterior, which isolates
 the estimator from the sampler; the "emcee" rows are what a user has. Two minutes a
-seed. ``docs/source/compare.rst`` quotes the table. Nothing in the test suites
-calls this: ``harmonic`` is not installed there.
+seed. ``docs/source/compare.rst`` quotes the table. No test runs this module:
+``harmonic`` is not installed there.
 """
 
 from __future__ import annotations
@@ -276,7 +276,10 @@ ROWS: dict[str, Row] = {
     ),
     "far-exact": Row("two modes, 12 apart; independent", lambda: two_modes(2, 12.0), independent),
     "far-emcee": Row(
-        "two modes, 12 apart; emcee, did not mix", lambda: two_modes(2, 12.0), ensemble(SHORT)
+        "two modes, 12 apart; emcee, the sampler did not mix (no walker crossed between the "
+        "modes): these are not posterior draws",
+        lambda: two_modes(2, 12.0),
+        ensemble(SHORT),
     ),
     "far-emcee-default": Row(
         "two modes, 12 apart; emcee, saw one mode", lambda: two_modes(2, 12.0), engine()
@@ -372,62 +375,55 @@ def one_seed(row: Row, case: Case, seed: int) -> dict[str, Any]:
 
 
 COLUMNS = (
-    "problem and draws",
     "method",
-    "mean dev",
-    "rms dev",
-    "error",
+    "mean deviation",
+    "rms deviation",
+    "median error",
     "mean pull",
     "rms pull",
-    "max pull",
-    "warned: mixing",
-    "warned: outside",
+    "largest pull",
+    "warned: draws",
+    "warned: fit",
     "extra evaluations",
     "seconds",
 )
 
 
 def table(paths: Sequence[Path]) -> str:
-    """The results in *paths* as a reStructuredText list-table."""
-    rows: list[tuple[str, ...]] = [COLUMNS]
+    """The results in *paths* as reStructuredText, one table a file."""
+    text: list[str] = []
     for path in paths:
         lines = [json.loads(line) for line in path.read_text().splitlines()]
-        label = f"{ROWS[lines[0]['row']].label}; {len(lines)} seeds"
+        caption = f"{ROWS[lines[0]['row']].label} ({len(lines)} seeds"
         if lines[0]["autocorrelation"] is not None:
-            label += (
+            caption += (
                 f"; autocorrelation time {np.median([e['autocorrelation'] for e in lines]):.0f} "
                 f"steps, {np.median([e['kept'] for e in lines]):.0f} of them kept"
             )
+        text += [f".. csv-table:: {caption})", f"   :header: {', '.join(COLUMNS)}", ""]
         for name in lines[0]["arms"]:
             arms = [line["arms"][name] for line in lines]
             deviation = np.array(
                 [a["value"] - e["exact"] for a, e in zip(arms, lines, strict=True)]
             )
-            error = np.array([a["error"] for a in arms])
-            pull = deviation / error
+            pull = deviation / np.array([a["error"] for a in arms])
             rms = float(np.sqrt(np.mean(pull**2)))
-            counted = {key: sum(a["warnings"][key] for a in arms) for key in arms[0]["warnings"]}
-            outside = counted.get("outside", counted.get("edge"))
-            rows.append(
-                (
-                    label,
-                    name,
-                    f"{deviation.mean():+.4f}",
-                    f"{np.sqrt(np.mean(deviation**2)):.4f}",
-                    f"{np.median(error):.4f}",
-                    f"{pull.mean():+.2f}",
-                    f"{rms:.2f} ± {rms / math.sqrt(2 * len(pull)):.2f}",
-                    f"{np.abs(pull).max():.1f}",
-                    str(counted["mixing"]),
-                    str(outside),
-                    str(round(np.median([a["evaluations"] for a in arms]))),
-                    f"{np.median([a['seconds'] for a in arms]):.0f}",
-                )
+            warned = [a["warnings"] for a in arms]
+            cells = (
+                f'"{name}"',
+                f"{deviation.mean():+.4f}",
+                f"{np.sqrt(np.mean(deviation**2)):.4f}",
+                f"{np.median([a['error'] for a in arms]):.4f}",
+                f"{pull.mean():+.2f}",
+                f"{rms:.2f} ± {rms / math.sqrt(2 * len(pull)):.2f}",
+                f"{np.abs(pull).max():.1f}",
+                str(sum(w["mixing"] > 0 for w in warned)),
+                str(sum(any(n for k, n in w.items() if k != "mixing") for w in warned)),
+                str(round(np.median([a["evaluations"] for a in arms]))),
+                f"{np.median([a['seconds'] for a in arms]):.0f}",
             )
-            label = ""
-    text = [".. list-table::", "   :header-rows: 1", ""]
-    for cells in rows:
-        text += [f"   {'* -' if i == 0 else '  -'} {cell}".rstrip() for i, cell in enumerate(cells)]
+            text.append("   " + ", ".join(cells))
+        text.append("")
     return "\n".join(text)
 
 
