@@ -10,6 +10,10 @@ can rot unnoticed: `sed_composition`, `m2_misspecification`, `interferometry`,
 `foreign_opacity` (W8.0) is a `ctypes`-shaped opacity routine inside a native
 dust model, the worked example of `docs/source/advanced.rst`'s "Your own
 routine in a native problem".
+`harmonic_evidence` (W8.23) computes a run's evidence with the third-party package
+`harmonic`, which you install yourself (its licence has a non-commercial condition):
+see `docs/source/compare.rst`. No test runs it, because no environment here has
+that package.
 `population` has no example package of its own; its code is small enough to
 live in the tutorial page inline.
 
