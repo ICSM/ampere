@@ -404,6 +404,16 @@ optimisers at W6.7. What remains, by value:
   each); the noise-model selection study (M); the declarative problem
   file (S–M); the cookbook and gallery (M); conda-forge; the final
   release with its criteria met.
+- **Research, for Phase 10's drafting (Peter's ruling of 2026-12-29 on
+  W8.28):** an estimated covariance given in SEVERAL blocks, each with its
+  own Student-t mixture variable, summed with a Gaussian process. W8.28's
+  derivation shows the marginal is exact but is an integral with one
+  dimension per block that does not factorise; Phase 8 refuses the
+  combination by name. To be studied: a product or sparse-grid rule for a
+  few blocks, a Laplace or importance-sampled estimate with a stated error
+  for many, and what the gradient costs in each; a memo before any item.
+  With it, the other idea recorded at W8.28 and not built: a T-process as
+  a robust noise model (one global mixture on the whole covariance).
 
 Each phase keeps the Phase 5–7 working agreement: two agents at a time,
 CI on the push as the gate, a memo before any §4 change, a decision list

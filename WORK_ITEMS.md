@@ -5344,6 +5344,29 @@ they do for a dataset's, and stay quiet on an exact one; the sentence in
 a decision-log row; a changelog line; gates dev, torch and jax.
 
 ### W8.28 — An estimated covariance's Student-t with a GP: the derivation, then the quadrature [M; Opus] (drafted 2026-12-25 from Peter's ruling of 2026-12-25 on PR #95)
+**Stage 1 done and reviewed (2026-12-28); ruled 2026-12-29 (Peter); stage 2
+dispatched the same day.** The derivation stands (an independent Fable review:
+sound with corrections in the three one-block cases, sound for several
+blocks): the marginal is exactly a one-dimensional integral over the mixture
+variable. The item's three questions, ruled: **(1) the number of nodes is
+derived** — from the reviewer's proved bound on the trapezoid rule in log λ, at
+a 1e-12 relative quadrature error — **and a user may override it** (a
+keyword, outside every hash only if the result is unchanged to the stated
+tolerance; otherwise recorded); the contract states that 1e-12 is the
+quadrature's error and not the computed log-density's (a matrix below about
+N·2e-16 of the rest is treated as zero and an outlier's heavy tail is lost;
+small eigenvalues have absolute accuracy), with a loud warning in those
+regimes. **(2) Several blocks with a GP are refused by name for now**; the
+exact multi-dimensional marginal (one dimension per block) is on the roadmap
+as research (`docs/design/horizon_beyond_phase7.md` §9, Phase 10). **(3) The
+quadrature replaces the moment-matched form** used with independent errors
+alone — a §4 contract change with its decision-log row: the reviewer measured
+that form's level error on the shipped code at mean −0.80, sd 2.9, maximum
+48.5 nats at ν = 5, N = 300 (0.47 at three samples), far beyond the
+contract's 'about 0.35'; existing fits' values move towards the exact one and
+cost about 15 times more per evaluation (the author's figure, to be measured).
+W8.29 is reduced accordingly.
+
 `FixedCovarianceNoise(family="student_t")` refuses to be summed with a
 Gaussian process. `likelihoods.md` §5 says why: the density exists only as
 an integral over the Gamma variable of the scale mixture, one factorisation
@@ -5382,6 +5405,13 @@ dev, torch and jax. If the derivation fails, the refusal's text and §5 say
 so and the item closes there.
 
 ### W8.29 — The matched Student-t's level marked approximate in the evidence table [S; Sonnet] (drafted 2026-12-25 from Peter's ruling of 2026-12-25 on PR #95)
+**Reduced by Peter's ruling of 2026-12-29 on W8.28:** the quadrature replaces
+the moment-matched form, so no new run has an approximate level to mark. What
+remains is saved runs made with the old form: the evidence table,
+`bridge_evidence` and `savage_dickey` tell such a run from one scored exactly
+(by what it records, or by the version that wrote it) and mark and warn on it
+as below. Drafted text kept for the record; to be redrafted when W8.28 lands.
+
 With independent errors beside it,
 `FixedCovarianceNoise(family="student_t")` is scored by a moment-matched
 Student-t. Its shape is right enough for parameters (its 68 and 95 per cent
