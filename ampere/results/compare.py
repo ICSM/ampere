@@ -135,6 +135,11 @@ EDGE_BANDWIDTH = 1.5
 #: one run in a hundred did; beside a cliff or a very narrow spike 59 to 100 did.
 MAX_EDGE_SHIFT = 3.0
 
+#: The change of a prior's log density over one kernel width, in nats, above which
+#: ``savage_dickey`` warns at that prior's edge. The estimate follows an exponential
+#: exactly, but not the 1/x of a log-uniform prior that starts near zero.
+MAX_PRIOR_CHANGE = 1.0
+
 #: Largest disagreement, in nats, allowed between the two problems' densities
 #: when ``savage_dickey`` checks that one is nested in the other.
 NESTING_TOLERANCE = 1e-3
@@ -1064,11 +1069,17 @@ def savage_dickey(
     one-sided Gaussian kernel of width
     :data:`EDGE_BANDWIDTH` :math:`\times\, s\, n_\mathrm{eff}^{-1/5}`, for draws of
     width :math:`s`, in the parameter's own coordinate. The error has the same two
-    parts as below. It was honest (root mean square 0.8 to 1.0 stated errors over
+    parts as below. It was honest (root mean square 0.8 to 1.1 stated errors over
     200 runs) where the marginal is flat at the edge, falls steeply from it, or
-    rises from it. The ratio exists there only if the prior's density at the edge is
-    finite and not zero and the wider model's likelihood tends to the narrower's;
-    both are checked. Only one value can be fixed.
+    rises from it. It is too small, and the ratio too favourable to the narrower
+    model, where the likelihood nearly vanishes at the edge (a few counts over a
+    small background), often without a warning; and the ratio is too favourable to the
+    wider model under a prior steep at its edge (a log-uniform's lower end), which
+    warns. The ratio exists there only if the prior's density at the edge is
+    finite and not zero and the wider model's likelihood tends to the narrower's.
+    Both are checked, the second one small step inside the edge, so that a jump
+    further in is not seen. Only one value can be fixed. A value within four
+    representable numbers of the edge is taken to be the edge.
 
     In the interior, the posterior density is a Gaussian kernel estimate with a normal start
     (Hjort and Glad 1995), made in the unconstrained coordinates after whitening
@@ -1139,7 +1150,9 @@ def savage_dickey(
         :data:`MAX_ONE_SIDED` of the density estimate comes from one side of the
         value, where the error may be too small. At a prior's edge the last test is
         replaced: it warns if halving the kernel's width moves the estimate by more
-        than :data:`MAX_EDGE_SHIFT` of the difference's standard errors.
+        than :data:`MAX_EDGE_SHIFT` of the difference's standard errors. It also
+        warns there if the prior's log density changes by more than
+        :data:`MAX_PRIOR_CHANGE` within one kernel width.
     """
     from scipy.special import logsumexp
 
@@ -1237,6 +1250,7 @@ def savage_dickey(
     weights = np.exp(terms - terms.max())
     near = float(weights.sum() ** 2 / np.sum(weights**2)) * draws / terms.size
     if near < MIN_DRAWS_NEAR_POINT:
+        _refuse_beside_an_edge(problem, fixed, theta, draws, near)
         raise ResultsError(
             f"only {near:.1f} effective draw(s) of the wider model lie near {dict(fixed)}, too few "
             f"for a density there. The data either disfavour these values strongly or the run is "
@@ -1299,12 +1313,16 @@ class _Edge:
     """A fixed value on the edge of its prior's support."""
 
     name: str
+    #: The value given, which may be a rounding error away from ``bound``.
     value: float
     #: +1 for the lower edge of the support, -1 for the upper one.
     side: int
     #: The parameter's column in a free vector.
     column: int
     log_prior: float
+    #: The end of the prior's support itself.
+    bound: float
+    prior: Any
 
 
 def _fixed_at_an_edge(problem: FittingProblem, fixed: Mapping[str, Any]) -> _Edge | None:
@@ -1318,7 +1336,8 @@ def _fixed_at_an_edge(problem: FittingProblem, fixed: Mapping[str, Any]) -> _Edg
             continue
         lower, upper = (float(bound) for bound in support())
         flat = np.asarray(value, dtype=float).reshape(-1)
-        if not np.any((flat == lower) | (flat == upper)):
+        at_lower, at_upper = _is_edge(flat, lower), _is_edge(flat, upper)
+        if not np.any(at_lower | at_upper):
             continue
         what = f"{name!r} = {value} is on the edge of its prior's support"
         instead = "Estimate both evidences instead (bridge_evidence, or a nested engine)."
@@ -1329,12 +1348,12 @@ def _fixed_at_an_edge(problem: FittingProblem, fixed: Mapping[str, Any]) -> _Edg
                 f"edge is for one value alone. {instead}"
             )
         value = float(flat[0])
-        side = 1 if value == lower else -1
+        side, bound = (1, lower) if at_lower[0] else (-1, upper)
         # The density in the limit, from two points just inside: at a zero or a
         # pole it is still changing, whatever the prior says of the edge itself.
-        step = side * 1e-6 * abs(float(parameter.prior.ppf(0.5)) - value)
+        step = side * 1e-6 * abs(float(parameter.prior.ppf(0.5)) - bound)
         with np.errstate(divide="ignore", invalid="ignore"):
-            near, nearer = log_density(parameter.prior, value + step * np.array([1.0, 1e-2]))
+            near, nearer = log_density(parameter.prior, bound + step * np.array([1.0, 1e-2]))
             density = float(log_density(parameter.prior, value))
         if density == math.inf or nearer - near > NESTING_TOLERANCE:
             raise ResultsError(
@@ -1352,8 +1371,46 @@ def _fixed_at_an_edge(problem: FittingProblem, fixed: Mapping[str, Any]) -> _Edg
                 f"inside ({nearer:.4g}), so there is no Savage-Dickey ratio. {instead}"
             )
         column = problem.parameters.free_slice(name).start
-        return _Edge(name, value, side, column, density)
+        return _Edge(name, value, side, column, density, bound, parameter.prior)
     return None
+
+
+def _is_edge(values: np.ndarray, bound: float) -> np.ndarray:
+    """Which *values* are *bound*, but for rounding: 0.3 is the end of ``uniform(0.1, 0.2)``."""
+    if not math.isfinite(bound):
+        return np.zeros(values.shape, dtype=bool)
+    return np.abs(values - bound) <= 4.0 * np.spacing(abs(bound))
+
+
+def _refuse_beside_an_edge(
+    problem: FittingProblem, fixed: Mapping[str, Any], theta: np.ndarray, draws: float, near: float
+) -> None:
+    """Refuse, naming the edge, a value too close to its prior's edge for the interior's kernel."""
+    from ampere.core.parameter import log_density
+
+    if len(fixed) != 1 or np.size(next(iter(fixed.values()))) != 1:
+        return
+    ((name, value),) = fixed.items()
+    parameter = problem.parameters[name]
+    support = getattr(parameter.prior, "support", None)
+    if support is None:
+        return
+    where = float(np.asarray(value).reshape(-1)[0])
+    bound = min((float(b) for b in support()), key=lambda b: abs(where - b))
+    if not math.isfinite(bound):
+        return
+    drawn = theta[..., problem.parameters.free_slice(name).start]
+    reach = EDGE_BANDWIDTH * _width(np.abs(drawn - bound)) * draws**-0.2
+    with np.errstate(divide="ignore", invalid="ignore"):
+        usable = math.isfinite(float(log_density(parameter.prior, bound)))
+    if abs(where - bound) < reach and usable:
+        raise ResultsError(
+            f"{name!r} = {value} is only {abs(where - bound):.3g} from the edge of its prior's "
+            f"support ({bound}), closer than the kernel can resolve: only {near:.1f} effective "
+            f"draw(s) lie near it. Fix it at {bound}, where the density has a "
+            f"one-sided estimate, or estimate both evidences instead (bridge_evidence, or a "
+            f"nested engine)."
+        )
 
 
 def _edge_ratio(
@@ -1363,7 +1420,7 @@ def _edge_ratio(
 
     *theta* holds the wider model's draws, ``(chain, draw, parameter)``.
     """
-    distance = edge.side * (theta[..., edge.column] - edge.value)
+    distance = edge.side * (theta[..., edge.column] - edge.bound)
     if np.any(distance <= 0.0):
         raise ResultsError(
             f"{np.count_nonzero(distance <= 0.0)} draw(s) of {edge.name!r} lie exactly on the edge "
@@ -1371,12 +1428,12 @@ def _edge_ratio(
             f"cannot be estimated. Estimate both evidences instead (bridge_evidence, or a nested "
             f"engine)."
         )
-    quartiles = np.quantile(distance, [0.25, 0.75])
-    # The smaller of two measures of width, so that a long tail does not widen the kernel.
-    width = min(float(np.std(distance)), float(np.ptp(quartiles)) / 1.349)
+    width = _width(distance)
     if width == 0.0:
         raise ResultsError("this run's draws do not vary, so they have no density.")
-    _require_continuous(problem, theta.reshape(-1, theta.shape[-1]), edge, 1e-8 * width)
+    # At least a few representable numbers away, or a bound far from zero hides the step.
+    step = max(1e-8 * width, 8.0 * float(np.spacing(abs(edge.bound))))
+    _require_continuous(problem, theta.reshape(-1, theta.shape[-1]), edge, step)
 
     draws = _effective_size(distance, theta)
     bandwidth = EDGE_BANDWIDTH * width * draws**-0.2
@@ -1399,7 +1456,18 @@ def _edge_ratio(
 
     sampling = standard_error(influence)
     smoothing = abs(correction)
-    if smoothing > sampling:
+    steepness = _prior_change(edge, bandwidth)
+    if steepness > MAX_PRIOR_CHANGE:
+        warnings.warn(
+            f"ampere's Savage-Dickey ratio at {dict(fixed)}: the prior's log density changes by "
+            f"{steepness:.2g} within one kernel width of its edge, too steep for the estimate "
+            f"there to follow, so the ratio may be off by many times its error. More draws help "
+            f"little. Fit a parameter in which the prior is flat (the logarithm, for a log-uniform "
+            f"prior), or estimate both evidences instead (bridge_evidence, or a nested engine).",
+            ResultsWarning,
+            stacklevel=3,
+        )
+    elif smoothing > sampling:
         warnings.warn(
             f"ampere's Savage-Dickey ratio at {dict(fixed)}: the smoothing part of its error "
             f"({smoothing:.2g}) exceeds the sampling part ({sampling:.2g}), and it estimates a "
@@ -1432,6 +1500,19 @@ def _edge_ratio(
         "smoothing_err": smoothing,
         "n_effective": near,
     }
+
+
+def _width(distance: np.ndarray) -> float:
+    """The smaller of two measures of width, so that a long tail does not widen the kernel."""
+    quartiles = np.quantile(distance, [0.25, 0.75])
+    return min(float(np.std(distance)), float(np.ptp(quartiles)) / 1.349)
+
+
+def _prior_change(edge: _Edge, h: float) -> float:
+    """The change of the prior's log density over *h* from its edge."""
+    from ampere.core.parameter import log_density
+
+    return abs(float(log_density(edge.prior, edge.bound + edge.side * h)) - edge.log_prior)
 
 
 def _log_density_at_edge(distance: np.ndarray, h: float) -> tuple[float, np.ndarray, float]:

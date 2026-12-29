@@ -17,6 +17,7 @@ import matplotlib
 import numpy as np
 import pytest
 import scipy.stats as st
+from scipy.signal import lfilter
 from scipy.special import expit, logit, ndtr
 
 matplotlib.use("Agg")
@@ -657,19 +658,25 @@ class EdgeExact:
         width = math.sqrt(covariance[1, 1])
         per_shift = conjugate(DATA + 1.0)[1][1] - centre
         self.data = DATA + (edge + side * widths * width - centre) / per_shift
-        nodes = edge + side * np.linspace(0.0, 12.0 * width, 4001)
+        inward = np.concatenate([[0.0], np.geomspace(1e-5, 1.0, 4000)])
+        nodes = edge + side * 12.0 * width * inward
         log_z = np.array([conjugate(self.data, offset=node)[0] for node in nodes])
         density = np.exp(log_z - log_z[0]) * prior.pdf(nodes)
-        steps = 0.5 * (density[1:] + density[:-1]) * abs(nodes[1] - nodes[0])
+        steps = 0.5 * (density[1:] + density[:-1]) * np.abs(np.diff(nodes))
         self.nodes, self.cdf = nodes, np.concatenate([[0.0], np.cumsum(steps)])
         self.log_bayes_factor = -math.log(self.cdf[-1])
         self.target = problem(data=self.data, offset=prior)
         self.narrow = problem(data=self.data, offset=edge)
 
-    def run(self, seed: int, draws: int = 1000) -> Any:
-        """A run of independent draws from the exact posterior."""
+    def run(self, seed: int, draws: int = 1000, *, rho: float = 0.0) -> Any:
+        """A run of draws from the exact posterior, each with correlation *rho* to the last."""
         rng = np.random.default_rng(seed)
-        uniform = rng.uniform(size=(2, draws // 2))
+        steps = rng.normal(size=(2, draws // 2))
+        steps[:, 1:] *= math.sqrt(1.0 - rho**2)
+        return drawn(self.target, self.at(ndtr(lfilter([1.0], [1.0, -rho], steps, axis=1)), rng))
+
+    def at(self, uniform: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        """Draws whose offsets are these quantiles of the exact posterior."""
         offset = np.interp(uniform, self.cdf / self.cdf[-1], self.nodes)
         # The slope given the offset is normal, with a mean linear in the offset.
         _, at_zero, variance = conjugate(self.data, offset=0.0)
@@ -679,23 +686,19 @@ class EdgeExact:
             + per_offset * offset
             + math.sqrt(variance[0, 0]) * rng.normal(size=offset.shape)
         )
-        return emitted(self.target, np.stack([slope, offset], axis=-1))
+        return np.stack([slope, offset], axis=-1)
 
-    def ratio(self, seed: int, draws: int = 1000) -> Any:
-        return savage_dickey(self.run(seed, draws), self.target, self.narrow)
+    def ratio(self, seed: int, draws: int = 1000, *, rho: float = 0.0) -> Any:
+        return savage_dickey(self.run(seed, draws, rho=rho), self.target, self.narrow)
+
+
+def drawn(target: FittingProblem, theta: np.ndarray) -> Any:
+    """A run of these draws. Savage-Dickey reads no stored likelihood, so one serves for all."""
+    one = target.evaluate(theta[0, 0])
+    return emit(target, theta, [[one] * theta.shape[1]] * theta.shape[0])
 
 
 HALF_NORMAL = st.halfnorm(0.0, 1.0)
-
-
-class Switched(Line):
-    """:class:`Line`, whose offset brings a second change with it unless exactly zero."""
-
-    def evaluate(self, **values: Any) -> Spectrum:
-        base = super().evaluate(**values)
-        return base.with_values(
-            np.asarray(base.values) + 0.1 * (self.context(values)["offset"] > 0.0)
-        )
 
 
 class TestSavageDickeyAtAPriorsEdge:
@@ -708,16 +711,25 @@ class TestSavageDickeyAtAPriorsEdge:
         assert exact.log_bayes_factor == pytest.approx(narrow - wide, abs=1e-5)
 
     @pytest.mark.parametrize(
-        "widths", [0.0, -3.0, 1.5], ids=["flat", "falling steeply", "rising steeply"]
+        ("prior", "edge", "widths", "draws", "rho"),
+        [
+            (HALF_NORMAL, 0.0, 0.0, 1000, 0.0),
+            (HALF_NORMAL, 0.0, -3.0, 1000, 0.0),
+            (HALF_NORMAL, 0.0, 1.5, 1000, 0.0),
+            (HALF_NORMAL, 0.0, 0.0, 4000, 0.8),
+        ],
+        ids=["flat", "falling steeply", "rising steeply", "correlated draws"],
     )
-    def test_the_error_describes_the_scatter(self, widths: float) -> None:
-        """Forty runs of an amplitude under a half-normal, fixed at zero."""
-        exact = EdgeExact(HALF_NORMAL, widths)
+    def test_the_error_describes_the_scatter(
+        self, prior: Any, edge: float, widths: float, draws: int, rho: float
+    ) -> None:
+        """Forty runs of an amplitude fixed at the lower edge of its prior."""
+        exact = EdgeExact(prior, widths, edge=edge)
         pulls = []
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             for seed in range(40):
-                result = exact.ratio(seed)
+                result = exact.ratio(seed, draws, rho=rho)
                 pulls.append(
                     (result.log_bayes_factor - exact.log_bayes_factor) / result.log_bayes_factor_err
                 )
@@ -725,6 +737,76 @@ class TestSavageDickeyAtAPriorsEdge:
         assert abs(np.mean(pulls)) < 0.5
         # An edge has all its draws on one side, which must not be what warns.
         assert sum(w.category is ResultsWarning for w in caught) <= 4
+
+    def test_correlated_draws_count_for_less(self) -> None:
+        """At a correlation of 0.8 a draw is worth a ninth of one: so is each near the edge."""
+        exact = EdgeExact(HALF_NORMAL, 0.0)
+        near = [
+            np.median([exact.ratio(s, 4000, rho=r).n_effective for s in range(5)])
+            for r in (0.0, 0.8)
+        ]
+        assert near[1] < 0.4 * near[0]
+
+    def test_the_sampling_error_is_the_corrected_estimates(self) -> None:
+        """The correction adds noise: its two bandwidths' estimates are not one's."""
+        exact = EdgeExact(HALF_NORMAL, 0.0)
+        results = [exact.ratio(seed) for seed in range(200)]
+        scatter = np.std([r.log_bayes_factor for r in results])
+        assert 0.85 < scatter / np.mean([r.sampling_err for r in results]) < 1.15
+
+    def test_the_correction_takes_the_bias_out(self) -> None:
+        """Draws at the posterior's own quantiles have no noise, only the kernel's bias."""
+        exact = EdgeExact(HALF_NORMAL, 0.0)
+        rng = np.random.default_rng(0)
+        uniform = rng.permutation((np.arange(4000) + 0.5) / 4000).reshape(2, 2000)
+        result = savage_dickey(
+            drawn(exact.target, exact.at(uniform, rng)), exact.target, exact.narrow
+        )
+        assert abs(result.log_bayes_factor - exact.log_bayes_factor) < 0.5 * result.smoothing_err
+
+    def test_a_likelihood_almost_zero_at_the_edge_warns(self) -> None:
+        """One count over a small known background: the smoothing outweighs the sampling."""
+        grid = np.linspace(0.0, 8.0, 8001)
+        cdf = np.cumsum((grid + 0.05) * np.exp(-0.5 * grid**2))
+        uniform = np.random.default_rng(0).uniform(size=(2, 4000))
+        theta = np.stack([uniform, np.interp(uniform[::-1], cdf / cdf[-1], grid)], axis=-1)
+        target = problem(offset=st.halfnorm(0.0, 3.0))
+        with pytest.warns(ResultsWarning, match="smoothing part"):
+            savage_dickey(drawn(target, theta), target, problem(offset=0.0))
+
+    def test_a_steep_prior_warns_by_name(self) -> None:
+        """The 1/x of a log-uniform prior is steeper at its edge than the fit can follow."""
+        exact = EdgeExact(st.loguniform(0.01, 10.0), 0.0, edge=0.01)
+        with pytest.warns(ResultsWarning, match=r"prior's log density changes by.*logarithm") as w:
+            result = exact.ratio(0)
+        assert not any("for longer" in str(warning.message) for warning in w)
+        assert result.log_bayes_factor < exact.log_bayes_factor - 2.0 * result.log_bayes_factor_err
+
+    def test_the_remedy_for_a_steep_prior(self) -> None:
+        """In the logarithm the same prior is uniform and the ratio right."""
+        exact = EdgeExact(st.loguniform(0.01, 10.0), 0.0, edge=0.01)
+
+        class Logarithmic(Line):
+            def evaluate(self, **values: Any) -> Spectrum:
+                c = self.context(values)
+                return Spectrum(c["x"] * u.um, (c["slope"] * c["x"] + np.exp(c["offset"])) * u.Jy)
+
+        def logarithmic(offset: Any) -> FittingProblem:
+            datasets = [Dataset(observed(exact.data), label="spec")]
+            return FittingProblem(Logarithmic(offset=offset), datasets, seed=SEED)
+
+        low, high = math.log(0.01), math.log(10.0)
+        target, narrow = logarithmic(st.uniform(low, high - low)), logarithmic(low)
+        pulls = []
+        for seed in range(20):
+            rng = np.random.default_rng(seed)
+            theta = exact.at(rng.uniform(size=(2, 500)), rng)
+            theta[..., 1] = np.log(theta[..., 1])
+            result = savage_dickey(drawn(target, theta), target, narrow)
+            pulls.append(
+                (result.log_bayes_factor - exact.log_bayes_factor) / result.log_bayes_factor_err
+            )
+        assert np.sqrt(np.mean(np.square(pulls))) < 1.5
 
     def test_the_parts_of_the_result(self) -> None:
         exact = EdgeExact(HALF_NORMAL, 0.0)
@@ -771,6 +853,22 @@ class TestSavageDickeyAtAPriorsEdge:
         with pytest.raises(ResultsError, match="not its limit from inside"):
             savage_dickey(emitted(target, theta), target, problem(offset=edge))
 
+    def test_an_edge_missed_by_rounding_is_the_edge(self) -> None:
+        """0.1 + 0.2 is not 0.3, but a value of 0.3 is at the end of this prior."""
+        exact = EdgeExact(st.uniform(0.1, 0.2), 0.0, edge=float(np.nextafter(0.3, 1.0)), side=-1)
+        exact.narrow = problem(data=exact.data, offset=0.3)
+        assert exact.prior.support()[1] != 0.3
+        result = exact.ratio(0)
+        assert result.fixed == {"model.offset": 0.3}
+        assert abs(result.log_bayes_factor - exact.log_bayes_factor) < (
+            4.0 * result.log_bayes_factor_err
+        )
+
+    def test_a_value_beside_the_edge_is_sent_to_it(self) -> None:
+        exact = EdgeExact(HALF_NORMAL, 0.0)
+        with pytest.raises(ResultsError, match=r"1e-10 from the edge.*Fix it at 0\.0"):
+            savage_dickey(exact.run(0), exact.target, problem(data=exact.data, offset=1e-10))
+
     def test_two_values_at_once_are_refused(self) -> None:
         target = problem(slope=st.halfnorm(0.0, 2.0), offset=HALF_NORMAL)
         theta = np.random.default_rng(1).uniform(0.1, 1.0, size=(2, 50, 2))
@@ -779,16 +877,26 @@ class TestSavageDickeyAtAPriorsEdge:
             with pytest.raises(ResultsError, match="2 values are fixed at once"):
                 savage_dickey(run, target, problem(slope=slope, offset=0.0))
 
-    def test_a_likelihood_that_jumps_at_the_edge_is_refused(self) -> None:
-        """The narrower model agrees with the wider at zero, but not in the limit."""
+    @pytest.mark.parametrize("edge", [0.0, 1e8])
+    def test_a_likelihood_that_jumps_at_the_edge_is_refused(self, edge: float) -> None:
+        """The narrower model agrees with the wider at the edge, but not in the limit.
 
-        def switched(**model: Any) -> FittingProblem:
-            return FittingProblem(Switched(**model), [Dataset(observed(), label="spec")], seed=SEED)
+        At 1e8 a step of 1e-8 of the draws' width would round to none at all.
+        """
 
-        target = switched(offset=HALF_NORMAL)
-        theta = np.random.default_rng(1).uniform(0.1, 1.0, size=(2, 50, 2))
+        class Jumping(Line):
+            def evaluate(self, **values: Any) -> Spectrum:
+                c = self.context(values)
+                level = (c["offset"] - edge) + 0.1 * (c["offset"] > edge)
+                return Spectrum(c["x"] * u.um, (c["slope"] * c["x"] + level) * u.Jy)
+
+        def jumping(**model: Any) -> FittingProblem:
+            return FittingProblem(Jumping(**model), [Dataset(observed(), label="spec")], seed=SEED)
+
+        target = jumping(offset=st.halfnorm(edge, 1.0))
+        theta = np.random.default_rng(1).uniform(0.1, 1.0, size=(2, 50, 2)) + np.array([0.0, edge])
         with pytest.raises(ResultsError, match="likelihood jumps"):
-            savage_dickey(emitted(target, theta), target, switched(offset=0.0))
+            savage_dickey(emitted(target, theta), target, jumping(offset=edge))
 
     def test_draws_on_the_edge_or_far_from_it_are_refused(self) -> None:
         target, narrow = problem(offset=HALF_NORMAL), problem(offset=0.0)
