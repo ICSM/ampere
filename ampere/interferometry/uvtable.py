@@ -27,6 +27,7 @@ applying to the real and imaginary parts independently.
 from __future__ import annotations
 
 import gzip
+import hashlib
 import io
 import os
 import re
@@ -144,6 +145,7 @@ def read_uvtable(
     stokes: str | None = None,
     convention: str | None = None,
     conjugate: bool | None = None,
+    padding_copy: str = "refuse",
 ) -> VisibilitySet:
     """Read a uv table or a UVFITS file into an ampere ``VisibilitySet``.
 
@@ -164,8 +166,10 @@ def read_uvtable(
     ``# frequency = 230 GHz`` (a unit is required), from *wavelength*, or from a
     ``wavelength`` or ``freq`` column (``.npz``: a ``wavelength`` key in metres or a
     ``frequency`` key in hertz, scalar or per row; a wavelength outside 100 nm to
-    100 m, or a frequency outside 3 MHz to 3000 THz, is refused). One source is required, and
-    two that disagree are refused. A header statement with no unit, or one that is
+    100 m, or a frequency outside 3 MHz to 3000 THz, is refused; one over 0.1 m that
+    *wavelength* does not confirm is warned about, in case it is in millimetres). One
+    source is required, and two that disagree are refused. A header statement with no
+    unit, or one that is
     not a single number (a list, a range, ``230,538``), is refused unless *wavelength*
     is given, when it is ignored with a warning. Only the observing wavelength or
     frequency counts: after a word other than observing, observed, mean, average or
@@ -188,16 +192,20 @@ def read_uvtable(
     gives the uncertainties; beside a weight or sigma column it is the third
     baseline coordinate and is skipped; anywhere else, as in ``u v w Re Im``, the
     file is refused. *columns* overrides the names and may use ``"skip"``. ``Re``,
-    ``Im`` are in jansky unless the column line gives another flux unit.
+    ``Im`` are in jansky unless the column line gives another flux unit. Units on a
+    line of their own (``# m m Jy Jy``, ``# units: ...``) are not read, with a warning when
+    they differ from the units applied.
 
     **``.npz``** archives hold ``u``, ``v``, either a complex ``V`` or ``Re`` and ``Im``
     (jansky), and one of ``weights`` (``weight``, ``wgt``, ``wt``) or ``sigma``
     (``uncertainty``), in any case; an archive with more than one of these is refused. A
     ``w`` beside one of them is the third baseline coordinate and is not used; on
     its own it is read as the weights with a warning, and refused if any of it is
-    negative. Every array but ``V`` must be real. Other keys are not loaded and
-    nothing is unpickled: ``frank``'s ``units`` dict is therefore not read, and its
-    archives need *uv_unit*.
+    negative. Every array but ``V`` must be real. ``Re``/``Im`` beside a ``V`` that they
+    do not agree with are not used, with a warning, and neither is a ``flag``, ``flags``
+    or ``mask`` array, with a warning when it marks samples that have weight. Other keys
+    are not loaded and nothing is unpickled: ``frank``'s ``units`` dict is therefore
+    not read, and its archives need *uv_unit*.
 
     **Before trusting a new file**, check the units of ``u`` and ``v``, the sign,
     the weights against the scatter of the data (CASA's are inverse variances
@@ -248,8 +256,11 @@ def read_uvtable(
     and otherwise averages ``XX``/``YY`` or ``RR``/``LL`` with their weights,
     summing the weights (a flagged hand contributes nothing; this assumes an
     unpolarised source). A file holding several sources or frequency setups is
-    refused (export one with ``field=``, and windows as IFs with
-    ``combinespw=True`` or one per file). A ``BUNIT`` of ``UNCALIB``, which CASA writes for any
+    refused (export one with ``field=``, and windows as IFs with ``combinespw=True`` or
+    one per file). In a file read as CASA's, a row that ``padwithflags=True`` wrote twice is
+    found, and its first writing, at another row's ``(u, v)``, is masked with a
+    warning; *padding_copy* says what to do where that cannot be judged. A ``BUNIT`` of
+    ``UNCALIB``, which CASA writes for any
     column without a unit, is read as jansky with a warning when the header or
     *convention* says the file is CASA's, and refused otherwise. ``extra_coords``
     carry ``channel`` and, when the file has them, ``mjd`` and ``baseline``
@@ -280,6 +291,16 @@ def read_uvtable(
         The low-level switch under *convention*: ``True`` to conjugate the
         visibilities, ``False`` to take them as they stand, ``None`` to leave it to
         *convention* and the header. The two must not contradict each other.
+    padding_copy
+        UVFITS read as CASA's: what to do with a row that has the place and the values
+        of ``padwithflags``' second writing but may be data, because the same values
+        occur elsewhere, are all zero, or the two rows share a ``(u, v)`` (as in any
+        noiseless or constant-valued file). ``"refuse"`` (the default) refuses the
+        file, ``"keep"`` reads the row as data, ``"mask"`` masks it. A row that can
+        be judged is masked whatever this says. ``meta["n_padding_copy"]``, present
+        only when something is masked so, counts the samples of the masked blocks
+        (samples already flagged in the product read among them), which are also in
+        ``n_flagged``.
 
     Returns
     -------
@@ -294,9 +315,15 @@ def read_uvtable(
         When the file does not say (and no argument supplies) the units or the
         wavelength, lacks a column or axis the data need, holds no samples, is
         damaged or cut short, is ambiguous without a keyword, or is not a form this
-        reader takes; or when *convention* is unknown or contradicts *conjugate*.
+        reader takes; or when *convention* is unknown or contradicts *conjugate*,
+        or *padding_copy* is unknown.
     """
     _check_sign_arguments(convention, conjugate)
+    if not isinstance(padding_copy, str) or padding_copy not in _PADDING_COPY:
+        raise UVTableError(
+            f"read_uvtable: padding_copy={padding_copy!r} is not known; it is one of "
+            f"{', '.join(map(repr, _PADDING_COPY))}."
+        )
     source = Path(os.fspath(path))
     measurement_set = source.suffix.lower() == ".ms" and source.exists()
     if measurement_set or (source / "table.dat").is_file():
@@ -320,7 +347,13 @@ def read_uvtable(
                 f"read_uvtable: {source.name} is a FITS file, which declares its own units, "
                 f"frequencies and layout; do not pass {', '.join(given)}."
             )
-        container = _read_uvfits(source, stokes=stokes, convention=convention, conjugate=conjugate)
+        container = _read_uvfits(
+            source,
+            stokes=stokes,
+            convention=convention,
+            conjugate=conjugate,
+            padding_copy=padding_copy,
+        )
         if container.meta["convention_source"] == "unstated":
             _warn_sign(source, uvfits=True)
         return container
@@ -328,6 +361,11 @@ def read_uvtable(
         raise UVTableError(
             f"read_uvtable: {source.name} is a uv table with no polarisation axis; stokes= "
             f"applies to UVFITS."
+        )
+    if padding_copy != "refuse":
+        raise UVTableError(
+            f"read_uvtable: {source.name} is a uv table, which CASA does not pad; "
+            f"padding_copy= applies to UVFITS."
         )
     if source.suffix.lower() == ".npz":
         if columns is not None:
@@ -343,6 +381,10 @@ def read_uvtable(
     if sign.source == "unstated":
         _warn_sign(source, uvfits=False)
     return container
+
+
+#: What ``padding_copy=`` may be: what to do with a row that may be CASA's second writing.
+_PADDING_COPY = ("refuse", "keep", "mask")
 
 
 def _gunzip(file: Path) -> bytes:
@@ -436,6 +478,10 @@ class _Table:
         self.unread: list[str] = []
         #: Header statements of some other wavelength or frequency, such as the rest one.
         self.other: list[str] = []
+        #: Lines of bare units, each with its units (W8.35).
+        self.units_lines: list[tuple[str, list[str]]] = []
+        #: An ``.npz`` wavelength longer than a text column may be, in metres.
+        self.long_wavelength: float | None = None
 
 
 #: The keys of an ``.npz`` archive that are read; the others are never loaded, so
@@ -461,6 +507,75 @@ _TEXT_BOUNDS = {
     "wavelength": (1e-7, 0.1, "metres"),
     "frequency": _NPZ_BOUNDS["frequency"],
 }
+
+
+#: The flag arrays of an ``.npz`` archive, which are looked at only to warn (W8.35).
+_NPZ_FLAGS = ("flag", "flags", "mask")
+
+#: What a header line of bare units may hold, in lower case: for (u, v), whether it
+#: is a length and the factor to metres or wavelengths.
+_UNITS_UV: dict[str, tuple[bool, float]] = {
+    **dict.fromkeys(("m", "metre", "metres", "meter", "meters"), (True, 1.0)),
+    "cm": (True, 1e-2),
+    "mm": (True, 1e-3),
+    **dict.fromkeys(("um", "µm", "μm"), (True, 1e-6)),
+    "km": (True, 1e3),
+    **{name.lower(): (False, factor) for name, factor in _WAVELENGTH_UNITS.items()},
+    "kilolambda": (False, 1e3),
+}
+#: The same for a flux: the factor to jansky, or None for one that is no flux density.
+_UNITS_FLUX: dict[str, float | None] = {
+    "jy": 1.0,
+    "jansky": 1.0,
+    "mjy": 1e-3,
+    **dict.fromkeys(("ujy", "µjy", "μjy"), 1e-6),
+    "jy/beam": None,
+}
+#: Units of other columns, which say nothing about how the file is read here.
+_UNITS_OTHER = frozenset(
+    (
+        *("jy^-2", "jy-2", "jy**-2", "1/jy^2", "1/jy2", "1/jy**2"),
+        *("hz", "khz", "mhz", "ghz", "s", "-", "1", "none", "dimensionless"),
+    )
+)
+
+
+def _units_line(comment: str) -> list[str] | None:
+    """The units a comment line states without naming their columns, or None."""
+    labelled = re.match(r"units?\s*[:=]", comment, re.IGNORECASE)
+    body = comment[labelled.end() :] if labelled else comment
+    body = re.sub(r"^units?\b", "", body, flags=re.IGNORECASE)
+    tokens = re.sub(r"[\[\]()]", " ", body).replace(",", " ").replace(";", " ").lower().split()
+    known = [t for t in tokens if t in _UNITS_UV or t in _UNITS_FLUX or t in _UNITS_OTHER]
+    if not labelled and (len(tokens) < 2 or len(known) != len(tokens)):
+        return None
+    telling = any(t in _UNITS_UV or t in _UNITS_FLUX or t.endswith("hz") for t in known)
+    return known if telling else None
+
+
+def _warn_units(file: Path, table: _Table, scale: tuple[bool, float] | None) -> None:
+    """Warn, once, of lines of bare units that differ from what is applied."""
+    flux = table.flux_unit.to(FLUX_UNIT)
+
+    def differs(token: str) -> bool:
+        if token in _UNITS_UV:
+            in_metres, factor = _UNITS_UV[token]
+            return scale is None or in_metres != scale[0] or not np.isclose(factor, scale[1])
+        if token in _UNITS_FLUX:
+            stated = _UNITS_FLUX[token]
+            return stated is None or not np.isclose(stated, flux)
+        return False
+
+    lines = [line for line, tokens in table.units_lines if any(map(differs, tokens))]
+    if lines:
+        more = f" (and {len(lines) - 1} more)" if len(lines) > 1 else ""
+        warnings.warn(
+            f"ampere.interferometry.read_uvtable: {file.name}'s header line {lines[0]!r}{more} "
+            f"states units on its own, and is not read. State each unit beside its column's "
+            f"name, as in '# u[m] v[m] Re[Jy] Im[Jy] weight', or pass uv_unit=.",
+            UserWarning,
+            stacklevel=4,
+        )
 
 
 def _gives_uncertainty(name: str) -> bool:
@@ -494,6 +609,14 @@ def _read_npz(file: Path) -> _Table:
                 for name in present
                 if name in _NPZ_KEYS or _gives_uncertainty(name)
             }
+            flags: dict[str, np.ndarray | None] = {}
+            for name in present:
+                if name.lower() not in _NPZ_FLAGS:
+                    continue
+                try:
+                    flags[name] = np.asarray(archive[name])
+                except (ValueError, OSError, EOFError, zlib.error, zipfile.BadZipFile):
+                    flags[name] = None  # not applied either way: warned about below
     except UVTableError:
         raise
     except (ValueError, OSError, EOFError, zlib.error, zipfile.BadZipFile) as exc:
@@ -522,6 +645,7 @@ def _read_npz(file: Path) -> _Table:
                 f"give Re and Im."
             )
         wanted["re"], wanted["im"] = vis.real, vis.imag
+        _check_parts(file, vis, pick("Re", "re"), pick("Im", "im"))
     else:
         wanted["re"], wanted["im"] = pick("Re", "re"), pick("Im", "im")
     missing = [name for name, value in wanted.items() if value is None]
@@ -563,8 +687,84 @@ def _read_npz(file: Path) -> _Table:
                 f"or one per row ({n})."
             )
         _check_plausible(f"{file.name}'s {name} array", column, _NPZ_BOUNDS[name])
+        usable = column[np.isfinite(column)]
+        if name == "wavelength" and (usable > _TEXT_BOUNDS["wavelength"][1]).any():
+            table.long_wavelength = float(usable.max())
         table.columns[name] = np.broadcast_to(column.reshape(-1), (n,)).copy()
+    if flags:
+        _warn_flags(file, flags, table.columns[uncertainty])
     return table
+
+
+def _check_parts(
+    file: Path, vis: np.ndarray, re_: np.ndarray | None, im: np.ndarray | None
+) -> None:
+    """Warn that ``Re``/``Im`` beside ``V`` say something else, and are not used."""
+    scale = np.abs(vis)
+    tolerance = np.where(np.isfinite(scale), 1e-6 * scale, 0.0)
+
+    def agrees(given: np.ndarray, part: np.ndarray) -> bool:
+        if given.shape != part.shape or given.dtype.kind not in "biuf":
+            return False
+        with np.errstate(invalid="ignore"):
+            close = np.abs(given - part) <= tolerance
+        return bool((close | (given == part) | (np.isnan(given) & np.isnan(part))).all())
+
+    differing = [
+        name
+        for name, given, part in (("Re", re_, vis.real), ("Im", im, vis.imag))
+        if given is not None and not agrees(given, part)
+    ]
+    if differing:
+        warnings.warn(
+            f"ampere.interferometry.read_uvtable: {file.name} holds V and "
+            f"{' and '.join(differing)} that do not agree with it. V is used. Save the archive "
+            f"with the one you mean: V, or Re and Im.",
+            UserWarning,
+            stacklevel=4,
+        )
+
+
+def _warn_long_wavelength(file: Path, longest: float, *, in_metres: bool) -> None:
+    """Warn of a wavelength that is more likely millimetres than the metres it is read as."""
+    wrong = (
+        "every u and v, given in metres and divided by it, is wrong"
+        if in_metres
+        else "the spectral axis is wrong (u and v, given in wavelengths, are not affected)"
+    )
+    warnings.warn(
+        f"ampere.interferometry.read_uvtable: {file.name}'s wavelength array reaches "
+        f"{longest:g} and is read in metres. If it is in millimetres or another unit, {wrong}. "
+        f"Pass wavelength= (a Quantity) to confirm a single wavelength; otherwise save it in "
+        f"metres, or as a frequency array in hertz.",
+        UserWarning,
+        stacklevel=4,
+    )
+
+
+def _warn_flags(
+    file: Path, flags: Mapping[str, np.ndarray | None], uncertainty: np.ndarray
+) -> None:
+    """Warn that a flag array is not applied, when it flags a sample that is read as data."""
+    for name, flag in flags.items():
+        numeric = flag is not None and flag.dtype.kind in "biuf"
+        if numeric and not np.any(flag != 0):
+            continue  # nothing is marked
+        if flag is None or not numeric or flag.shape != uncertainty.shape:
+            what = "cannot be matched to the samples"
+        else:
+            # A weight or sigma of zero or less already masks its sample.
+            count = int(((flag != 0) & (uncertainty > 0)).sum())
+            if not count:
+                continue
+            what = f"flags {count} sample(s) that have positive weights or sigmas"
+        warnings.warn(
+            f"ampere.interferometry.read_uvtable: {file.name}'s {name} array is not read, and "
+            f"{what}; they are used as data. Set the weights of the flagged samples to zero, or "
+            f"leave them out of the arrays.",
+            UserWarning,
+            stacklevel=4,
+        )
 
 
 def _check_plausible(
@@ -765,6 +965,9 @@ def _read_text(file: Path, columns: Sequence[str] | None) -> _Table:
             rows.append(stripped.replace(",", " "))
             continue
         comment = stripped.lstrip("#! \t")
+        units_stated = _units_line(comment)
+        if units_stated is not None:
+            table.units_lines.append((stripped, units_stated))
         for match in _HEADER_SPECTRAL.finditer(comment):
             before = re.split(r"[,;|]", comment[: match.start()])[-1]
             if _HEADER_QUALIFIER.fullmatch(before) is None:
@@ -995,6 +1198,7 @@ def _from_table(
             f"says {table.uv_unit!r}."
         )
     scale = asked or stated
+    _warn_units(file, table, scale)
     if scale is None:
         raise UVTableError(
             f"read_uvtable: {file.name} does not say what units u and v are in, and frank "
@@ -1003,6 +1207,8 @@ def _from_table(
         )
     waves = _wavelengths(file, table, wavelength)
     in_metres, factor = scale
+    if table.long_wavelength is not None and wavelength is None:
+        _warn_long_wavelength(file, table.long_wavelength, in_metres=in_metres)
     ucoord = table.columns["u"] * factor
     vcoord = table.columns["v"] * factor
     if in_metres:
@@ -1168,7 +1374,12 @@ def _open_uvfits(file: Path) -> fits.HDUList:
 
 
 def _read_uvfits(
-    file: Path, *, stokes: str | None, convention: str | None, conjugate: bool | None
+    file: Path,
+    *,
+    stokes: str | None,
+    convention: str | None,
+    conjugate: bool | None,
+    padding_copy: str,
 ) -> VisibilitySet:
     with _open_uvfits(file) as hdus:
         primary = hdus[0]
@@ -1260,6 +1471,28 @@ def _read_uvfits(
             _STOKES.get(round(float(code)), f"code {code:g}")
             for code in _axis_values(header, dims["STOKES"][0])
         ]
+        baselines = _parameter(data, "BASELINE")
+        # CASA writes these two instead when an antenna number is over 255.
+        antenna1, antenna2 = _parameter(data, "ANTENNA1"), _parameter(data, "ANTENNA2")
+        pair = None
+        if baselines is not None:
+            pair = _antenna_numbers(baselines)
+        elif antenna1 is not None and antenna2 is not None:
+            pair = antenna1.astype(np.int64), antenna2.astype(np.int64)
+        own = np.zeros(n_groups, dtype=bool) if pair is None else pair[0] == pair[1]
+        sure, ambiguous = _find_padding_copies(cube, ucoord, vcoord, own)
+        copies = 0
+        if _written_by_casa(header) or convention == "casa":
+            copies = _mask_padding_copies(file, cube, sure, ambiguous, padding_copy)
+        elif sure:
+            warnings.warn(
+                f"ampere.interferometry.read_uvtable: {file.name} looks like a CASA export made "
+                f"with padwithflags=True, holding {len(sure)} row(s) written twice, but its "
+                f"header does not say CASA wrote it and they are read as data. If CASA wrote "
+                f"it, pass convention='casa'.",
+                UserWarning,
+                stacklevel=3,
+            )
         by_product = cube.reshape(n_groups, n_if * n_freq, len(products), 3)
         vis, weight, product = _select_stokes(file, by_product, products, stokes)
 
@@ -1271,14 +1504,7 @@ def _read_uvfits(
             if fraction is not None:
                 jd = jd + fraction
             coords["mjd"] = np.repeat(jd - 2400000.5, n_channels)
-        baselines = _parameter(data, "BASELINE")
-        # CASA writes these two instead when an antenna number is over 255.
-        antenna1, antenna2 = _parameter(data, "ANTENNA1"), _parameter(data, "ANTENNA2")
-        auto = pair = None
-        if baselines is not None:
-            pair = _antenna_numbers(baselines)
-        elif antenna1 is not None and antenna2 is not None:
-            pair = antenna1.astype(np.int64), antenna2.astype(np.int64)
+        auto = None
         if pair is not None:
             first, second = pair
             coords["baseline"] = np.repeat(_baseline_labels(hdus, first, second), n_channels)
@@ -1325,6 +1551,8 @@ def _read_uvfits(
             "target": _target(hdus, header, sources),
             "stokes": product,
         }
+        if copies:
+            meta["n_padding_copy"] = copies * n_freq
 
     freq_grid = np.tile(channel_freqs, n_groups)
     return _container(
@@ -1494,6 +1722,104 @@ def _select_stokes(
         f"read_uvtable: {file.name} holds {list(products)}, from which stokes={stokes!r} cannot "
         f"be had."
     )
+
+
+def _find_padding_copies(
+    cube: np.ndarray, ucoord: np.ndarray, vcoord: np.ndarray, auto: np.ndarray
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """The ``(group, IF)`` that may hold a row ``padwithflags=True`` writes twice (W8.35).
+
+    *cube* is ``(group, IF, channel, product, 3)``; *auto* marks autocorrelation
+    groups. casacore's ``MSFitsOutput`` fills the IFs of a group (a time and
+    baseline) from successive measurement-set rows, and checks only that a row's
+    window is the IF being filled, not its time or baseline. So when a group lacks
+    IF ``k`` and the next group's first row is in window ``k``, that row is written
+    into both: the copy takes IF ``k >= 1`` of the earlier group, at its (u, v), and
+    is the last IF of that group that is not zero in every value (padding is, weight
+    included, and so may the group's own row be). Autocorrelation groups are masked
+    anyway and are passed over.
+
+    A block in that place, identical to the next group's, is returned in the first
+    list when it can be nothing but a copy, and in the second when it may be data:
+    its visibilities are all zero, the two groups share a (u, v) (the fault writes
+    the copy at a wrong one), or the same block occurs elsewhere, in any window.
+
+    The last group of a file is not examined: casacore reads past the end of its
+    row order there, and what it then writes is undefined and has not been seen.
+    """
+    n_groups, n_if = cube.shape[:2]
+    sure: list[tuple[int, int]] = []
+    ambiguous: list[tuple[int, int]] = []
+    if n_if < 2:
+        return sure, ambiguous
+    present = (cube != 0).any(axis=(2, 3, 4))
+    counts: Counter[bytes] | None = None
+
+    def key(block: np.ndarray) -> bytes:
+        # Adding zero turns -0.0 into 0.0, and every NaN is made the same one.
+        values = np.where(np.isnan(block), np.nan, block + 0.0)
+        return hashlib.sha1(values.tobytes()).digest()
+
+    for group in range(n_groups - 1):
+        windows = np.flatnonzero(present[group])
+        if auto[group] or not windows.size or windows[-1] < 1:
+            continue
+        k = int(windows[-1])
+        following = np.flatnonzero(present[group + 1])
+        if not following.size or following[0] != k:
+            continue
+        block = cube[group, k]
+        if not (block[..., 2] > 0).any():
+            continue  # flagged: masked whichever row it came from
+        if not np.array_equal(block, cube[group + 1, k], equal_nan=True):
+            continue
+        if counts is None:
+            counts = Counter(key(b) for b in cube[~auto].reshape(-1, *block.shape))
+        expected = 1 if auto[group + 1] else 2
+        same_place = ucoord[group] == ucoord[group + 1] and vcoord[group] == vcoord[group + 1]
+        doubtful = same_place or counts[key(block)] != expected or not block[..., :2].any()
+        (ambiguous if doubtful else sure).append((group, k))
+    return sure, ambiguous
+
+
+def _mask_padding_copies(
+    file: Path,
+    cube: np.ndarray,
+    sure: list[tuple[int, int]],
+    ambiguous: list[tuple[int, int]],
+    padding_copy: str,
+) -> int:
+    """Turn the copies (see :func:`_find_padding_copies`) into padding; how many."""
+    if ambiguous and padding_copy == "refuse":
+        group, k = ambiguous[0]
+        raise UVTableError(
+            f"read_uvtable: {file.name} has {len(ambiguous)} row(s) (first: group {group}, IF "
+            f"{k + 1}) in the place where CASA's exportuvfits(padwithflags=True) writes a row "
+            f"twice, whose values cannot show whether they are that copy or data. Export one "
+            f"spectral window per file (exportuvfits' spw=) and read them separately, or "
+            f"decide here: padding_copy='keep' reads them as data, padding_copy='mask' masks "
+            f"them."
+        )
+    chosen = ambiguous if padding_copy == "mask" else []
+    for group, k in (*sure, *chosen):
+        cube[group, k] = 0.0
+    if sure:
+        warnings.warn(
+            f"ampere.interferometry.read_uvtable: {file.name}: {len(sure)} row(s) are identical "
+            f"to the next group's where CASA's exportuvfits(padwithflags=True) writes a row "
+            f"twice; the first writing, at another row's (u, v), is masked. Export one spectral "
+            f"window per file (spw=) to avoid them.",
+            UserWarning,
+            stacklevel=4,
+        )
+    if chosen:
+        warnings.warn(
+            f"ampere.interferometry.read_uvtable: {file.name}: padding_copy='mask' masks "
+            f"{len(chosen)} row(s) that may be copies made by padwithflags=True or may be data.",
+            UserWarning,
+            stacklevel=4,
+        )
+    return len(sure) + len(chosen)
 
 
 def _antenna_numbers(codes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

@@ -594,7 +594,7 @@ and these are the two steps that matter there:
         fitsfile="source.uvfits",
         datacolumn="data",  # or "corrected": whichever holds the calibrated data
         field="0",  # one source per file
-        padwithflags=True,  # for windows observed together that lack a few rows
+        padwithflags=True,  # for windows observed together that lack a few rows (see below)
     )
 
 The prediction side is the same as above:
@@ -620,11 +620,19 @@ The prediction side is the same as above:
   (``# u[m] v[m] Re Im weight freq[GHz]``), which works beside ``columns=`` too. A
   column without one is read in hertz or metres, and the file is refused when a
   frequency is outside 3 MHz to 3000 THz or a wavelength outside 100 nm to 0.1 m
-  (``.npz`` arrays, which cannot state a unit, are refused beyond 100 m).
+  (``.npz`` arrays, which cannot state a unit, are refused beyond 100 m, and a
+  wavelength beyond 0.1 m that ``wavelength=`` does not confirm is warned about, in
+  case it is in millimetres). Units on a
+  header line of their own (``# m m Jy Jy``, ``# units: ...``) are not read, and are
+  warned about when they differ from the units applied.
   A UVFITS frequency is in hertz unless its ``CUNIT`` card says kHz, MHz, GHz or
   THz, and is refused outside 3 MHz to 3000 THz.
   Frequencies are taken as written: no correction of the velocity frame is
   applied.
+* **What an** ``.npz`` **holds beside what is read.** ``Re``/``Im`` that do not agree with
+  a ``V`` are not used, and neither is a ``flag``, ``flags`` or ``mask`` array; each is
+  warned about (the flags only if they mark samples that have weight). Set the weights of flagged
+  samples to zero.
 * **A column or array called** ``w`` may be the weights or the third baseline
   coordinate. Beside a ``weight`` or ``sigma`` it is the coordinate and is not used.
   With neither, it is the weights in a text table that has it after ``Re`` and
@@ -656,9 +664,22 @@ The prediction side is the same as above:
   ``combinespw=False`` and more than one window is refused here, and so is one whose
   IFs all have the same frequency, because CASA writes that for the IRAM PdBI when it
   has lost the real ones: export those one per file as well. Windows observed
-  at different times should also go one per file: ``padwithflags=True`` combines
-  them, but where one tuning takes over from another CASA can write the first row
-  of the new one twice, the second time at the ``(u, v)`` of the row before. For telescopes
+  at different times should also go one per file. ``padwithflags=True`` combines
+  them, but ``exportuvfits`` then writes some rows twice: where a time and baseline
+  lacks a window and the next row is in that window, the next row goes into both,
+  the first time at the wrong ``(u, v)`` (a change of tuning, or a row missing
+  from windows observed together). In a file read as CASA's (its header, or
+  ``convention="casa"``) the reader masks the first of the two, with a warning, and
+  counts the samples of the masked blocks in ``meta["n_padding_copy"]`` (those
+  already flagged in the product read among them). A file read in any other way
+  keeps the copy, with a warning that it looks like a padded export.
+
+  The reader knows the copy by its place and by being identical to the next row,
+  so **a noiseless or constant-valued padded file cannot be judged**: where the
+  same values occur elsewhere, or are all zero, or the two rows share a
+  ``(u, v)``, the row may be data, and the file is refused. Decide with
+  ``padding_copy=``: ``"keep"`` reads such a row as data, ``"mask"`` masks it, and
+  ``"refuse"`` is the default. For telescopes
   other than ALMA, CASA gives every IF the channel direction of the first, so do
   not combine windows that run in opposite directions.
 * **Polarisation.** A UVFITS with several products is refused until ``stokes=``

@@ -23,6 +23,14 @@ Unreleased
   written for an image before this change is flat: it still loads, but
   ``arviz.compare`` cannot set it beside one written after it until
   ``add_pointwise_log_likelihood`` is re-run on the old tree.
+* **``read_uvtable`` and CASA's padded exports.** ``exportuvfits(padwithflags=True)``
+  writes some rows twice, the first time at the wrong ``(u, v)``; in a file read as
+  CASA's the first of the two is now masked, with a warning. Where the values cannot
+  show whether a row is the copy (a noiseless or constant-valued file) the file is
+  refused, and ``padding_copy="keep"`` or ``"mask"`` decides. An unconfirmed ``.npz``
+  wavelength beyond 0.1 m, ``Re``/``Im`` that disagree with ``V``, a ``flag`` or ``mask``
+  array that would have masked data, and a header line of bare units that differs
+  from the units applied are now warned about instead of passed over silently.
 * **The PHOENIX example's emulator was retrained and its flux constant
   corrected.** ``examples/phoenix_star`` and ``examples/star_disc`` now give
   :math:`F_\nu` ten times fainter than before (the old conversion constant was

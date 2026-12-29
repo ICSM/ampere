@@ -243,6 +243,7 @@ ROUND_TRIPS = [
     *[(n, ("I", "XX", "YY")) for n in ("centre", "east", "north", "both", "gaussian", "sloped")],
     *[(n, ("I", "XX", "YY")) for n in ("four", "four_padded", "four_one", "four_subset")],
     ("four_channels", ("I",)),
+    *[(f"{n}_padded", ("I", "XX")) for n in ("staggered", "alternating", "gaps", "triple")],
     ("vla_four", ("I", "RR", "LL")),
     *[(n, ("I", "XX")) for n in ("continuum", "continuum_one")],
     ("vla_continuum", ("I", "RR")),
@@ -418,26 +419,47 @@ class TestWindows:
         with pytest.raises(UVTableError, match="no AIPS FQ table"):
             read(files, "staggered", "I")
 
-    def test_padding_is_masked_but_casa_copies_a_row(self, files: Path) -> None:
-        """Windows observed in turn: where the second takes over, CASA writes its first row twice.
+    @pytest.mark.parametrize(
+        ("name", "parts", "copies"),
+        [
+            ("staggered", ("first", "second"), 1),
+            ("alternating", ("first", "second"), 2),
+            ("gaps", ("first", "second"), 2),
+            ("triple", ("first", "second", "third"), 2),
+        ],
+    )
+    def test_a_padded_export_reads_as_the_unpadded(
+        self, files: Path, name: str, parts: tuple[str, ...], copies: int
+    ) -> None:
+        """W8.35: CASA writes some rows twice; the reader masks the copy.
 
-        The copy sits in the last row of the first window, at that row's (u, v), with
-        its full weight. The fault is ``exportuvfits``'s (6.4.4 and 6.7.6) and the reader
-        returns what the file says, so the documentation advises one file per window.
+        The unpadded export of the same measurement set is one file per window.
         """
-        data = read(files, "staggered_padded", "I", conjugate=False)
-        want = expected(files, "staggered_padded", data, "I")
-        good = want["good"]
-        assert good.mean() == 0.5
-        assert not data.mask[good].any()
-        np.testing.assert_allclose(data.visibility[good], want["vis"][good], rtol=3e-7)
-        copied = (~data.mask & ~good).reshape(-1, 2, 4)
-        ((group,),) = [np.unique(np.nonzero(copied)[0])]
-        assert copied[group].tolist() == [[False] * 4, [True] * 4]
-        vis = data.visibility.reshape(-1, 2, 4)
-        np.testing.assert_array_equal(vis[group, 1], vis[group + 1, 1])
-        uu = data.u.values.reshape(-1, 2, 4)
-        assert (uu[group, 1] != uu[group + 1, 1]).all()
+        with pytest.warns(UserWarning, match="padwithflags"):
+            data = read(files, f"{name}_padded", "I")
+        assert data.meta["n_padding_copy"] == copies * 4
+
+        def samples(sets: list[VisibilitySet]) -> np.ndarray:
+            table = np.concatenate(
+                [
+                    np.stack(
+                        [
+                            x.u.values,
+                            x.v.values,
+                            x.spectral_axis.values,
+                            x.visibility.real,
+                            x.visibility.imag,
+                            x.uncertainty,
+                        ],
+                        axis=1,
+                    )[~x.mask]
+                    for x in sets
+                ]
+            )
+            return table[np.lexsort(table.T[::-1])]
+
+        separate = [read(files, f"{name}_{part}", "I") for part in parts]
+        np.testing.assert_allclose(samples([data]), samples(separate), rtol=1e-6, atol=1e-6)
 
     def test_channel_directions_the_file_states_wrongly_are_refused(self, files: Path) -> None:
         with pytest.raises(UVTableError, match="direction of the channels"):
