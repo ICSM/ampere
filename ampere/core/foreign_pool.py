@@ -8,19 +8,23 @@ floating-point state that a routine runs under; and what an exception does. A ro
 comes back is an error, never a number.
 
 Everything about *what is differentiated*, the hold on fixed arguments included, is settled
-on the calling thread before any row gets here (``lowering.md`` §8.1).
+on the calling thread before any row gets here (``lowering.md`` §8.1). What a routine calls
+from inside a row is out of the hold's reach, so a function that would need it there is noted
+(:func:`unheld`), sent back with the row and refused by name.
 """
 
 from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import contextvars
 import ctypes
 import functools
 import os
 import pickle
 import platform
 import threading
+import warnings
 import weakref
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any, NamedTuple
@@ -31,16 +35,21 @@ from .exceptions import TransformationError
 from .simulate import ExecutionFailure, Executor, ProcessExecutor
 
 __all__ = [
+    "PROCESS_POOLS",
     "ForeignCallLostError",
     "Owner",
     "RoutineCall",
+    "Unheld",
     "checked_executor",
     "left_behind",
     "map_rows",
     "owner_of",
+    "unheld",
+    "warn_mode_unknown",
 ]
 
-_PROCESS_POOLS = (ProcessExecutor, concurrent.futures.ProcessPoolExecutor)
+#: Executors whose workers are other processes.
+PROCESS_POOLS = (ProcessExecutor, concurrent.futures.ProcessPoolExecutor)
 
 
 class ForeignCallLostError(TransformationError):
@@ -52,6 +61,14 @@ class ForeignCallLostError(TransformationError):
     """
 
 
+class Unheld(NamedTuple):
+    """A foreign function that a row called, and whose arguments are to be held to one value."""
+
+    said: str
+    #: Whether by its own ``fixed_arguments=True``, and not only where a gradient is asked for.
+    declared: bool
+
+
 class _Row(NamedTuple):
     """What a worker sends back. The number says whose it is, whatever the executor did."""
 
@@ -59,6 +76,36 @@ class _Row(NamedTuple):
     #: Whether the routine raised one of its ``failures=``.
     failed: bool
     value: Any = None
+    #: What the routine called that could not be held where it ran.
+    unheld: tuple[Unheld, ...] = ()
+
+
+#: What the row under way on this thread has called so far.
+_ROW: contextvars.ContextVar[list[Unheld] | None] = contextvars.ContextVar(
+    "ampere_pooled_row", default=None
+)
+#: The same in a worker process, for the threads that the routine starts there too.
+_AWAY: list[list[Unheld]] = []
+
+
+def unheld() -> list[Unheld] | None:
+    """Where to note a function that is to be held, inside a row; ``None`` outside one."""
+    here = _ROW.get()
+    return _AWAY[-1] if here is None and _AWAY else here
+
+
+@contextlib.contextmanager
+def _noting(away: bool) -> Iterator[list[Unheld]]:
+    found: list[Unheld] = []
+    token = _ROW.set(found)
+    if away:
+        _AWAY.append(found)
+    try:
+        yield found
+    finally:
+        _ROW.reset(token)
+        if away:  # by identity: two empty lists are equal
+            _AWAY[:] = [other for other in _AWAY if other is not found]
 
 
 # -- the floating-point state of a call ---------------------------------------
@@ -67,6 +114,10 @@ class _Row(NamedTuple):
 # is not a fine point: XLA flushes subnormal numbers to zero on the thread that calls back from
 # a compiled function, and np.log(np.exp(-720.0)) is -inf there and -720 in another process.
 # A slope whose two ends were computed under the two modes can be finite and wrong.
+#
+# A thread, or a forked process, that is *created* while such a callback runs is born with its
+# mode, and that is then the state it is left in. The two executors of ampere's own do not leave
+# one behind: ThreadExecutor's threads end with the map, ProcessExecutor's come of a clean server.
 
 
 @functools.cache
@@ -77,6 +128,24 @@ def _fenv() -> tuple[Any, Any] | None:
         return library.fegetenv, library.fesetenv
     except (OSError, AttributeError, TypeError):  # pragma: no cover - not POSIX
         return None
+
+
+_SAID_UNKNOWN: list[bool] = []
+
+
+def warn_mode_unknown(name: str) -> None:
+    """Say, once, that a worker process may not round as a compiled jax callback does."""
+    if _SAID_UNKNOWN or _processor_mode() is not None:
+        return
+    _SAID_UNKNOWN.append(True)
+    warnings.warn(
+        f"ampere: the C library here does not say how the processor treats numbers below 1e-308. "
+        f"jax sets them to zero where it calls the foreign function {name!r}, and the worker "
+        f"processes of its executor= do not. If the routine computes with such numbers, its values "
+        f"and slopes may differ from those without the executor: compare them, or use none.",
+        UserWarning,
+        stacklevel=4,
+    )
 
 
 def _processor_mode() -> bytes | None:
@@ -151,6 +220,14 @@ def _owned(raw: Any) -> np.ndarray:
     return np.array(raw, copy=True, subok=True)
 
 
+def _hollow(array: np.ndarray, away: bool) -> np.ndarray:
+    """An array of objects without them, for a process: it is refused for what it is, by name.
+
+    What it holds, a generator say, might not pickle, and the pool's own error names nothing.
+    """
+    return np.empty(array.shape, dtype=object) if away and array.dtype.hasobject else array
+
+
 class RoutineCall:
     """One routine as a worker calls it, on an item ``(number, grid, arguments)``.
 
@@ -190,29 +267,51 @@ class RoutineCall:
         number, grid, arguments = item
         away = self._parts is None
         fn, failures = _unpacked(self._name, self._sent or b"") if away else self._parts or ()
-        try:
-            with self._computing.restored():
-                raw = fn(grid.copy(), **arguments)
-        except failures:
-            return _Row(number, True)
-        except Exception as error:
-            if away and not _travels(error):
-                raise TransformationError(
-                    f"the foreign callable {self._name!r} raised {type(error).__name__} in a "
-                    f"worker process: {error}"
-                ) from None
-            raise
+        with _noting(away) as found:
+            try:
+                with self._computing.restored():
+                    raw = fn(grid.copy(), **arguments)
+            except failures:
+                return _Row(number, True, None, tuple(found))
+            except Exception as error:
+                if away and not _travels(error):
+                    raise TransformationError(
+                        f"the foreign callable {self._name!r} raised {type(error).__name__} in a "
+                        f"worker process: {error}"
+                    ) from None
+                raise
+            return _Row(number, False, self._result(raw, away), tuple(found))
+
+    def _result(self, raw: Any, away: bool) -> Any:
         if self._entries is None:
-            return _Row(number, False, _owned(raw))
+            return _hollow(_owned(raw), away)
         if isinstance(raw, Mapping):
-            raw = {key: _owned(raw[key]) if key in self._entries else None for key in raw}
-        return _Row(number, False, raw)
+            return {key: self._entry(raw[key], key, away) for key in raw}
+        if away and not _travels(raw):
+            raise TransformationError(
+                f"the foreign Jacobian of {self._name!r} returned a {type(raw).__name__}; "
+                f"expected a mapping from each argument to its slope."
+            )
+        return raw
+
+    def _entry(self, value: Any, key: Any, away: bool) -> Any:
+        if self._entries is None or key not in self._entries:
+            return None
+        entry = _owned(value)
+        if not (away and entry.dtype.hasobject):
+            return entry
+        try:
+            return np.asarray(entry, dtype=np.float64)
+        except (TypeError, ValueError) as error:
+            raise TransformationError(
+                f"the foreign Jacobian's entry for {key!r} is not made of numbers: {error}."
+            ) from None
 
 
-def _travels(error: Exception) -> bool:
-    """Whether *error* survives a pickle, without which a pool takes its worker for dead."""
+def _travels(thing: Any) -> bool:
+    """Whether it survives a pickle. One that does not makes a pool take its worker for dead."""
     try:
-        return type(pickle.loads(pickle.dumps(error))) is type(error)
+        return type(pickle.loads(pickle.dumps(thing))) is type(thing)
     except Exception:
         return False
 
@@ -259,7 +358,7 @@ def checked_executor(executor: Any, name: str, vectorised: bool, *parts: Any) ->
             f"routine is given every row in one call, so there is nothing to share out. Drop "
             f"one of the two."
         )
-    if isinstance(executor, _PROCESS_POOLS):
+    if isinstance(executor, PROCESS_POOLS):
         packed(name, *parts)
     return executor
 
@@ -320,7 +419,7 @@ def left_behind(name: str) -> str:
     """What is said where an executor is not used, because this is not its own process."""
     return (
         f"ampere: the executor= of the foreign function {name!r} stays in the process that it was "
-        f"made in. Here, or in the worker this copy is sent to, its calls are made one after "
+        f"made in. Here, or in a copy or a pickle of the function, its calls are made one after "
         f"another. The numbers are the same. The outer pool already runs evaluations side by "
         f"side; if you want the inner one instead, evaluate the problem without the outer pool."
     )

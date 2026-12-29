@@ -54,12 +54,16 @@ import numpy as np
 
 from .exceptions import TransformationError
 from .foreign_pool import (
+    PROCESS_POOLS,
     Owner,
     RoutineCall,
+    Unheld,
     checked_executor,
     left_behind,
     map_rows,
     owner_of,
+    unheld,
+    warn_mode_unknown,
 )
 from .simulate import Executor
 
@@ -351,11 +355,14 @@ class HeldArguments:
         try:
             result = evaluate()
         except Exception as error:
-            if self._refused is None:
+            why = self._refused or watch.pooled
+            if why is None:
                 raise
-            raise CallNotHeldError(self._refused) from error
+            raise CallNotHeldError(why) from error
         finally:
             _WATCHES.remove(watch)
+        if watch.pooled is not None:
+            raise CallNotHeldError(watch.pooled)
         loose = {p: f for p, f in self._functions.items() if watch.has(f, held=False)}
         if loose:
             raise CallNotHeldError(_call_not_held(loose))
@@ -384,6 +391,8 @@ class _Watch:
 
     def __init__(self) -> None:
         self._seen: dict[tuple[int, bool], ForeignFunction] = {}
+        #: Why a call that was made from inside a pooled row cannot be held.
+        self.pooled: str | None = None
 
     def saw(self, function: ForeignFunction, *, held: bool) -> None:
         self._seen[id(function), held] = function
@@ -451,10 +460,10 @@ class _Evaluation:
     """One evaluation: how many of its calls have been told apart so far."""
 
     def __init__(self, held: HeldArguments) -> None:
-        self._held, self._order = held, itertools.count()
+        self.held, self._order = held, itertools.count()
 
     def next_site(self) -> _Site:
-        return _Site(self._held, next(self._order))
+        return _Site(self.held, next(self._order))
 
 
 class _Site(NamedTuple):
@@ -474,6 +483,10 @@ class Crossing(NamedTuple):
     given: tuple[float, ...]
     #: The call this is, where a gradient-based evaluation is holding its arguments.
     site: _Site | None = None
+    #: Whether it was made inside a row of another function's pool, which cannot hold it.
+    inside: bool = False
+    #: The evaluation a gradient is asked of, if any, for a function whose own calls are pooled.
+    held: HeldArguments | None = None
 
 
 @contextlib.contextmanager
@@ -600,13 +613,24 @@ class ForeignFunction:
         thread-safe: each process has a memory of its own. It needs *fn*, a callable
         *jacobian* and *failures* to pickle, which means defined in a module.
 
-        The values and slopes are the serial loop's, bit for bit. A row whose worker dies
-        or passes the executor's timeout raises :class:`~ampere.core.ForeignCallLostError`,
-        whatever *failures* says. A single row is called directly, without
-        the pool and so without its timeout. The executor belongs to the process it was
-        given in: a copy sent to another, or a forked child, calls in series, and
-        warns. It is no part of the function's identity, so no hash depends on it. Not with
+        The values and slopes are the serial loop's, bit for bit (under jax with processes,
+        where the C library gives the processor's floating-point mode, as on POSIX; elsewhere
+        numbers below 1e-308 may be treated differently, and a warning says so). A row
+        whose worker dies or passes the executor's timeout raises
+        :class:`~ampere.core.ForeignCallLostError`, whatever *failures* says. A single row
+        is called directly, without the pool and so without its timeout. The executor
+        belongs to the process it was given in: a pickle, a ``copy.copy`` or
+        ``copy.deepcopy`` of the function, or a forked child, calls in series, and warns. It
+        is no part of the function's identity, so no hash depends on it. Not with
         ``vectorised=True``, which has nothing to share out.
+
+        **If fn itself calls another foreign function** that has no derivative, or that is
+        declared ``fixed_arguments=True``, the arguments of that one cannot be checked in a
+        pool. The first is then refused where a gradient is asked for, the second always.
+
+        A ``concurrent.futures`` pool of your own should have started its workers before a
+        jax fit: one that starts during a compiled call keeps XLA's rounding of
+        numbers below 1e-308 to zero for whatever else it runs.
 
     Examples
     --------
@@ -838,15 +862,17 @@ class ForeignFunction:
         *crossing* is what :meth:`crossing` noted on the caller's side.
         """
         site = None if crossing is None else crossing.site
-        for watch in tuple(_WATCHES):
+        inside = crossing is not None and crossing.inside
+        for watch in () if inside else tuple(_WATCHES):
             watch.saw(self, held=site is not None)
-        if self.fixed_arguments or site is not None:
+        if (self.fixed_arguments or site is not None) and not inside:
             first = self._first if site is None else site.arguments()
             given = None if crossing is None else crossing.given
             self._check_fixed(ndims, values, given, first, site)
             self._check_grid(ndims, grid)
         lead, grids, shared, stacks = self._unstack(ndims, grid, values)
-        result = self._rows(grids, shared, stacks)
+        held = None if crossing is None else crossing.held
+        result = self._rows(grids, shared, stacks, held=held)
         return result.reshape(lead + result.shape[1:])
 
     @staticmethod
@@ -857,13 +883,18 @@ class ForeignFunction:
 
     def crossing(self, values: Sequence[Any]) -> Crossing:
         """What a backend notes of a call before the arrays leave for the host."""
+        noted = unheld()
+        if noted is not None and (self.fixed_arguments or not self.DIFFERENTIABLE):
+            noted.append(Unheld(repr(self), self.fixed_arguments))
+            return Crossing(self.precisions(values), inside=True)
         evaluation = _EVALUATION.get()
         # One with a derivative loses nothing by varying; a declared one checks itself.
         site = None if evaluation is None or self.DIFFERENTIABLE else evaluation.next_site()
         if site is not None:  # noted here too: a traced branch may not run at the reference
             for watch in tuple(_WATCHES):
                 watch.saw(self, held=True)
-        return Crossing(self.precisions(values), site)
+        pooled = evaluation is not None and self._pool is not None
+        return Crossing(self.precisions(values), site, held=evaluation.held if pooled else None)
 
     def __getstate__(self) -> dict[str, Any]:
         # _last_grid is as large as the grid, and only a short cut. A pool stays in its process.
@@ -1009,7 +1040,12 @@ class ForeignFunction:
         return {name: stack.copy() for name, stack in zip(self.arguments, stacks, strict=True)}
 
     def _rows(
-        self, grids: Sequence[np.ndarray], shared: bool, stacks: Sequence[np.ndarray]
+        self,
+        grids: Sequence[np.ndarray],
+        shared: bool,
+        stacks: Sequence[np.ndarray],
+        *,
+        held: HeldArguments | None = None,
     ) -> np.ndarray:
         """The output for each row, ``(rows, *shape)``: one call if vectorised, else a loop."""
         count = len(grids)
@@ -1021,10 +1057,10 @@ class ForeignFunction:
             except self.failures:
                 pass  # one bad row must not take the others with it: go row by row
         result = np.empty((count, *shape), dtype=np.float64)
-        pooled = self._pooled(self.fn, grids, stacks)
+        pooled = self._pooled(self.fn, grids, stacks, held=held)
         if pooled is not None:
-            for row, (_, failed, raw) in enumerate(pooled):
-                result[row] = np.nan if failed else self._checked(raw, shape)
+            for row, given in enumerate(pooled):
+                result[row] = np.nan if given.failed else self._checked(given.value, shape)
             return result
         for row, grid in enumerate(grids):
             try:
@@ -1045,22 +1081,54 @@ class ForeignFunction:
         grids: Sequence[np.ndarray],
         stacks: Sequence[np.ndarray],
         entries: tuple[str, ...] | None = None,
+        held: HeldArguments | None = None,
     ) -> list[Any] | None:
-        """What *fn* gave for each row, in order, or ``None`` where the loop is to run.
+        """What *fn* gave for each row, in order, or ``None`` where there is no executor.
 
         A single row is not worth a trip to a worker. A pool made in another process is
         not touched: after a fork its threads are gone, and waiting for them never ends.
+        Both are called here, by the same :class:`RoutineCall`, so that what is refused does
+        not depend on how many rows there are. *held* where a gradient is asked for.
         """
-        if self._pool is None or len(grids) < 2:
+        if self._pool is None:
             return None
         executor, owner = self._pool
-        if os.getpid() != owner.process:
-            self._leave_behind()
-            return None
         name = self._identity["callable"]
         items = [(row, grid, self._keywords(stacks, row)) for row, grid in enumerate(grids)]
         call = RoutineCall(name, fn, self.failures, entries)
-        return map_rows(executor, owner, call, name, items)
+        elsewhere = len(items) > 1 and os.getpid() != owner.process
+        if elsewhere:
+            self._leave_behind()
+        if elsewhere or len(items) < 2:
+            rows = [call(item) for item in items]
+        else:
+            if self.BACKEND == "jax" and isinstance(executor, PROCESS_POOLS):
+                warn_mode_unknown(name)
+            rows = map_rows(executor, owner, call, name, items)
+        self._refuse_unheld([one for row in rows for one in row.unheld], held)
+        return rows
+
+    def _refuse_unheld(self, called: Sequence[Unheld], held: HeldArguments | None) -> None:
+        """Refuse the functions that the rows called and that nothing could hold there.
+
+        One declared ``fixed_arguments=True`` always; any other without a derivative only
+        for a gradient: at the call where the evaluation is known to be one's, and otherwise by
+        the watch that is kept while an engine is built. A gradient-free fit needs no hold.
+        """
+        if not called:
+            return
+        outer = unheld()
+        if outer is not None:  # this function is itself called from a row: its caller decides
+            outer.extend(called)
+            return
+        first = next((one for one in called if one.declared), called[0])
+        why = self.pooled_call(first)
+        for watch in tuple(_WATCHES):
+            watch.pooled = why
+        if first.declared or held is not None:
+            if held is not None:
+                held._refused = why
+            raise CallNotHeldError(why)
 
     def _leave_behind(self) -> None:
         """Warn, once, that the executor does not follow the function to another process."""
@@ -1273,9 +1341,9 @@ class ForeignFunction:
                 pass
         pooled = self._pooled(jacobian, grids, stacks, tuple(names))
         if pooled is not None:
-            for row, (_, failed, supplied) in enumerate(pooled):
-                if not failed:
-                    fill(slice(row, row + 1), supplied)
+            for row, given in enumerate(pooled):
+                if not given.failed:
+                    fill(slice(row, row + 1), given.value)
                     continue
                 for target in found:
                     target[row] = np.nan
@@ -1357,6 +1425,29 @@ class ForeignFunction:
             f"number of the calls does (a Python branch, or lax.scan or lax.map over several "
             f"constants), pass the constants in one call mapped with vmap, or, if you are sure, "
             f"pass capabilities= to the FittingProblem, which turns this check off."
+        )
+
+    def pooled_call(self, inner: Unheld) -> str:
+        """Why a function that this one's routine calls is refused where there is an executor."""
+        reason = (
+            "It was declared fixed_arguments=True, which is checked at each call"
+            if inner.declared
+            else "It has no derivative, so a gradient-based fit has to check that it is always "
+            "called with the same values"
+        )
+        last = (
+            "drop fixed_arguments=True, if the fit needs no gradient"
+            if inner.declared
+            else "use a gradient-free engine; or, if you are sure that nothing varies, pass "
+            "capabilities= to the FittingProblem, which turns this check off"
+        )
+        return (
+            f"ampere: {inner.said} is called by the routine of {self!r}, which has an executor=. "
+            f"{reason}, and that cannot be done inside a pool's calls: a value that varies there "
+            f"could lose its derivative and nothing would say so. It is refused whether or not it "
+            f"varies. Take the executor= off the outer function; or call the inner routine itself "
+            f"there, with no ForeignFunction or ForeignModel round it, and pass whatever varies in "
+            f"it as an argument of the outer function that is differentiated; or {last}."
         )
 
     def grid_moving(self) -> str:

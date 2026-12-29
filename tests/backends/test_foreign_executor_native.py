@@ -8,9 +8,11 @@ pool, so it must refuse here exactly what it refuses without one.
 
 from __future__ import annotations
 
+import concurrent.futures
 import importlib
 import importlib.util
 import random
+import threading
 import time
 import warnings
 from collections.abc import Callable, Iterator
@@ -32,7 +34,11 @@ from ampere.core import (
     Spectrum,
     ThreadExecutor,
     TransformationError,
+    foreign_pool,
+    realise,
 )
+from ampere.core import ForeignFunction as CoreForeignFunction
+from ampere.core import ForeignModel as CoreForeignModel
 from ampere.core.foreign_pool import map_rows
 from ampere.inference import EmceeEngine, EngineError, NUTSEngine, VIEngine
 
@@ -44,6 +50,47 @@ KINDS = ["finite-difference", "central-difference"]
 def law(grid: Any, norm: float, index: float) -> Any:
     time.sleep(random.random() * 0.002)
     return norm * grid**index
+
+
+def square(grid: Any, value: float) -> Any:
+    return np.full(grid.shape, value * value)
+
+
+# What the routines below call. A worker process has its own, by importing this module.
+INNER = CoreForeignModel(
+    square, output=GRID, parameters=[Parameter("value", value=0.5, fixed=True)]
+).foreign
+DECLARED = CoreForeignFunction(square, ["value"], fixed_arguments=True)
+
+
+def calls_constant(grid: Any, norm: float, aux: float) -> Any:
+    return norm * grid + INNER(grid, {"value": 0.5})
+
+
+def calls_norm(grid: Any, norm: float, aux: float) -> Any:
+    return norm * grid + INNER(grid, {"value": norm})
+
+
+def calls_aux(grid: Any, norm: float, aux: float) -> Any:
+    return norm * grid + INNER(grid, {"value": aux})
+
+
+def calls_aux_away(grid: Any, norm: float, aux: float) -> Any:
+    """Nothing to be found at the reference values, where the norm is 1."""
+    return norm * grid + (INNER(grid, {"value": aux}) if aux > 1.01 else 1.0)
+
+
+def calls_declared(grid: Any, norm: float, aux: float) -> Any:
+    return norm * grid + DECLARED(grid, {"value": 0.5})
+
+
+def calls_plain(grid: Any, norm: float, aux: float) -> Any:
+    """What the refusal advises: no wrapper inside, and what varies differentiated."""
+    return norm * grid + square(grid, norm)
+
+
+def slope_of(grid: Any, norm: float, aux: float) -> Any:
+    return {"norm": grid.copy(), "aux": np.zeros(grid.shape)}
 
 
 def line(grid: Any, norm: float, index: float) -> Any:
@@ -155,6 +202,41 @@ class TestTheNumbers:
         np.testing.assert_array_equal(found[0], wanted[0])
         np.testing.assert_array_equal(found[1], wanted[1])
 
+    def test_threads_that_were_there_before_take_the_mode_and_give_it_back(self) -> None:
+        """One made during the callback is born with XLA's mode, and would show neither."""
+        load("jax")
+
+        def warm(barrier: threading.Barrier) -> float:
+            barrier.wait(timeout=60)
+            return float(np.exp(np.array([-720.0]))[0])
+
+        theta = np.array([[1.0, 0.5], [2.0, 0.5]])
+        options: dict[str, Any] = {"jacobian": KINDS[0], "step": 1e-3}
+        wanted = value_and_slope("jax", subnormal, theta, **options)
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            barrier = threading.Barrier(2)
+            before = list(pool.map(warm, [barrier, barrier]))
+            found = value_and_slope("jax", subnormal, theta, executor=pool, **options)
+            after = list(pool.map(warm, [barrier, barrier]))
+        for one, other in zip(found, wanted, strict=True):
+            np.testing.assert_array_equal(one, other)
+        assert before == after
+        assert min(after) > 0.0
+
+    def test_a_mode_that_cannot_be_read_is_said_once(
+        self, processes: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = load("jax")
+        monkeypatch.setattr(foreign_pool, "_processor_mode", lambda: None)
+        monkeypatch.setattr(foreign_pool, "_SAID_UNKNOWN", [])
+        rows = np.array([1.0, 1.5])
+        for pool, warned in ((ThreadExecutor(2), 0), (processes, 1), (processes, 0)):
+            call = module.ForeignFunction(level, ["value"], executor=pool)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                call.host_values((1, 0), GRID[None], rows)
+            assert sum("below 1e-308" in str(w.message) for w in caught) == warned
+
     def test_a_lost_worker_stops_the_gradient(self, backend: str) -> None:
         with ProcessExecutor(2, timeout=0.3) as pool:
             with pytest.raises(raised(backend), match="gave no result for row 0 of 2"):
@@ -186,10 +268,10 @@ def refused(native: str) -> Any:
     return (TransformationError, jax.errors.JaxRuntimeError, ValueError)
 
 
-def problem(model: Any, module: Any) -> FittingProblem:
+def problem(model: Any, module: Any, **kwargs: Any) -> FittingProblem:
     data = Spectrum(GRID * u.um, GRID * u.Jy, uncertainty=np.full(4, 0.1) * u.Jy)
     noise = Likelihood(GaussianFamily(), module.IndependentNoise())
-    return FittingProblem(model, [Dataset(data, likelihood=noise)], seed=1)
+    return FittingProblem(model, [Dataset(data, likelihood=noise)], seed=1, **kwargs)
 
 
 def fitted(native: str, executor: Any) -> FittingProblem:
@@ -332,8 +414,6 @@ def _tuple(kinds: Any) -> tuple[Any, ...]:
 
 def test_a_call_that_the_hold_cannot_see_is_still_refused(native: str, executor: Any) -> None:
     """The piece's own thread, or its own compiled helper, and not the function's workers."""
-    import concurrent.futures
-
     target = nested(native, executor, moving=True, declared=False, several=False)
     model = target.models["model"]
     foreign = model.background.foreign
@@ -362,6 +442,158 @@ def test_a_call_that_the_hold_cannot_see_is_still_refused(native: str, executor:
     for engine in SHORT:
         with pytest.raises(EngineError, match="cannot be checked"):
             engine(fresh)
+
+
+def calling(
+    native: str,
+    routine: Any,
+    executor: Any,
+    *,
+    several: bool = False,
+    jacobian: Any = None,
+    **kw: Any,
+) -> FittingProblem:
+    """A model that is one foreign function, whose own body calls another.
+
+    Its ``aux`` is the free norm cut from the graph, so nothing differentiates the outer
+    function in it. With *several*, one evaluation has two rows.
+    """
+    module = load(native)
+    slopes = {"jacobian": KINDS[0], "step": 1e-6} if jacobian is None else {"jacobian": jacobian}
+
+    class Outer(module.PortableModel):
+        def __init__(self) -> None:
+            super().__init__(GRID)
+            self.register_parameter(Parameter("norm", st.uniform(0.5, 1.0)))
+            self.outer = module.ForeignFunction(
+                routine, ["norm", "aux"], executor=executor, version="1", **slopes
+            )
+
+        def _flux(self, grid: Any, context: Any) -> Any:
+            norm = context["norm"]
+            aux = cut(native, norm)
+            if several:
+                scaled = stacked(
+                    native, lambda s: self.outer(grid, {"norm": norm * s, "aux": aux}), [1.0, 1.0]
+                )
+                return 0.5 * scaled
+            return self.outer(grid, {"norm": norm, "aux": aux})
+
+    return problem(Outer(), module, **kw)
+
+
+def gradients(native: str, density: Any, at: list[float], *, chains: bool) -> np.ndarray:
+    """The gradient at each point, by one mapped (and compiled) call or by a call for each."""
+    rows = np.array(at)[:, None]
+    if native == "jax":
+        import jax
+
+        slope = jax.grad(lambda x: density(x))
+        if chains:
+            return np.asarray(jax.jit(jax.vmap(slope))(jax.numpy.asarray(rows)))[:, 0]
+        return np.array([float(slope(jax.numpy.asarray(row))[0]) for row in rows])
+    import torch
+
+    slope = torch.func.grad(lambda x: density(x))
+    if chains:
+        return torch.func.vmap(slope)(torch.as_tensor(rows)).numpy()[:, 0]
+    return np.array([float(slope(torch.as_tensor(row))[0]) for row in rows])
+
+
+def differenced(target: FittingProblem, at: list[float]) -> np.ndarray:
+    """The same, from the whole density, which nothing is cut from."""
+    size = 1e-5
+    return np.array(
+        [
+            (target.log_prob_unconstrained([x + size]) - target.log_prob_unconstrained([x - size]))
+            / (2 * size)
+            for x in at
+        ]
+    )
+
+
+ROWS = {
+    "one row": {"several": False, "chains": False},
+    "several rows": {"several": True, "chains": False},
+    "a batch of chains": {"several": False, "chains": True},
+}
+POINTS = [0.3, -0.2, 0.1]
+INSIDE = r"square\(value\).* is called by the routine of .*calls_\w+\(norm, aux\).*executor="
+
+
+@pytest.mark.parametrize("rows", list(ROWS))
+@pytest.mark.parametrize("jacobian", [None, slope_of], ids=["differences", "own jacobian"])
+class TestAHeldFunctionCalledByAPooledRoutine:
+    """Nothing can hold it there, so it is refused by name, whatever the pool and the rows."""
+
+    @pytest.mark.parametrize("routine", [calls_constant, calls_norm, calls_aux])
+    def test_the_engines_refuse_it_when_they_are_built(
+        self, native: str, executor: Any, routine: Any, jacobian: Any, rows: str
+    ) -> None:
+        several = ROWS[rows]["several"]
+        target = calling(native, routine, executor, several=several, jacobian=jacobian)
+        assert target.differentiable is True
+        for engine in SHORT:
+            with pytest.raises(EngineError, match=INSIDE) as caught:
+                engine(target)
+            assert "capabilities=" in str(caught.value)
+
+    def test_one_met_only_away_from_the_reference_is_refused_there(
+        self, native: str, executor: Any, jacobian: Any, rows: str
+    ) -> None:
+        """And under jax's jit, where the calls that make no use of a pool are not held."""
+        several, chains = ROWS[rows]["several"], ROWS[rows]["chains"]
+        target = calling(native, calls_aux_away, executor, several=several, jacobian=jacobian)
+        density = NUTSEngine(target).density
+        with pytest.raises(refused(native), match=INSIDE):
+            gradients(native, density, POINTS, chains=chains)
+
+    def test_without_the_executor_a_constant_is_right(
+        self, native: str, jacobian: Any, rows: str
+    ) -> None:
+        several, chains = ROWS[rows]["several"], ROWS[rows]["chains"]
+        target = calling(native, calls_constant, None, several=several, jacobian=jacobian)
+        found = gradients(native, NUTSEngine(target).density, POINTS, chains=chains)
+        np.testing.assert_allclose(found, differenced(target, POINTS), rtol=1e-4)
+
+
+@pytest.mark.parametrize("rows", list(ROWS))
+class TestTheWaysOutOfThat:
+    def test_the_routine_itself_with_what_varies_differentiated(
+        self, native: str, executor: Any, rows: str
+    ) -> None:
+        several, chains = ROWS[rows]["several"], ROWS[rows]["chains"]
+        target = calling(native, calls_plain, executor, several=several)
+        found = gradients(native, NUTSEngine(target).density, POINTS, chains=chains)
+        np.testing.assert_allclose(found, differenced(target, POINTS), rtol=1e-4)
+
+    def test_capabilities_given_by_hand(self, native: str, executor: Any, rows: str) -> None:
+        several, chains = ROWS[rows]["several"], ROWS[rows]["chains"]
+        given = calling(native, calls_plain, None).capabilities
+        target = calling(native, calls_constant, executor, several=several, capabilities=given)
+        found = gradients(native, NUTSEngine(target).density, POINTS, chains=chains)
+        np.testing.assert_allclose(found, differenced(target, POINTS), rtol=1e-4)
+
+    def test_no_gradient(self, native: str, executor: Any, rows: str) -> None:
+        """The numbers are right whatever the inner function is called with."""
+        target = calling(native, calls_aux, executor, several=ROWS[rows]["several"])
+        plain = calling(native, calls_aux, None, several=ROWS[rows]["several"])
+        realise(target, gradient=False)
+        assert target.log_prob_unconstrained([0.3]) == plain.log_prob_unconstrained([0.3])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            EmceeEngine(target, walkers=8).run(3, initial="prior")
+
+
+@pytest.mark.parametrize("several", [False, True], ids=["one row", "several rows"])
+def test_a_declared_one_is_refused_as_soon_as_it_is_called(
+    native: str, executor: Any, several: bool
+) -> None:
+    """A worker's record of its first call would outlast the problem, and refuse the next."""
+    for _ in range(2):
+        with pytest.raises(refused(native), match=INSIDE) as caught:
+            calling(native, calls_declared, executor, several=several)
+        assert "It was declared fixed_arguments=True" in str(caught.value)
 
 
 def test_a_gradient_free_fit(backend: str, executor: Any) -> None:

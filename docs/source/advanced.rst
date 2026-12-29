@@ -319,6 +319,7 @@ Before you do, find out whether your routine is safe to run twice at the same ti
    Nothing can detect this, and the fit goes on with wrong values and slopes.
    **If you do not know that the routine is thread-safe, use processes**: each has a memory of its own.
    A scratch file with a fixed name is shared by processes too.
+   A routine that hands back its own buffer, the same memory at every call, is right in series and wrong under threads for the same reason.
 
 .. code-block:: python
 
@@ -333,14 +334,17 @@ Before you do, find out whether your routine is safe to run twice at the same ti
             )
             ...                                    # compose the problem and run it in here
 
-The numbers are those of the calls made one after another, to the last bit.
+The numbers are those of the calls made one after another, to the last bit (on jax with processes this needs a POSIX system if the routine computes with numbers below 1e-308, and AMPERE warns where it cannot promise it).
 For a routine that takes 0.1 s, with eight parameters, the density and its gradient took 0.90 s in series and 0.21 s with eight workers (1.71 s and 0.31 s for central differences), alike on the three backends.
 It pays for a routine that takes tens of milliseconds or more, because handing a call to a process costs a fraction of a millisecond.
 
 * **Processes need to import your routine**, so define it, a ``jacobian=`` function and the exceptions in ``failures=`` at the top level of a module, not in a notebook or as a lambda. In a script, keep the work under ``if __name__ == "__main__":``, as above. The function is sent afresh for each gradient, so let it read a large table from its module rather than carry it.
 * **A call that is lost stops the run.** If a worker dies, or passes the ``timeout=`` of the executor, you get a :class:`~ampere.core.ForeignCallLostError` naming the routine and the arguments, also where ``failures=`` lists every exception: a slope with that point missing would be wrong. An exception of the routine's own does what it does without a pool.
-* **A single call is made directly**, without the pool, so its ``timeout=`` does not apply and a crash is a crash of your run. That is every evaluation of a sampler without gradients, unless it evaluates a batch.
-* **The executor stays in its own process.** If you also give ``simulate_many`` a :class:`~ampere.core.ProcessExecutor`, or fork, the copies of your routine there make their calls one after another, and AMPERE warns once.
+* **A single call is made directly**, without the pool, so its ``timeout=`` does not apply and a crash is a crash of your run. That is every evaluation by emcee, and a forward difference of a routine with one scalar argument.
+* **A routine that calls another wrapped routine.** If the inner one has no ``jacobian=`` (a ``ForeignModel`` whose parameters are all fixed, say), NUTS and VI must check that it is always called with the same values, and cannot do so inside a pool. They refuse the problem, naming both, even if nothing varies. An inner one declared ``fixed_arguments=True`` is refused with any engine. Take the executor off, or call the inner routine itself, unwrapped, and make whatever varies in it an argument of the outer one that has a slope. Without an executor AMPERE does make this check, except on jax once the density is compiled, which is how NUTS and VI run it: there a value that you cut from the graph loses its slope and no error says so.
+* **The executor stays in its own process.** If you also give ``simulate_many`` a :class:`~ampere.core.ProcessExecutor`, or fork, or copy the wrapped routine with ``pickle``, ``copy.copy`` or ``copy.deepcopy``, the copies make their calls one after another, and AMPERE warns once.
+* **Interrupting a run** with Ctrl-C does not stop the calls that are under way. With processes you get the prompt back at once, but the workers finish those calls and the next gradient waits behind them; with threads the interrupt arrives only when they end.
+* **A pool of your own** from :mod:`concurrent.futures` works too. On jax, start its workers before the fit: one that starts during a compiled call goes on treating numbers below 1e-308 as zero in whatever else it does. AMPERE's own executors leave no such worker behind.
 * **It is not part of the run's identity.** Adding or changing an executor moves no hash, and nothing cached is lost.
 * ``vectorised=True`` and ``executor=`` together are refused, since a vectorised routine is given all the rows in one call.
 

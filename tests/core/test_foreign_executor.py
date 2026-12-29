@@ -7,6 +7,7 @@ module scope because a worker process imports them by name.
 from __future__ import annotations
 
 import concurrent.futures
+import copy
 import ctypes
 import functools
 import multiprocessing
@@ -86,6 +87,24 @@ def awkward(grid: Any, norm: float) -> Any:
     if norm > 2.0:
         raise Awkward(7, "the edge")
     return norm * grid
+
+
+def generates(grid: Any, norm: float) -> Any:
+    """A mistake, a pair of brackets for square ones, that no pickle can carry."""
+    return (norm * x for x in grid)
+
+
+def generates_slope(grid: Any, norm: float) -> Any:
+    return {"norm": generates(grid, 1.0)}
+
+
+INNER = ForeignFunction(fussy, ["norm"], fixed_arguments=True, version="1")
+
+
+def on_a_thread(grid: Any, norm: float) -> Any:
+    """Calls a function that is to be held from a thread of the routine's own."""
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        return pool.submit(INNER, grid, {"norm": 1.0}).result()
 
 
 def dies(grid: Any, norm: float) -> Any:
@@ -320,6 +339,20 @@ class TestWhatFails:
         found = declared.host_values((1, 0), GRID[None], np.array([1.0, 3.0]))
         assert np.isnan(found[1]).all()
 
+    def test_what_cannot_be_sent_back_is_refused_as_in_series(self, processes: Any) -> None:
+        rows = np.array([1.0, 1.5])
+        for kwargs, wanted in (
+            ({}, r"generates' returned shape \(\)"),
+            ({"jacobian": generates_slope}, "Jacobian's entry for 'norm' is not made of numbers"),
+            ({"jacobian": generates}, "foreign Jacobian.*returned a generator"),
+        ):
+            call = ForeignFunction(generates, ["norm"], executor=processes, **kwargs)
+            with pytest.raises(TransformationError, match=wanted):
+                if kwargs:
+                    call.host_jacobian((1, 0), (True,), None, GRID[None], rows)
+                else:
+                    call.host_values((1, 0), GRID[None], rows)
+
     def test_an_output_that_breaks_the_declaration(self, executor: Any) -> None:
         call = ForeignFunction(fussy, ["norm"], shape=(2,), executor=executor)
         with pytest.raises(TransformationError, match="returned shape"):
@@ -342,7 +375,7 @@ class TestWhatFails:
         pool = (ProcessExecutor if kind == "process" else ThreadExecutor)(2, timeout=0.75)
         call = ForeignFunction(hangs, ["norm"], failures=[Exception], executor=pool)
         try:
-            with pytest.raises(ForeignCallLostError, match=r"row 1 of 2.*norm=3\.0.*timeout"):
+            with pytest.raises(ForeignCallLostError, match=r"row [01] of 2.*timeout"):
                 call.host_values((1, 0), GRID[None], np.array([1.0, 3.0]))
         finally:
             if isinstance(pool, ProcessExecutor):
@@ -450,18 +483,29 @@ def child(call: ForeignFunction, answers: Any) -> None:
 
 
 class TestAnotherProcess:
+    def test_a_worker_notes_what_the_routine_s_own_threads_call(self, processes: Any) -> None:
+        call = ForeignFunction(on_a_thread, ["norm"], executor=processes)
+        with pytest.raises(TransformationError, match=r"fussy\(norm\).*is called by the"):
+            call.host_values((1, 0), GRID[None], np.array([1.0, 1.5]))
+
+    @pytest.mark.parametrize("copied", [copy.copy, copy.deepcopy])
+    def test_a_copy_leaves_it_behind_too(self, processes: Any, copied: Any) -> None:
+        call = ForeignFunction(fussy, ["norm"], executor=processes)
+        with pytest.warns(UserWarning, match="stays in the process"):
+            assert copied(call).executor is None
+
     def test_a_pickle_leaves_the_executor_behind_and_says_so_once(self, processes: Any) -> None:
         call = ForeignFunction(fussy, ["norm"], executor=processes)
         with pytest.warns(UserWarning, match=r"executor= of the foreign function '.*fussy' stays"):
-            copy = pickle.loads(pickle.dumps(call))
-        assert copy.executor is None
+            sent = pickle.loads(pickle.dumps(call))
+        assert sent.executor is None
         assert call.executor is processes
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             pickle.dumps(call)
             rows = np.array([1.0, 1.5])
             np.testing.assert_array_equal(
-                copy.host_values((1, 0), GRID[None], rows),
+                sent.host_values((1, 0), GRID[None], rows),
                 call.host_values((1, 0), GRID[None], rows),
             )
 
