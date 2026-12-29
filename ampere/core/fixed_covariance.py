@@ -873,9 +873,9 @@ class FixedCovarianceNoise(NoiseModel):
     derived spacing the bound on the error can reach 1e-6. A spacing coarser than
     the derived one warns, once, with its bound; one whose bound is above 1e-6 is
     refused at construction, and so, when the samples are known, is one so fine
-    that more than 4096 nodes would cover the prior of the scale alone. Because a given spacing can change the
-    log-density, it is part of the likelihood's spec and so of the run's hash;
-    left at ``None`` it is absent from both.
+    that more than 4096 nodes would cover the prior of the scale alone. Because a
+    given spacing can change the log-density, it is part of the likelihood's spec
+    and so of the run's hash; left at ``None`` it is absent from both.
 
     Examples
     --------
