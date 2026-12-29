@@ -192,6 +192,7 @@ from ampere.core.hsgp import (
     normalise_counts,
     spectral_values,
 )
+from ampere.core.fixed_covariance import EstimatedCovarianceGP as _CoreEstimatedCovarianceGP
 from ampere.core.kernels import (
     _as_points,
     _check_finite,
@@ -200,6 +201,7 @@ from ampere.core.kernels import (
 )
 from ampere.core.likelihood import attach_fixed_covariance, fixed_covariance_of
 
+from . import _mixture
 from ._config import BACKEND, require_x64
 from ._device import DEVICE, device_flag, place_on, resolve_device
 from ._quasisep import CELERITE2, PROVIDERS, QuasisepProvider
@@ -209,6 +211,7 @@ __all__ = [
     "SHO",
     "DenseGP",
     "EquispacedFourierGP",
+    "EstimatedCovarianceGP",
     "HilbertSpaceGP",
     "JaxOps",
     "Matern12",
@@ -613,6 +616,17 @@ class DenseGP(GPSolver):
         """A copy whose covariance is ``Σ + K + diag(variance)`` (**W8.16**)."""
         return attach_fixed_covariance(self, matrix)
 
+    def with_estimated_covariance(self, estimate: Any) -> EstimatedCovarianceGP:
+        """The exact marginal beside an estimated covariance, by quadrature (**W8.28**)."""
+        if self.precision_name != "float64":
+            raise LikelihoodError(
+                f"DenseGP in {self.precision_name} cannot add an estimated covariance, "
+                f"FixedCovarianceNoise(family='student_t'): the quadrature's eigenvalues need "
+                f"float64, and in less a Student-t's tail is lost beside a Gaussian process a "
+                f"thousand times larger. Leave the solver in float64."
+            )
+        return EstimatedCovarianceGP(self, estimate)
+
     def _kernel_matrix(
         self, kernel: Kernel, coordinates: Any, values: Mapping[str, Any]
     ) -> jax.Array:
@@ -883,6 +897,47 @@ class DenseGP(GPSolver):
                 "Increase the jitter argument, or check the kernel hyperparameters."
             )
         return np.asarray(realised)
+
+
+class EstimatedCovarianceGP(_CoreEstimatedCovarianceGP):
+    """:class:`DenseGP` beside an estimated covariance (**W8.28**).
+
+    As the core's, which it inherits the contract path from: that path is numpy,
+    on the covariance this backend's own kernel builds. What this adds is the
+    traceable density, whose gradient and Hessian are written out in
+    :mod:`ampere.backends.jax._mixture`.
+    """
+
+    DIFFERENTIABLE: ClassVar[bool] = True
+    BATCHABLE: ClassVar[bool] = True
+    BACKEND: ClassVar[str] = BACKEND
+
+    def _lower(
+        self, kernel: Kernel, coordinates: Any, variance: Any, values: Mapping[str, Any]
+    ) -> np.ndarray:
+        assert self._summed is not None  # only a composition check builds one without
+        return np.asarray(self._summed._checked_factor(kernel, coordinates, variance, values))
+
+    def log_marginal_likelihood_jax(
+        self,
+        kernel: Kernel,
+        coordinates: Any,
+        residual: Any,
+        variance: Any,
+        values: Mapping[str, Any],
+    ) -> jax.Array:
+        """The log-density as a traceable jax scalar; ``-inf`` where nothing factorises."""
+        summed = self._summed
+        assert summed is not None  # only a composition check builds one without
+        r = summed.place(residual)
+        value = _mixture.log_density(
+            self._estimate.rule,
+            summed.place(self._estimate.scale),
+            summed._total(kernel, coordinates, variance, values),
+            r,
+        )
+        value = value - 0.5 * r.size * _LOG_2PI
+        return jnp.where(jnp.isfinite(value), value, -jnp.inf)
 
 
 # ---------------------------------------------------------------------------

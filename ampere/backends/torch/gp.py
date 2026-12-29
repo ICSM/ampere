@@ -100,6 +100,7 @@ from ampere.core.efgp import (
     real_root_weights,
 )
 from ampere.core.exceptions import LikelihoodError
+from ampere.core.fixed_covariance import EstimatedCovarianceGP as _CoreEstimatedCovarianceGP
 from ampere.core.hsgp import (
     DEFAULT_BASIS_SIZE,
     DEFAULT_BOUNDARY_FACTOR,
@@ -118,7 +119,7 @@ from ampere.core.kernels import (
 )
 from ampere.core.likelihood import attach_fixed_covariance, fixed_covariance_of
 
-from . import _celerite
+from . import _celerite, _mixture
 from ._config import (
     BACKEND,
     DEFAULT_DEVICE,
@@ -135,6 +136,7 @@ __all__ = [
     "SHO",
     "DenseGP",
     "EquispacedFourierGP",
+    "EstimatedCovarianceGP",
     "HilbertSpaceGP",
     "Matern12",
     "Matern32",
@@ -612,6 +614,17 @@ class DenseGP(GPSolver):
         """A copy whose covariance is ``Σ + K + diag(variance)`` (**W8.16**)."""
         return attach_fixed_covariance(self, matrix)
 
+    def with_estimated_covariance(self, estimate: Any) -> EstimatedCovarianceGP:
+        """The exact marginal beside an estimated covariance, by quadrature (**W8.28**)."""
+        if self.TENSOR_DTYPE != torch.float64:
+            raise LikelihoodError(
+                f"DenseGP in {self.TENSOR_DTYPE} cannot add an estimated covariance, "
+                f"FixedCovarianceNoise(family='student_t'): the quadrature's eigenvalues need "
+                f"float64, and in less a Student-t's tail is lost beside a Gaussian process a "
+                f"thousand times larger. Leave the solver in float64."
+            )
+        return EstimatedCovarianceGP(self, estimate)
+
     # -- factorisation ---------------------------------------------------------
 
     def _kernel_matrix(
@@ -969,6 +982,50 @@ class DenseGP(GPSolver):
                 "hyperparameters."
             )
         return to_numpy(drawn).astype(DTYPE, copy=False)
+
+
+class EstimatedCovarianceGP(_CoreEstimatedCovarianceGP):
+    """:class:`DenseGP` beside an estimated covariance (**W8.28**).
+
+    As the core's, which it inherits the contract path from: that path is numpy,
+    on the covariance this backend's own kernel builds. What this adds is the
+    differentiable density, whose gradient and Hessian are written out in
+    :mod:`ampere.backends.torch._mixture`.
+    """
+
+    DIFFERENTIABLE: ClassVar[bool] = True
+    BATCHABLE: ClassVar[bool] = True
+    BACKEND: ClassVar[str] = BACKEND
+
+    def _lower(
+        self, kernel: Kernel, coordinates: Any, variance: Any, values: Mapping[str, Any]
+    ) -> np.ndarray:
+        summed = self._summed
+        assert summed is not None  # only a composition check builds one without
+        return to_numpy(summed._cholesky(summed._covariance(kernel, coordinates, variance, values)))
+
+    @staticmethod
+    def _array(value: Any) -> np.ndarray:
+        return np.asarray(to_numpy(value), dtype=DTYPE)
+
+    def log_marginal_likelihood_native(
+        self,
+        kernel: Kernel,
+        coordinates: Any,
+        residual: Any,
+        variance: Any,
+        values: Mapping[str, Any],
+    ) -> torch.Tensor:
+        """The log-density as a differentiable tensor; ``-inf`` where nothing factorises."""
+        summed = self._summed
+        assert summed is not None  # only a composition check builds one without
+        total = summed._covariance(kernel, coordinates, variance, values)
+        residuals = summed._tensor(residual)
+        value = _mixture.log_density(
+            self._estimate.rule, summed._tensor(self._estimate.scale), total, residuals
+        )
+        value = value - 0.5 * residuals.shape[-1] * _LOG_2PI
+        return torch.where(torch.isfinite(value), value, torch.full_like(value, -math.inf))
 
 
 def _configured(solver: Any, dtype: Any, device: Any) -> Any:
