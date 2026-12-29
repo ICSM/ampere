@@ -29,8 +29,15 @@ matplotlib.use("Agg")
 
 from ampere.core import (
     Dataset,
+    DatasetCollection,
     FittingProblem,
+    GaussianFamily,
+    GaussianProcessNoise,
     HierarchicalPrior,
+    IndependentNoise,
+    JointGaussianProcessNoise,
+    Likelihood,
+    Matern32,
     Model,
     Parameter,
     Population,
@@ -234,8 +241,9 @@ class TestThePositionOfTheExcess:
     """W8.25: ``excess_tail``, the excess against simulated exact posteriors.
 
     The rates over 2000 data sets per cell are in ``diagnostics.md`` §11; these
-    rows pin a few of them with bounds a correct check breaks less than once in
-    a thousand seeds' choices.
+    rows pin a few of them. Every draw is seeded; under a new random stream a
+    correct check would break each bound with a probability of at most about 1 in
+    1000, which is the level of the KS tests.
     """
 
     @staticmethod
@@ -263,12 +271,20 @@ class TestThePositionOfTheExcess:
         assert np.sum(excesses >= np.quantile(reference, 0.99)) <= 12
 
     def test_the_reference_is_fixed_by_the_counts(self) -> None:
-        again = excess_reference.__wrapped__(5, 200)
+        again = predictive_module._simulated_reference.__wrapped__(5, 200, EXCESS_REFERENCE_SIZE)
         np.testing.assert_array_equal(again, excess_reference(5, 200))
         assert np.all(np.diff(again) >= 0.0)
         # The averages the documentation quotes for 500 draws, to its rounding.
         for k, mean in ((5, 4.8), (16, 12.0), (50, 25.0)):
             assert excess_reference(k, 500).mean() == pytest.approx(mean, abs=0.2)
+
+    @pytest.mark.parametrize(
+        ("counts", "name"),
+        [((0, 100), "n_free"), ((5, 0), "n_draws"), ((5, 99.5), "n_draws"), ((5, 100, -1), "size")],
+    )
+    def test_a_count_that_is_none_is_refused_by_name(self, counts: Any, name: str) -> None:
+        with pytest.raises(ResultsError, match=f"{name} must be a positive integer"):
+            excess_reference(*counts)
 
     @pytest.mark.parametrize("ratio", [6.0, 23.0])
     def test_too_wide_is_in_the_tail_and_the_verdict_is_untouched(self, ratio: float) -> None:
@@ -335,7 +351,11 @@ class TestThePositionOfTheExcess:
         run = run_of(problem, np.ones((120, 2)) + 0.05 * rng.normal(size=(120, 2)))
         check = predictive_check(run, problem, draws=120)
         assert np.isnan(check.excess_tail["a"]) and np.isnan(check.excess_tail["b"])
-        assert 0.0 < check.excess_tail["total"] <= 1.0
+        # The total's is the total's own excess, not a dataset's, against both counts.
+        assert check.excess_tail["total"] == predictive_module._excess_tail(
+            check.excess["total"], 2, 120, check.n_effective
+        )
+        assert len({check.excess[label] for label in ("a", "b", "total")}) == 3
 
     def test_correlated_draws_are_worth_fewer(self) -> None:
         problem, mean, covariance = linear(40, 1, 3)
@@ -344,17 +364,27 @@ class TestThePositionOfTheExcess:
         walk[0] = rng.normal()
         for i in range(1, len(walk)):
             walk[i] = 0.9 * walk[i - 1] + np.sqrt(1 - 0.81) * rng.normal()
-        run = run_of(problem, mean + np.sqrt(covariance[0, 0]) * walk[:, None])
+        # 5 % too wide: far out for 4000 independent draws, less so for what these are worth.
+        run = run_of(problem, mean + 1.05 * np.sqrt(covariance[0, 0]) * walk[:, None])
         # D is quadratic in the walk: its autocorrelation time is 1.81/0.19 = 9.5.
         every = predictive_check(run, problem, draws=4000)
-        assert 200 < every.n_effective < 800
+        # Bounds beyond every one of 20 000 such walks (149 to 706, and 87 to 162).
+        assert 120 < every.n_effective < 900
         # 200 taken at random from the 4000 are nearly independent of each other.
         some = predictive_check(run, problem, draws=200)
-        assert 100 < some.n_effective < 180
-        # The larger of the two tails, so never below the raw count's.
+        assert 70 < some.n_effective < 180
+        # The larger of the two tails: here the effective number's, strictly.
         excess = every.excess["total"]
         raw = predictive_module._excess_tail(excess, 1, 4000, 4000.0)
-        assert every.excess_tail["total"] >= raw
+        effective = round(every.n_effective)
+        assert every.excess_tail["total"] > raw
+        assert every.excess_tail["total"] == predictive_module._excess_tail(
+            excess, 1, effective, float(effective)
+        )
+        # The expected value is for the draws used, not for what they are worth.
+        assert every.excess_expected == excess_reference(1, 4000).mean()
+        assert every.excess_expected != excess_reference(1, effective).mean()
+        assert "4000 draws are correlated or repeated" in every.excess_note
 
     def test_a_latent_process_and_a_population_are_inapplicable_by_name(self) -> None:
         # Imported here: at module level pytest would collect that class again.
@@ -380,9 +410,18 @@ class TestThePositionOfTheExcess:
         hierarchical = FittingProblem(
             Slope(st.norm(0.0, 1.0)), [Dataset(observed)], populations=[population], seed=1
         )
+
+        class Hyper(Slope):
+            def __init__(self) -> None:
+                self.register_parameter(Parameter("mu", st.norm(1.0, 1.0)))
+                super().__init__(HierarchicalPrior("norm", {"loc": "mu"}))
+
+        plain = FittingProblem(Hyper(), [Dataset(observed)], seed=1)
+        assert not plain.populations
         latent = TestArrayValuedParameters.latent_problem()
         for problem, reason in (
             (hierarchical, "the population 'objects'"),
+            (plain, "the hierarchical prior of 'model.slope'"),
             (latent, "the latent Gaussian process of dataset 'counts'"),
         ):
             thetas = 1.0 + 0.01 * rng.normal(size=(100, problem.free_size))
@@ -392,15 +431,137 @@ class TestThePositionOfTheExcess:
             assert reason in check.excess_note
             assert np.all(np.isnan(list(check.excess_tail.values())))
             assert np.isnan(check.excess_expected)
+            assert "(see excess_note)" in repr(check)
             assert np.isfinite(check.excess["total"])
             assert run["calibration"].attrs["ampere_predictive_excess_note"] == check.excess_note
-        problem, run = exact_run(32, 2, 4)
-        assert predictive_check(run, problem, draws=100).excess_note == ""
+
+    @staticmethod
+    def _flat(likelihood: Any = None, prior: Any = None, scale: float = 0.02) -> Any:
+        """A slope over 20 points with a flat prior, and draws round its best fit."""
+        rng = np.random.default_rng(6)
+        grid = np.arange(1.0, 21.0)
+        observed = spectrum(grid + SIGMA * rng.normal(size=20))
+        dataset = (
+            Dataset(observed) if likelihood is None else Dataset(observed, likelihood=likelihood)
+        )
+        prior = st.uniform(-50.0, 100.0) if prior is None else prior
+        problem = FittingProblem(Linear(grid[:, None], prior=prior), [dataset], seed=1)
+        thetas = np.empty((200, problem.free_size))
+        start = 0
+        for parameter in problem.parameters:
+            if parameter.is_free:
+                centre = 1.0 if parameter.name.startswith("model") else 2.0
+                thetas[:, start] = centre + scale * rng.normal(size=200)
+                start += 1
+        return problem, thetas
+
+    def test_a_flat_prior_and_fixed_noise_have_no_note(self) -> None:
+        problem, thetas = self._flat()
+        check = predictive_check(run_of(problem, thetas), problem, draws=200)
+        assert check.excess_note == ""
+        assert "excess_note" not in repr(check)
+        assert np.isfinite(check.excess_tail["total"])
+
+    @pytest.mark.parametrize(
+        ("noise", "names"),
+        [
+            (
+                GaussianProcessNoise(Matern32(st.uniform(0.0, 100.0), st.uniform(0.0, 100.0))),
+                ("default.likelihood.amplitude", "default.likelihood.length_scale"),
+            ),
+            (IndependentNoise(scale=st.uniform(0.0, 100.0)), ("default.likelihood.scale",)),
+        ],
+    )
+    def test_free_noise_parameters_are_a_caution(self, noise: Any, names: Any) -> None:
+        """A marginal GP's posterior is not Gaussian: see the table in diagnostics.md."""
+        problem, thetas = self._flat(Likelihood(GaussianFamily(), noise))
+        run = run_of(problem, thetas)
+        check = predictive_check(run, problem, draws=200)
+        assert check.excess_note.startswith("caution: ")
+        assert "free noise parameters of dataset 'default'" in check.excess_note
+        assert all(name in check.excess_note for name in names)
+        # The priors are wide and the draws independent: no other reason is given.
+        assert "prior" not in check.excess_note and "correlated" not in check.excess_note
+        # A caution keeps the tail, and is where the number is read.
+        assert np.isfinite(check.excess_tail["total"]) and np.isfinite(check.excess_expected)
+        assert "see excess_note" in repr(check)
+        assert run["calibration"].attrs["ampere_predictive_excess_note"] == check.excess_note
+
+    def test_fixed_noise_parameters_are_not(self) -> None:
+        noise = GaussianProcessNoise(Matern32(0.5, 3.0))
+        problem, thetas = self._flat(Likelihood(GaussianFamily(), noise))
+        assert predictive_check(run_of(problem, thetas), problem, draws=200).excess_note == ""
+
+    def test_a_joint_noise_group_with_free_parameters_is_named(self) -> None:
+        fixed = joint_problem()
+        noise = JointGaussianProcessNoise(
+            Matern32(st.uniform(0.0, 100.0), 180.0, axes=("time",)),
+            datasets=("ra", "dec"),
+            coupling=fixed.datasets.joint["astrom"].coupling,
+        )
+        free = FittingProblem(
+            fixed.models["model"],
+            DatasetCollection(dict(fixed.datasets.items()), joint={"astrom": noise}),
+            seed=1,
+        )
+        assert predictive_module._free_noise(fixed) == []
+        assert predictive_module._free_noise(free) == [
+            "joint noise group 'astrom' (astrom.amplitude)"
+        ]
+
+    @pytest.mark.parametrize(("ratio", "noted"), [(3.0, True), (9.0, True), (12.0, False)])
+    def test_a_prior_not_wide_beside_the_posterior_is_a_caution(
+        self, ratio: float, noted: bool
+    ) -> None:
+        """EXCESS_PRIOR_RATIO is 10; the standard deviation of 200 draws is good to 5 %."""
+        problem, thetas = self._flat(prior=st.norm(1.0, 0.02 * ratio))
+        note = predictive_check(run_of(problem, thetas), problem, draws=200).excess_note
+        assert ("a prior less than 10 times as wide as the posterior for model.w" in note) == noted
+        # A prior without a standard deviation has nothing to compare.
+        problem, thetas = self._flat(prior=st.cauchy(1.0, 0.02))
+        assert predictive_check(run_of(problem, thetas), problem, draws=200).excess_note == ""
+
+    def test_a_markov_chain_is_a_caution(self) -> None:
+        problem, thetas = self._flat()
+        run = run_of(problem, thetas)
+        run.attrs["ampere_engine"] = "emcee"
+        check = predictive_check(run, problem, draws=200)
+        assert "the correlated draws of a Markov chain" in check.excess_note
+        assert np.isfinite(check.excess_tail["total"])
+        # An approximation's draws are independent, whatever the engine is called.
+        run.attrs["ampere_approximation"] = "variational"
+        assert predictive_check(run, problem, draws=200).excess_note == ""
+
+    def test_few_draws_or_a_stuck_chain_withhold_the_tail(self) -> None:
+        problem, thetas = self._flat()
+        run = run_of(problem, thetas)
+        with pytest.warns(ResultsWarning, match="99 usable draw"):
+            check = predictive_check(run, problem, draws=99)
+        assert check.excess_note == "withheld: 99 usable draw(s), fewer than 100"
+        assert np.all(np.isnan(list(check.excess_tail.values())))
+        assert np.isfinite(check.excess_expected)
+        # Four chains of 50, one of them stuck twenty standard deviations out.
+        thetas[150:] = 1.4
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResultsWarning)
+            stuck = emit(
+                problem,
+                thetas.reshape(4, 50, 1),
+                [[problem.evaluate(t) for t in chain] for chain in thetas.reshape(4, 50, 1)],
+                engine="emcee",
+            )
+        check = predictive_check(stuck, problem, draws=200)
+        assert check.n_effective < predictive_module.EXCESS_MIN_EFFECTIVE_DRAWS
+        assert "withheld: the draws are worth only" in check.excess_note
+        # Reasons of different kinds share the note.
+        assert "; caution: " in check.excess_note
+        assert np.all(np.isnan(list(check.excess_tail.values())))
 
     def test_it_is_stored_and_drawn(self, tmp_path: Any) -> None:
         problem, run = exact_run(32, 2, 4)
         check = predictive_check(run, problem, draws=200)
-        assert f"(tail {check.excess_tail['total']:.2g})" in repr(check)
+        beside = f"expected {check.excess_expected:.3g}, tail {check.excess_tail['total']:.2g}"
+        assert f"excess={check.excess['total']:.3g} ({beside})" in repr(check)
         path = tmp_path / "run.nc"
         to_netcdf(run, path)
         stored = from_netcdf(path)["calibration"].dataset
@@ -408,6 +569,9 @@ class TestThePositionOfTheExcess:
         assert float(stored.attrs["ampere_predictive_effective_draws"]) == check.n_effective
         assert float(stored.attrs["ampere_predictive_excess_expected"]) == check.excess_expected
         assert stored.attrs["ampere_predictive_excess_note"] == ""
+        description = stored["predictive_excess_tail"].attrs["description"]
+        for case in ("flat prior", "informative", "noise parameters", "Markov chain"):
+            assert case in description
         metadata = figure_metadata(plot_predictive_check(run))
         assert metadata["total.predictive_excess_tail"] == f"{check.excess_tail['total']:.6g}"
         # A check stored before the position existed is still drawn.
@@ -629,14 +793,16 @@ class TestAnUnderTrainedNetworkIsFlagged:
             engine = SBIEngine(problem, method="npe", budget=budget)
             run = engine.run(draws=500, training={"max_num_epochs": epochs})
         check = predictive_check(run, problem, draws=200)
-        # W8.25: the excess tells the two networks apart as well.
+        # W8.25: the excess is far above the expected one for both, and rightly. Along
+        # the exact posterior's two principal directions the first network is about
+        # 880 and 1140 times too wide, the second 1.17 and 1.80 times: they differ in
+        # degree, not in kind, and p's "ok" misses the second.
         ratio = check.excess["total"] / check.excess_expected
         if flagged:
             assert check.excess_tail["total"] <= 0.01
             assert ratio > 1000.0
         else:
-            # About 3: a trained network is a little broader than the exact
-            # posterior, which is enough for a small tail. The ratio separates them.
+            # Measured 3.0; it depends on the training, so only the order is pinned.
             assert ratio < 100.0
         for label in ("a", "b", "total"):
             if flagged:

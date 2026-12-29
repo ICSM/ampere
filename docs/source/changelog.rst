@@ -73,11 +73,14 @@ Unreleased
   by ``attach_to`` unless ``predictive=False``.
 * **The predictive check says what its excess should be.**
   :class:`~ampere.results.PredictiveCheck` gains ``excess_expected``, what an exact
-  Gaussian posterior averages with your numbers of parameters and draws, and
+  Gaussian posterior under a flat prior averages with your numbers of parameters and
+  draws, and
   ``excess_tail``, the fraction of such posteriors whose excess is at least yours.
-  Neither is a verdict: a narrow prior or a non-Gaussian posterior makes the tail
-  small too, and :doc:`sbi` gives the measured rates. A latent Gaussian process or a
-  population is reported ``inapplicable`` by name.
+  Neither is a verdict: a narrow prior, free noise parameters (a Gaussian process's
+  included) or a non-Gaussian posterior can make the tail small too, and :doc:`sbi`
+  gives the measured rates. ``excess_note`` names what is known to spoil the
+  comparison, and what makes it inapplicable: a latent Gaussian process or a
+  population.
 * **Models can be compared across runs of the same data.**
   :func:`~ampere.results.evidence_table` gives evidences, Bayes factors and model
   probabilities with their errors; :func:`~ampere.results.bridge_evidence`

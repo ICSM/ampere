@@ -29,6 +29,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import math
+import operator
 import types
 import warnings
 from collections.abc import Mapping
@@ -36,7 +37,12 @@ from typing import Any
 
 import numpy as np
 
-from ampere.core.dataset import Dataset, DatasetCollection, FittingProblem
+from ampere.core.dataset import (
+    LIKELIHOOD_COMPONENT,
+    Dataset,
+    DatasetCollection,
+    FittingProblem,
+)
 from ampere.core.exceptions import ResultsError
 from ampere.core.parameter import HierarchicalPrior
 from ampere.core.simulate import Executor
@@ -44,11 +50,14 @@ from ampere.core.simulate import Executor
 from .calibration import CALIBRATION_GROUP, CALIBRATION_SCHEMA_VERSION, PREDICTIVE_PREFIX
 from .compare import _effective_size
 from .derived import _require_same_problem
+from .diagnostics import _NESTED_SAMPLERS
 from .emission import CHAIN_DIM, DRAW_DIM, LOG_LIKELIHOOD_GROUP, POSTERIOR_GROUP
 from .plots import ResultsWarning
 from .provenance import ATTR_PREFIX
 
 __all__ = [
+    "EXCESS_MIN_EFFECTIVE_DRAWS",
+    "EXCESS_PRIOR_RATIO",
     "EXCESS_REFERENCE_SIZE",
     "PREDICTIVE_FAILURE_FRACTION",
     "PREDICTIVE_MIN_DRAWS",
@@ -83,6 +92,16 @@ TOTAL_LABEL = "total"
 #: within 0.14 % (one standard deviation); 1000 left it anywhere from 0.4 to 2.5 %.
 EXCESS_REFERENCE_SIZE = 4999
 
+#: ``excess_note`` cautions about a prior less than this many times as wide as the
+#: posterior (standard deviations). With a Gaussian prior 10 times as wide as the
+#: likelihood at most 2.5 % of exact posteriors have a tail of 0.01 or less; at 5.8
+#: times it is up to 7 %, at 3.2 times up to 21 %.
+EXCESS_PRIOR_RATIO = 10.0
+
+#: Below this many effective draws there is no ``excess_tail``: one chain of four
+#: stuck away from the others leaves 4 to 16, whatever the posterior's width.
+EXCESS_MIN_EFFECTIVE_DRAWS = 20
+
 #: The seed of the reference simulation, joined by the two counts. It is no
 #: sub-stream of the problem's: the reference depends on the counts alone.
 _EXCESS_REFERENCE_SEED = 825
@@ -90,6 +109,13 @@ _EXCESS_REFERENCE_SEED = 825
 #: **Off, pending the owner's ruling (W8.25).** Whether an excess in the reference's
 #: upper tail turns the total's ``ok`` into :data:`_EXCESS_WORD`. The measurements
 #: do not support switching it on as it stands: ``diagnostics.md`` §11.
+#:
+#: Known faults of the switched-off branch, for whoever switches it on:
+#: the word is a placeholder, and the ``verdict`` docstrings do not list it; with one
+#: dataset the total would say the word while its identical entry says ``ok``; the
+#: level is not stored, as ``predictive_threshold`` is for p; no warning or advice
+#: comes with the word; and it would fire on a tail from few effective draws (as few
+#: as :data:`EXCESS_MIN_EFFECTIVE_DRAWS`) and whatever ``excess_note`` cautions about.
 _EXCESS_VERDICT = False
 
 #: The tail probability at or below which the verdict, were it on, would be given.
@@ -110,7 +136,8 @@ EXCESS_TAIL_DESCRIPTION = (
     "fraction of simulated exact Gaussian posteriors, with a flat prior and the same numbers of "
     "free parameters and draws, whose excess is at least predictive_excess; NaN where that is no "
     "yardstick (a dataset's own entry beside others; see ampere_predictive_excess_note); an "
-    "informative prior or a non-Gaussian posterior makes it small too; not a verdict"
+    "informative prior, a non-Gaussian posterior, free noise parameters (a Gaussian process's "
+    "included) or the correlated draws of a Markov chain can make it small too; not a verdict"
 )
 
 #: Dimensions of the variables written into the ``calibration`` group.
@@ -143,17 +170,29 @@ class PredictiveCheck:
         :func:`predictive_check`).
     excess_tail
         The excess's position in :func:`excess_reference`: the fraction of exact
-        Gaussian posteriors with as many free parameters and draws whose excess
-        is at least as large. Small means larger than such a posterior gives,
-        not necessarily broader than the data allow, and it is not a verdict.
-        Given for the total, and for a dataset's entry when it is the only one;
-        NaN otherwise, and throughout when `excess_note` is not empty.
+        Gaussian posteriors **under a flat prior** with as many free parameters
+        and draws whose excess is at least as large. Small means larger than
+        such a posterior gives, not necessarily broader than the data allow, and
+        it is not a verdict: an exact posterior can have a small tail too when
+        the prior is informative, when the noise model has free parameters (a
+        Gaussian process's, a noise scale), when the posterior is not Gaussian
+        for any other reason, and when the draws are a Markov chain's. Given for
+        the total, and for a dataset's entry when it is the only one; NaN
+        otherwise, and throughout when `excess_note` says it is withheld.
     excess_expected
-        The mean of that reference at `n_free` and `n_draws`; NaN when
-        `excess_note` is not empty.
+        The mean of that reference at `n_free` and `n_draws` (the draws used, not
+        `n_effective`: correlation widens the excess's distribution and hardly
+        moves its mean); NaN when `excess_note` says ``inapplicable``.
     excess_note
-        Empty, or ``"inapplicable: ..."`` naming the latent Gaussian process or
-        population for which `n_free` is not the effective number of parameters.
+        What is known to make the reference a poor description of this problem or
+        run, or empty. Up to three parts, in this order, joined by ``"; "``:
+        ``"inapplicable: ..."`` (a latent Gaussian process, a population or a
+        hierarchical prior, for which `n_free` is not the effective number of
+        parameters) and ``"withheld: ..."`` (too few draws, or too few effective
+        ones) come with no tail; ``"caution: ..."`` (free noise parameters, a prior
+        that is not wide beside the posterior, a Markov chain's draws) comes with
+        one that can be small for an exact posterior. Empty does not mean the
+        posterior is Gaussian: that is not checked.
     d_obs, d_rep
         The two discrepancies, one value per draw used.
     n_free
@@ -185,7 +224,7 @@ class PredictiveCheck:
     def __repr__(self) -> str:
         parts = ", ".join(
             f"{label}: p={p:.3g} ({self.verdict[label]}), excess={self.excess[label]:.3g}"
-            + ("" if math.isnan(tail := self.excess_tail[label]) else f" (tail {tail:.2g})")
+            + self._excess_context(label)
             for label, p in self.p_value.items()
         )
         return (
@@ -193,8 +232,20 @@ class PredictiveCheck:
             f"{self.n_failed} failed>"
         )
 
+    def _excess_context(self, label: str) -> str:
+        """What the excess of *label* is to be read beside, in parentheses."""
+        if label != TOTAL_LABEL and math.isnan(self.excess_tail[label]):
+            return ""
+        context = []
+        if not math.isnan(self.excess_expected):
+            context.append(f"expected {self.excess_expected:.3g}")
+        if not math.isnan(self.excess_tail[label]):
+            context.append(f"tail {self.excess_tail[label]:.2g}")
+        if self.excess_note:
+            context.append("see excess_note")
+        return f" ({', '.join(context)})" if context else ""
 
-@functools.lru_cache(maxsize=16)
+
 def excess_reference(n_free: int, n_draws: int, size: int = EXCESS_REFERENCE_SIZE) -> np.ndarray:
     """The excess of *size* simulated exact posteriors, sorted ascending.
 
@@ -207,9 +258,31 @@ def excess_reference(n_free: int, n_draws: int, size: int = EXCESS_REFERENCE_SIZ
 
     Deterministic: the seed is fixed by the two counts, and no stream of the
     problem's is touched. The cost is ``size * n_draws`` chi-square variates,
-    about 0.1 s for 500 draws and 0.2 to 0.4 s for 2000 whatever *n_free* is; the last
-    few results are kept.
+    whatever *n_free* is: 0.05 to 0.2 s for 500 draws, 0.2 to 0.7 s for 2000 and
+    about 3 s for 20 000, depending on the machine and its load. The last few
+    results are kept.
+
+    Raises
+    ------
+    ampere.core.exceptions.ResultsError
+        If a count is not a positive integer.
     """
+    counts = {"n_free": n_free, "n_draws": n_draws, "size": size}
+    for name, value in counts.items():
+        try:
+            counts[name] = operator.index(value)
+        except TypeError:
+            counts[name] = 0
+        if counts[name] < 1:
+            raise ResultsError(
+                f"excess_reference: {name} must be a positive integer, got {value!r}."
+            )
+    return _simulated_reference(**counts)
+
+
+@functools.lru_cache(maxsize=16)
+def _simulated_reference(n_free: int, n_draws: int, size: int) -> np.ndarray:
+    """:func:`excess_reference` with its arguments checked."""
     rng = np.random.default_rng([_EXCESS_REFERENCE_SEED, n_free, n_draws])
     rows = max(1, 2_000_000 // n_draws)
     parts = []
@@ -238,8 +311,15 @@ def _excess_tail(excess: float, n_free: int, n_draws: int, n_effective: float) -
     return max(tails)
 
 
-def _excess_note(problem: FittingProblem) -> str:
-    """Why ``n_free`` is not this problem's effective number of parameters, or ``""``."""
+def _join(names: list[str], most: int = 3) -> str:
+    """*names* as a list in prose, the first *most* of them."""
+    if len(names) > most:
+        return f"{', '.join(names[:most])} and {len(names) - most} more"
+    return " and ".join(names) if len(names) < 3 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _inapplicable_reasons(problem: FittingProblem) -> list[str]:
+    """Why ``n_free`` is not this problem's effective number of parameters."""
     reasons = [
         f"the latent Gaussian process of dataset {label!r}"
         for label, dataset in problem.datasets.items()
@@ -252,12 +332,128 @@ def _excess_note(problem: FittingProblem) -> str:
             for parameter in problem.parameters
             if isinstance(parameter.prior, HierarchicalPrior)
         ]
-    if not reasons:
-        return ""
-    return (
-        f"inapplicable: the number of free parameters is not the effective number, because of "
-        f"{', '.join(reasons)}"
+    return reasons
+
+
+def _free_noise(problem: FittingProblem) -> list[str]:
+    """The owners of noise and likelihood parameters that vary, with their names."""
+    varying = {parameter.name for parameter in problem.parameters if not parameter.fixed}
+    owners: dict[str, list[str]] = {}
+    for binding in problem.mapping.bindings:
+        if binding.global_name not in varying:
+            continue
+        if binding.component in problem.datasets.joint:
+            owner = f"joint noise group {binding.component!r}"
+        elif binding.component in problem.datasets and binding.local_name.startswith(
+            f"{LIKELIHOOD_COMPONENT}."
+        ):
+            owner = f"dataset {binding.component!r}"
+        else:
+            continue
+        names = owners.setdefault(owner, [])
+        if binding.global_name not in names:
+            names.append(binding.global_name)
+    return [f"{owner} ({_join(names)})" for owner, names in owners.items()]
+
+
+def _narrow_priors(problem: FittingProblem, thetas: np.ndarray) -> list[str]:
+    """Free parameters whose prior is not wide beside the posterior's draws.
+
+    Standard deviations are compared, element by element for an array. A prior
+    without a finite one (a Cauchy) and a parameter the draws do not move are
+    passed over, as is a hierarchical prior, which has a reason of its own.
+    """
+    found: list[tuple[float, str]] = []
+    start = 0
+    for parameter in problem.parameters:
+        if not parameter.is_free:
+            continue
+        block = slice(start, start + parameter.size)
+        start = block.stop
+        std = getattr(parameter.prior, "std", None)
+        if not callable(std):
+            continue
+        try:
+            prior = np.broadcast_to(np.asarray(std(), dtype=float), parameter.shape).ravel()
+        except (TypeError, ValueError, NotImplementedError):
+            continue
+        posterior = np.std(thetas[:, block], axis=0)
+        usable = np.isfinite(prior) & (posterior > 0.0)
+        if not np.any(usable):
+            continue
+        ratio = float(np.min(prior[usable] / posterior[usable]))
+        if ratio < EXCESS_PRIOR_RATIO:
+            found.append((ratio, f"{parameter.name} ({ratio:.2g} times)"))
+    return [text for _, text in sorted(found)]
+
+
+def _from_a_markov_chain(run: Any) -> bool:
+    """Whether the run names an engine whose draws are a chain's (as ``check_convergence``)."""
+    attrs = getattr(run, "attrs", {})
+    engine = str(attrs.get(f"{ATTR_PREFIX}engine", "") or "")
+    return bool(
+        engine
+        and attrs.get(f"{ATTR_PREFIX}approximation", "none") == "none"
+        and engine not in _NESTED_SAMPLERS
+        and attrs.get(f"{ATTR_PREFIX}evidence_method") != "nested_sampling"
     )
+
+
+def _excess_note(
+    problem: FittingProblem,
+    run: Any,
+    thetas: np.ndarray,
+    n_effective: float,
+    discrepancies: np.ndarray | None,
+) -> tuple[str, bool, bool]:
+    """The note, whether the reference is inapplicable, and whether the tail is withheld.
+
+    *thetas* are the draws used, in the problem's free-parameter order, and
+    *discrepancies* the whole run's, as :func:`_effective_draws` takes them.
+    """
+    parts = []
+    inapplicable = _inapplicable_reasons(problem)
+    if inapplicable:
+        parts.append(
+            f"inapplicable: the number of free parameters is not the effective number, because of "
+            f"{', '.join(inapplicable)}"
+        )
+    few = ""
+    if len(thetas) < PREDICTIVE_MIN_DRAWS:
+        few = f"{len(thetas)} usable draw(s), fewer than {PREDICTIVE_MIN_DRAWS}"
+    elif n_effective < EXCESS_MIN_EFFECTIVE_DRAWS:
+        few = (
+            f"the draws are worth only {n_effective:.2g} independent ones, fewer than "
+            f"{EXCESS_MIN_EFFECTIVE_DRAWS}: a chain may be stuck (see check_convergence)"
+        )
+    if few:
+        parts.append(f"withheld: {few}")
+
+    cautions = []
+    noise = _free_noise(problem)
+    if noise:
+        cautions.append(f"free noise parameters of {_join(noise)}")
+    priors = _narrow_priors(problem, thetas)
+    if priors:
+        cautions.append(
+            f"a prior less than {EXCESS_PRIOR_RATIO:.0f} times as wide as the posterior for "
+            f"{_join(priors)}, so either the prior is informative or the posterior is broad"
+        )
+    if _from_a_markov_chain(run):
+        cautions.append("the correlated draws of a Markov chain")
+    elif discrepancies is not None and discrepancies.size >= 2 * PREDICTIVE_MIN_DRAWS:
+        # The estimate is noisy: with 200 independent draws it falls below half in 1 %.
+        worth = _effective_draws(discrepancies, discrepancies.size)
+        if worth < 0.5 * discrepancies.size:
+            cautions.append(
+                f"a run whose {discrepancies.size} draws are correlated or repeated (worth "
+                f"{worth:.3g} independent ones)"
+            )
+    if cautions:
+        parts.append(
+            f"caution: an exact posterior can have a small tail here, with {'; '.join(cautions)}"
+        )
+    return "; ".join(parts), bool(inapplicable), bool(inapplicable or few)
 
 
 def _with_excess_verdict(verdict: str, tail: float) -> str:
@@ -432,16 +628,25 @@ def predictive_check(
     exponential decay, 2 parameters, S/N 3      17 %       64 %       85 %
     a mean and a free noise scale, 100 data     1.3 %      2.2 %      2.3 %
     a mean and a free noise scale, 10 data      11 %       49 %       98 %
+    a slope and a Gaussian process, 20 data     41 %       69 %       78 %
     ==========================================  =========  =========  ==========
 
-    (400 to 2000 data sets a row.) In the last row the excess is 2.2 where 2.0 is
-    expected: a real difference, and of no consequence.
+    (200 to 2000 data sets a cell.) The last row is an ordinary marginal fit, with
+    the amplitude and length scale of a :class:`~ampere.core.Matern32` free under
+    log-uniform priors: its median excess is 3.6 where 3.0 is expected. In the row
+    above it is 2.2 against 2.0. The differences are real and of no consequence.
+
+    ``excess_note`` says what is known to spoil the comparison: free noise
+    parameters, a prior less than :data:`EXCESS_PRIOR_RATIO` times as wide as the
+    posterior, a Markov chain's draws. An empty note is no guarantee; the decay
+    curve above has one.
 
     Read both with care:
 
     * for a latent Gaussian process or a population the number of effective
       parameters is not the count of free ones: ``excess_note`` then says
-      ``inapplicable`` and why, and there is no tail;
+      ``inapplicable`` and why, and there is no tail; nor is there with fewer than
+      100 usable draws;
     * a posterior displaced from the best fit raises the excess too, its draws lying on
       a slope of the likelihood rather than round its peak. If the displacement
       is large, p is near 0, where a posterior too wide in one direction usually
@@ -450,7 +655,9 @@ def predictive_check(
     * the draws of a Markov chain are correlated. The tail is worked out for the
       number of draws and for the smaller number they are worth
       (``n_effective``), and the larger is given; it still falls below 0.01 for up
-      to 5 % of exact posteriors;
+      to about 6 % of exact posteriors, five to six times nominal. A chain stuck away from
+      the others brings the effective number down to a handful, and the tail then
+      means nothing: below :data:`EXCESS_MIN_EFFECTIVE_DRAWS` it is withheld;
     * the counts are a yardstick for the total only. One dataset's entry is
       smaller when the others constrain some of the parameters, and may be
       larger when the datasets disagree, so beside other entries it has no tail;
@@ -472,7 +679,8 @@ def predictive_check(
     an unscored one (``SBIEngine.run(score=False)``) pays one likelihood
     evaluation per draw besides, through
     :meth:`~ampere.core.dataset.FittingProblem.evaluate_many`. The reference for
-    the excess adds a few tenths of a second and no model evaluation.
+    the excess adds no model evaluation and 0.05 to 0.2 s for 500 draws, 0.2 to
+    0.7 s for 2000 (about 3 s for 20 000), twice that for a Markov chain's.
 
     Parameters
     ----------
@@ -579,10 +787,12 @@ def predictive_check(
         )
 
     n_free = int(problem.free_size)
-    note = _excess_note(problem)
     n_effective = _effective_draws(whole_run, n_usable)
+    note, inapplicable, withheld = _excess_note(
+        problem, run, thetas[usable], n_effective, whole_run
+    )
     tails = dict.fromkeys(columns, math.nan)
-    if not note:
+    if not withheld:
         tails[TOTAL_LABEL] = _excess_tail(float(excesses[-1]), n_free, n_usable, n_effective)
         if len(labels) == 1:
             tails[labels[0]] = tails[TOTAL_LABEL]
@@ -594,7 +804,9 @@ def predictive_check(
         verdict=_frozen(dict(zip(columns, verdicts, strict=True))),
         excess=_frozen({c: float(e) for c, e in zip(columns, excesses, strict=True)}),
         excess_tail=_frozen(tails),
-        excess_expected=math.nan if note else float(excess_reference(n_free, n_usable).mean()),
+        excess_expected=math.nan
+        if inapplicable
+        else float(excess_reference(n_free, n_usable).mean()),
         excess_note=note,
         d_obs=_frozen({c: d_obs[:, i].copy() for i, c in enumerate(columns)}),
         d_rep=_frozen({c: d_rep[:, i].copy() for i, c in enumerate(columns)}),

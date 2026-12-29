@@ -122,6 +122,8 @@ group and drawn by :func:`~ampere.results.plot_predictive_check`.
 
 .. autofunction:: ampere.results.predictive.excess_reference
 .. autodata:: ampere.results.predictive.EXCESS_REFERENCE_SIZE
+.. autodata:: ampere.results.predictive.EXCESS_PRIOR_RATIO
+.. autodata:: ampere.results.predictive.EXCESS_MIN_EFFECTIVE_DRAWS
 .. autodata:: ampere.results.predictive.PREDICTIVE_P_THRESHOLD
 .. autodata:: ampere.results.predictive.PREDICTIVE_FAILURE_FRACTION
 .. autodata:: ampere.results.predictive.PREDICTIVE_MIN_DRAWS

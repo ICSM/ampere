@@ -846,25 +846,49 @@ posteriors with a tail of 0.01 or less:*
 | the same, signal-to-noise 3 | 17 | 64 | 85 |
 | a mean and a free noise scale, 100 data | 1.3 | 2.2 | 2.3 |
 | the same, 10 data | 11 | 49 | 98 |
+| a slope and a marginal `Matern32` with free amplitude and length scale, 20 data | 41 | 69 | 78 |
 
-*The mismatch is a few to some tens of per cent of the excess, but the reference
+*The mismatch is a few to some tens of per cent of the excess, but this reference
 narrows as the square root of the draws, so more draws make it worse and no
-level repairs it. W8.17's two networks show the same: their excesses are about a
-million times and three times `excess_expected`, and both tails are the smallest
-possible, though p calls the second `ok`. The logic of a verdict is built behind a private switch
-(`_EXCESS_VERDICT`), which is off pending the owner's reading of the measured
-table; its word is not chosen. What a reader should do meanwhile is compare the
-excess with `excess_expected` as a ratio, and look at the tail second. Further:*
+level of this reference repairs it. The logic of a verdict is built behind a
+private switch (`_EXCESS_VERDICT`), which is off pending the owner's reading of
+the measured table; its word is not chosen. What a reader should do meanwhile is
+compare the excess with `excess_expected` as a ratio, and look at the tail second.*
 
-- *`inapplicable`, by name in `excess_note` and with no tail, for a latent
-  Gaussian process, a `Population` or a hierarchical prior, where the count of
-  free parameters is not the effective number.*
+*A candidate for a later item, measured in review and not adopted: a reference at
+twice the number of free parameters, applied to both this excess and that of -2 log
+posterior, held its level in every row tried and still detected most posteriors 6
+times too wide in one direction. It misses a factor of 2 for 5 or more parameters
+and a factor of 6 where the prior dominates many, and it can fail for posteriors
+that are not log-concave (a bimodal one and a single Cauchy datum were flagged).*
+
+*W8.17's two networks differ in degree, not in kind. Against the exact covariance,
+the under-trained one is 880 and 1140 times too wide along its two principal
+directions, and the well-trained one 1.17 and 1.80 times (1.2 to 3.4 over three
+other data sets). Both tails are the smallest possible, and rightly: for the second it is
+p, which calls it `ok`, that misses a modestly wide posterior. Their excesses are
+about a million times and three times `excess_expected`.*
+
+*Further:*
+
+- *`excess_note` says what the code can know to spoil the comparison. With
+  `inapplicable` there is no tail: a latent Gaussian process, a `Population` or a
+  hierarchical prior, where the count of free parameters is not the effective
+  number. With `withheld` neither: fewer than 100 usable draws, or draws worth
+  fewer than 20 independent ones, as when a chain is stuck. With `caution` the tail
+  stands but may be small for an exact posterior: noise parameters that are free (a
+  Gaussian process's, a noise scale, a joint group's), a prior whose standard
+  deviation is less than 10 times the posterior's, and a Markov chain's draws. The
+  factor of 10 is where the table's level is lost: with Gaussian priors 10, 5.8 and
+  3.2 times as wide, at most 2.5, 7.4 and 21 per cent. An empty note is no
+  guarantee: that a posterior is curved is not known to the code.*
 - *A dataset's own entry has no tail beside others: for one of two alike datasets
   sharing their parameters, 3 to 34 per cent of exact posteriors fall below 0.01.*
 - *Draws of a Markov chain are worth fewer for the mean, not for the minimum. At
-  autocorrelation times of 5 and 20 the raw count gives a tail of 0.01 or less in up
-  to 21 per cent of exact posteriors and the effective number in up to 13; the
-  larger of the two tails, which is the one reported, in up to 4.*
+  autocorrelation times of 5, 20 and 80 the raw count gives a tail of 0.01 or less in
+  up to 32 per cent of exact posteriors and the effective number in up to 19; the
+  larger of the two tails, which is the one reported, in up to about 6, five to
+  six times nominal.*
 - *A displaced posterior raises the excess too. At ten standard deviations p is 0,
   where one direction 23 times too wide leaves its median near 0.06; at three,
   p is about 0.3 and the pair of numbers does not tell the two apart.)*
