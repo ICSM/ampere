@@ -38,7 +38,7 @@ from ampere.core import (
     Spectrum,
     VecchiaGP,
 )
-from ampere.core.fixed_covariance import _log_gamma_ratio
+from ampere.core.fixed_covariance import _log_gamma_ratio, _rule
 from ampere.core.scale_mixture import (
     TOLERANCE,
     error_bound,
@@ -485,7 +485,7 @@ class TestTheOverride:
         assert hash_of(given) != hash_of(plain)
         assert hash_of(given) != hash_of(spec(quadrature_step=0.05))
 
-    @pytest.mark.parametrize("step", [0.0, -0.1, math.nan, math.inf, True, "0.1"])
+    @pytest.mark.parametrize("step", [0.0, -0.1, math.nan, math.inf, True, "0.1", 10**400])
     def test_a_spacing_that_is_not_one(self, step) -> None:
         with pytest.raises(LikelihoodError, match="quadrature_step is a spacing"):
             composed(10, quadrature_step=step)
@@ -507,7 +507,7 @@ class TestTheOverride:
         with pytest.raises(LikelihoodError, match=r"both quadrature_tolerance and .* Pass one"):
             composed(10, quadrature_tolerance=1e-8, quadrature_step=0.1)
 
-    @pytest.mark.parametrize("tolerance", [0.0, -1e-9, math.nan, math.inf, True, "1e-9"])
+    @pytest.mark.parametrize("tolerance", [0.0, -1e-9, math.nan, math.inf, True, "1e-9", 10**400])
     def test_a_tolerance_that_is_not_one(self, tolerance) -> None:
         with pytest.raises(LikelihoodError, match="quadrature_tolerance is the most"):
             composed(10, quadrature_tolerance=tolerance)
@@ -519,9 +519,76 @@ class TestTheOverride:
 
     def test_a_tolerance_so_fine_that_the_nodes_run_away(self) -> None:
         with pytest.raises(LikelihoodError, match=r"needs .* nodes .* Leave quadrature_tolerance"):
+            composed(6, quadrature_tolerance=1e-300)
+        with pytest.raises(LikelihoodError, match=r"too small a number to share between 2 blocks"):
             FixedCovarianceNoise(
-                COVARIANCE, family="student_t", n_realisations=6, quadrature_tolerance=1e-300
+                [COVARIANCE] * 2,
+                family="student_t",
+                n_realisations=10,
+                quadrature_tolerance=5e-324,
             )
+
+    def test_too_many_nodes_are_refused_only_where_they_are_used(self) -> None:
+        """A matrix with nothing beside it has a closed form, whatever the setting."""
+        plain = score(6, SD, (None, False))
+        fine = {"quadrature_step": 1e-4}
+        assert score(6, SD, (None, False), **fine) == plain
+        noise = FixedCovarianceNoise(COVARIANCE, family="student_t", n_realisations=6, **fine)
+        assert noise.quadrature_nodes is None
+        assert "quadrature_nodes=None" in repr(noise)
+
+    def test_one_degree_of_freedom_and_thousands_of_samples(self) -> None:
+        """The derived spacing itself passes the limit: scored alone, refused by its cause."""
+        size = 3500
+        likelihood, predicted, observed = composed(size + 1, (None, False), np.eye(size))
+        expected = _log_gamma_ratio(0.5, 0.5 * size) - 0.5 * size * math.log(size * math.pi)
+        assert likelihood.log_prob(predicted, observed) == pytest.approx(expected, abs=1e-6)
+        noise = likelihood.noise
+        assert (noise.quadrature_nodes, noise.quadrature_step) == (None, None)
+        with pytest.raises(LikelihoodError, match="N - p = 1, that many samples") as refused:
+            _rule(size, size + 1, noise.quadrature_spacing, size)
+        assert "quadrature_" not in str(refused.value)
+
+    @pytest.mark.parametrize("count", [6, 10, 57, 450, 5000])
+    @pytest.mark.parametrize("blocks", [1, 3])
+    def test_the_default_tolerance_is_the_default(self, count, blocks) -> None:
+        def described(**setting) -> dict:
+            matrix = COVARIANCE if blocks == 1 else [COVARIANCE] * blocks
+            return FixedCovarianceNoise(
+                matrix, family="student_t", n_realisations=count, **setting
+            ).describe_covariance()
+
+        assert described(quadrature_tolerance=blocks * TOLERANCE) == described()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            near = largest_step(0.5 * count) * (1.0 + 4e-16)
+            assert described(quadrature_step=near) == described()
+
+    @pytest.mark.parametrize("count", [6, 10, 57, 450, 5000])
+    @pytest.mark.parametrize("tolerance", [1e-15, 3e-10, 1e-6])
+    def test_a_tolerance_does_not_hash_a_machines_last_bits(
+        self, count, tolerance, monkeypatch
+    ) -> None:
+        """What another machine's logarithm would do to the spacing, done to it here."""
+
+        def made() -> FixedCovarianceNoise:
+            return FixedCovarianceNoise(
+                COVARIANCE,
+                family="student_t",
+                n_realisations=count,
+                quadrature_tolerance=tolerance,
+            )
+
+        here = made()
+        recorded = here.describe_covariance()["quadrature_step"]
+        assert recorded == here.quadrature_spacing == float(f"{recorded:.6g}")
+        assert 0.999 * tolerance < here.quadrature_bound <= tolerance
+        for off in (1.0 - 1e-15, 1.0 + 1e-15):
+            monkeypatch.setattr(
+                "ampere.core.fixed_covariance.largest_step",
+                lambda *given, off=off: largest_step(*given) * off,
+            )
+            assert made().describe_covariance() == here.describe_covariance()
 
     @pytest.mark.parametrize("beside", BESIDE)
     @pytest.mark.parametrize("tolerance", [1e-15, 1e-9, 1e-6])
@@ -559,13 +626,12 @@ class TestTheOverride:
 
         noise = made(quadrature_tolerance=1e-8)
         assert (noise.quadrature_tolerance, noise.quadrature_step) == (1e-8, None)
-        assert noise.quadrature_bound == pytest.approx(1e-8, rel=1e-6)
-        assert noise.quadrature_bound <= 1e-8 * (1.0 + 1e-9)
+        assert 0.999e-8 < noise.quadrature_bound <= 1e-8
         rule = mixture_rule(10 - SIZE, SIZE, noise.quadrature_spacing)
         used = evaluate(rule, np.full(SIZE, 0.5), np.zeros(SIZE)).weights.size
         assert noise.quadrature_nodes == blocks * fewest_nodes(rule) == blocks * used
         for shown in (
-            f"quadrature_spacing={noise.quadrature_spacing:.4g}",
+            f"quadrature_spacing={noise.quadrature_spacing:.6g}",
             f"quadrature_nodes={noise.quadrature_nodes}",
             "quadrature_bound=1e-08 nats",
         ):
@@ -594,7 +660,7 @@ class TestTheOverride:
         assert [(r.name, r.levelname) for r in records] == [("ampere.core", "INFO")]
         message = records[0].getMessage()
         noise = FixedCovarianceNoise(COVARIANCE, family="student_t", n_realisations=10, **setting)
-        assert f"spacing {noise.quadrature_spacing:.4g} ({origin})" in message
+        assert f"spacing {noise.quadrature_spacing:.6g} ({origin})" in message
         assert f"nodes {noise.quadrature_nodes} or more" in message
         assert f"at most {noise.quadrature_bound:.2g} nats" in message
 

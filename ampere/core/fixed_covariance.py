@@ -189,36 +189,53 @@ def _rank(scale: np.ndarray) -> int:
 
 def _rule(size: int, n_realisations: int, step: float | None, rank: int) -> MixtureRule:
     """The lattice of a block of *size* samples, with a refused spacing named."""
+    degrees = _degrees(size, n_realisations)
     try:
-        return mixture_rule(_degrees(size, n_realisations), size, step, rank)
+        return mixture_rule(degrees, size, step, rank)
     except ValueError as error:
-        raise LikelihoodError(
+        problem = (
             f"FixedCovarianceNoise's quadrature cannot be made for a block of {size} samples and "
-            f"{n_realisations} realisations: {error}. Leave quadrature_tolerance and "
-            f"quadrature_step out and it is derived."
+            f"{n_realisations} realisations: "
+        )
+        if step is None or step >= largest_step(0.5 * n_realisations):
+            raise LikelihoodError(
+                f"{problem}with degrees of freedom N - p = {degrees:.0f}, that many samples need "
+                f"too many nodes even at the derived spacing. Estimate the covariance from more "
+                f"realisations, or bin the data."
+            ) from error
+        raise LikelihoodError(
+            f"{problem}{error}. Leave quadrature_tolerance and quadrature_step out and it is "
+            f"derived."
         ) from error
 
 
 def _check_setting(name: str, value: Any, meaning: str) -> float:
     """*value* of a quadrature keyword as a finite number above zero, or refused by name."""
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float, np.integer, np.floating))
-        or not math.isfinite(value)
-        or value <= 0.0
-    ):
+    number, shown = math.nan, value
+    if isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool):
+        try:
+            number = float(value)
+        except OverflowError:
+            shown = "an integer too large for float64"
+    if not math.isfinite(number) or number <= 0.0:
         raise LikelihoodError(
             f"FixedCovarianceNoise's {name} is {meaning}, a finite number above zero, or None to "
-            f"have it derived; got {value!r}."
+            f"have it derived; got {shown!r}."
         )
-    return float(value)
+    return number
+
+
+def _is_derived(step: float, derived: float) -> bool:
+    """Whether *step* is the derived spacing, but for the rounding of what computed it."""
+    return math.isclose(step, derived, rel_tol=1e-12)
 
 
 def _step_of_tolerance(tolerance: float, n_realisations: int, blocks: int) -> float:
     """The widest spacing that keeps the log-likelihood within *tolerance* nats of the integral.
 
     A relative error of the density of at most ``B`` moves its logarithm by at most
-    ``-log(1 - B)``, and the blocks' errors add.
+    ``-log(1 - B)``, and the blocks' errors add. It is rounded down to six digits:
+    the last bits of a logarithm differ between machines, and the spacing is hashed.
     """
     if tolerance > _COARSEST_BOUND:
         raise LikelihoodError(
@@ -226,7 +243,18 @@ def _step_of_tolerance(tolerance: float, n_realisations: int, blocks: int) -> fl
             f"accepted is {_COARSEST_BOUND:.0e} nats. A looser one would widen the spacing, and "
             f"save time, only a little, with nothing but the answer to show the error."
         )
-    return largest_step(0.5 * n_realisations, -math.expm1(-tolerance / blocks))
+    share = tolerance / blocks
+    if share == 0.0:
+        raise LikelihoodError(
+            f"FixedCovarianceNoise's quadrature_tolerance={tolerance:.3g} is too small a number "
+            f"to share between {blocks} blocks. Leave it out: the default is already below "
+            f"float64's rounding."
+        )
+    step = largest_step(0.5 * n_realisations, -math.expm1(-share))
+    if _is_derived(step, largest_step(0.5 * n_realisations)):
+        return step  # the caller puts the derived one in its place
+    digits = 10 ** (5 - math.floor(math.log10(step)))
+    return math.floor(step * digits) / digits
 
 
 def _check_step(step: float, n_realisations: int) -> None:
@@ -237,7 +265,7 @@ def _check_step(step: float, n_realisations: int) -> None:
     """
     shape = 0.5 * n_realisations
     derived = largest_step(shape)
-    if step <= derived:
+    if step <= derived or _is_derived(step, derived):
         return
     bound = error_bound(step, shape)
     advice = (
@@ -1044,27 +1072,30 @@ class FixedCovarianceNoise(NoiseModel):
         count = self._n_realisations
         if count is None:
             return None
+        derived = largest_step(0.5 * count)
         if self._quadrature_step is not None:
             spacing, origin = self._quadrature_step, "as given by quadrature_step"
         elif self._quadrature_tolerance is not None:
             spacing = _step_of_tolerance(self._quadrature_tolerance, count, len(sizes))
             origin = f"from quadrature_tolerance={self._quadrature_tolerance:.3g}"
         else:
-            spacing, origin = largest_step(0.5 * count), "derived"
+            spacing, origin = derived, "derived"
+        if _is_derived(spacing, derived):
+            spacing = derived
         bound = -len(sizes) * math.log1p(-error_bound(spacing, 0.5 * count))
-        # Too few realisations for a block are refused where a mask is known: it may help.
-        nodes = (
-            sum(fewest_nodes(_rule(size, count, spacing, size)) for size in sizes)
-            if count > max(sizes)
-            else None
-        )
+        try:
+            nodes = sum(fewest_nodes(_rule(size, count, spacing, size)) for size in sizes)
+        except LikelihoodError:
+            # Refused where it is used, if it is: a matrix with nothing beside it has a
+            # closed form, and a mask leaves more degrees of freedom.
+            nodes = None
         _LOGGER.info(
-            "ampere.FixedCovarianceNoise: quadrature spacing %.4g (%s), nodes %s, moving the "
+            "ampere.FixedCovarianceNoise: quadrature spacing %.6g (%s), nodes %s, moving the "
             "log-likelihood by at most %.2g nats. Used where uncertainties or a Gaussian process "
             "stand beside the matrix.",
             spacing,
             origin,
-            "not known (a block has too few realisations)" if nodes is None else f"{nodes} or more",
+            "not counted" if nodes is None else f"{nodes} or more",
             bound,
         )
         return spacing, nodes, bound
@@ -1114,9 +1145,10 @@ class FixedCovarianceNoise(NoiseModel):
     def quadrature_nodes(self) -> int | None:
         """How many nodes an evaluation uses, over all blocks, for a residual of zero.
 
-        An outlier adds some. It counts every sample, so masking some changes it a
-        little; ``None`` for a known covariance, and for a block with no more
-        realisations than samples.
+        An outlier adds some. It is for no sample masked: with few more realisations
+        than samples, masking a few can take away most of the nodes. ``None`` for a
+        known covariance, and where the quadrature would be refused with no sample
+        masked: for no more realisations than samples, or for too many nodes.
         """
         return None if self._quadrature is None else self._quadrature[1]
 
@@ -1124,8 +1156,10 @@ class FixedCovarianceNoise(NoiseModel):
     def quadrature_bound(self) -> float | None:
         """The most the quadrature can move the log-likelihood, in nats, over all blocks.
 
-        A proved bound, and usually well above the error itself; ``None`` for a known
-        covariance.
+        A proved bound on the error of the spacing, which that error approaches where
+        the matrix dominates the other noise. The ends of the lattice leave out some
+        1e-17 of each block's density more, and float64 rounds by more than either.
+        ``None`` for a known covariance.
         """
         return None if self._quadrature is None else self._quadrature[2]
 
@@ -1164,7 +1198,7 @@ class FixedCovarianceNoise(NoiseModel):
         if self._quadrature is not None:
             spacing, nodes, bound = self._quadrature
             estimated = (
-                f", student_t from {self._n_realisations}, quadrature_spacing={spacing:.4g}, "
+                f", student_t from {self._n_realisations}, quadrature_spacing={spacing:.6g}, "
                 f"quadrature_nodes={nodes}, quadrature_bound={bound:.2g} nats"
             )
         return f"{type(self).__name__}({shape}{estimated})"
