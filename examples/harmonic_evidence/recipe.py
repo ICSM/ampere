@@ -14,40 +14,24 @@ documentation. With it installed::
 
 from __future__ import annotations
 
+# [recipe-start]
 import math
+import warnings
 from typing import Any
 
-import astropy.units as u
 import numpy as np
-import scipy.stats as st
+from scipy.spatial import cKDTree
 
-from ampere.core import Dataset, FittingProblem, Model, Parameter, Spectrum
+from ampere.core import FittingProblem
+from ampere.core.exceptions import ResultsError
+from ampere.results import ResultsWarning, check_convergence, hash_of, problem_fingerprint
 
-GRID = np.linspace(1.0, 3.0, 20)
-SIGMA = 0.5
-
-
-class Line(Model):
-    """A straight line whose slope is bounded, so that the Jacobian matters."""
-
-    def __init__(self) -> None:
-        self.register_buffer("x", GRID, unit=u.um)
-        self.register_parameter(Parameter("slope", st.uniform(0.0, 2.5)))
-        self.register_parameter(Parameter("offset", st.norm(0.0, 1.0)))
-
-    def evaluate(self, **values: Any) -> Spectrum:
-        c = self.context(values)
-        return Spectrum(c["x"] * u.um, (c["slope"] * c["x"] + c["offset"]) * u.Jy)
+# harmonic takes its error from the scatter between the chains of the second half.
+# With m of them that error is itself uncertain by about 1 / sqrt(2 (m - 1)): 40 per
+# cent for the four that eight chains leave, and useless below that.
+MIN_CHAINS = 8
 
 
-def build_problem(seed: int = 1) -> FittingProblem:
-    noise = np.random.default_rng(20261228).normal(0.0, SIGMA, GRID.size)
-    flux = 2.0 * GRID + 0.2 + noise
-    observed = Spectrum(GRID * u.um, flux * u.Jy, uncertainty=np.full(GRID.size, SIGMA) * u.Jy)
-    return FittingProblem(Line(), [Dataset(observed, label="spec")], seed=seed)
-
-
-# [recipe-start]
 def draws_and_density(run: Any, problem: FittingProblem) -> tuple[np.ndarray, np.ndarray]:
     """What ``harmonic`` needs: draws ``(chain, draw, dim)``, ln density ``(chain, draw)``.
 
@@ -56,12 +40,29 @@ def draws_and_density(run: Any, problem: FittingProblem) -> tuple[np.ndarray, np
     p(theta) L(theta) |dtheta/dy|, and ``lnprior_unconstrained`` is its first and
     last factors together. No model is evaluated.
     """
+    if run.attrs.get("ampere_problem_hash") != hash_of(problem_fingerprint(problem)):
+        raise ResultsError("this run is not over the problem given: their problem hashes differ")
     if run.attrs.get("ampere_approximation", "none") != "none":
-        raise ValueError("these draws are from an approximation, not from the posterior")
-    posterior = run["posterior"].dataset
+        raise ResultsError("these draws are from an approximation, not from the posterior")
     log_likelihood = np.asarray(run["sample_stats"]["log_likelihood"].values, dtype=float)
-    stored = {str(name): posterior[name].values for name in posterior.data_vars}
     chains, draws = log_likelihood.shape
+    if chains < MIN_CHAINS:
+        raise ResultsError(
+            f"this run has {chains} chain(s), and the learnt harmonic mean needs {MIN_CHAINS} or "
+            f"more: half train the flow, and the error is the scatter between the rest. Run "
+            f"emcee, or NUTS with chains={MIN_CHAINS} or more. A nested engine's run is stored "
+            f"as one chain, and carries its own evidence."
+        )
+    verdict = check_convergence(run)
+    if not verdict.passed:
+        warnings.warn(
+            f"ampere's harmonic recipe: {verdict} The evidence may be wrong by many times its "
+            f"stated error.",
+            ResultsWarning,
+            stacklevel=2,
+        )
+    posterior = run["posterior"].dataset
+    stored = {str(name): posterior[name].values for name in posterior.data_vars}
     y = np.empty((chains, draws, problem.free_size))
     log_density = np.empty((chains, draws))
     for index in np.ndindex(chains, draws):
@@ -71,15 +72,31 @@ def draws_and_density(run: Any, problem: FittingProblem) -> tuple[np.ndarray, np
     return y, log_density + log_likelihood
 
 
+def share_outside(learnt: np.ndarray, inference: np.ndarray) -> float:
+    """The share of the learnt density's own draws that lie away from every posterior draw.
+
+    "Away" is further from the nearest draw than all but 1 in 1000 of the posterior's
+    draws are from the nearest one of another chain. The average over the inference
+    chains never sees that share, so it makes ln Z too high by about as much.
+    """
+    size = inference.shape[-1]
+    scale = inference.reshape(-1, size).std(axis=0)
+    posterior = cKDTree(inference[::2].reshape(-1, size) / scale)
+    reach = np.quantile(posterior.query(inference[1::2].reshape(-1, size) / scale)[0], 0.999)
+    finite = np.all(np.isfinite(learnt), axis=1)
+    inside = posterior.query(learnt[finite] / scale)[0] <= reach
+    return 1.0 - float(np.sum(inside)) / len(learnt)
+
+
 def learnt_harmonic_mean(
-    y: np.ndarray, log_density: np.ndarray, *, epochs: int = 15, seed: int = 1000
+    y: np.ndarray, log_density: np.ndarray, *, epochs: int = 50, seed: int = 1000
 ) -> tuple[float, float]:
-    """ln Z and its one-sigma error, with the settings of ``harmonic``'s own tutorial."""
+    """ln Z and its one-sigma error, with the flow and temperature of ``harmonic``'s tutorial."""
     import harmonic as hm
     import jax
 
     if not (np.all(np.isfinite(y)) and np.all(np.isfinite(log_density))):
-        raise ValueError("some draws have no finite density, or lie on the edge of a prior")
+        raise ResultsError("some draws have no finite density, or lie on the edge of a prior")
     # jax works in single precision unless told otherwise: keep the numbers small.
     level = log_density.max()
     chains = hm.Chains(y.shape[-1])
@@ -94,15 +111,31 @@ def learnt_harmonic_mean(
     estimate.add_chains(inference)
     # The second number is ln(standard deviation of Z), not the error of ln Z.
     log_z, log_deviation = estimate.compute_ln_evidence()
-    return float(log_z) + level, math.exp(log_deviation - log_z)
+    error = math.exp(log_deviation - log_z)
+
+    learnt = np.asarray(flow.sample(10_000, jax.random.PRNGKey(seed + 1)), dtype=float)
+    warn_if_outside(share_outside(learnt, y[training.nchains :]), error)
+    return float(log_z) + level, error
+
+
+def warn_if_outside(outside: float, error: float) -> None:
+    """The check ``harmonic``'s tutorial makes by eye: is the learnt density in the posterior?"""
+    if outside > max(error, 0.002):  # 0.001 is outside by construction
+        warnings.warn(
+            f"ampere's harmonic recipe: {outside:.2%} of the learnt density lies where the "
+            f"second half of the chains has no draws, so ln Z may be too high by about "
+            f"{outside:.2g} or more, against a stated error of {error:.2g}. Train for more "
+            f"epochs, lower the temperature, or check that the chains have mixed.",
+            ResultsWarning,
+            stacklevel=3,
+        )
 
 
 def fit(problem: FittingProblem) -> Any:
     from ampere.inference import EmceeEngine
 
     # With NUTS the problem must be built on the jax or torch backend, and this line
-    # becomes, say, NUTSEngine(problem).run(1000, warmup=500, chains=16). Ask for many
-    # chains: harmonic takes its error from the scatter between those in the second half.
+    # becomes, say, NUTSEngine(problem).run(1000, warmup=500, chains=16).
     return EmceeEngine(problem, walkers=32).run(1500, burn_in=500)
 
 
@@ -111,6 +144,8 @@ def fit(problem: FittingProblem) -> Any:
 
 def main() -> None:
     from ampere.results import bridge_evidence
+
+    from .problem import build_problem
 
     problem = build_problem()
     run = fit(problem)
