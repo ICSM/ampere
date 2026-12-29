@@ -51,6 +51,8 @@ from ampere.core import (
     LikelihoodError,
     TransformationError,
     negotiate,
+    realise,
+    registered_realisations,
 )
 
 from .conftest import cross_backend_pairs, pair_ids
@@ -507,6 +509,79 @@ class TestAnImageAsAnObservation:
 # ---------------------------------------------------------------------------
 # The twins against each other
 # ---------------------------------------------------------------------------
+
+
+class TestAMaskedImageThatIsNotSquare:
+    """A mask on the observed image, scored by each backend's own path (**W8.32**).
+
+    The grid is 5 by 7 so that a transposed mask or a transposed axis cannot
+    pass. The likelihood is held to numpy and scipy over the retained pixels,
+    and the realised density, where the backend registers one, to the contract
+    path.
+    """
+
+    @pytest.mark.parametrize("correlated", [False, True], ids=["independent", "dense-gp"])
+    def test_the_masked_pixels_are_left_out_on_every_path(
+        self, backend: ConformanceBackend, correlated: bool
+    ) -> None:
+        pieces = pieces_or_skip(backend)
+        if correlated and SolverKind.DENSE not in backend.capabilities.solvers:
+            pytest.skip(f"backend {backend.name!r} declares no dense solver")
+        x = np.linspace(-4.0, 2.0, 5)
+        y = np.linspace(-3.0, 5.0, 7)
+        mask = np.zeros((5, 7), dtype=bool)
+        mask[1, 4] = mask[3, 0] = True
+        sigma = 0.01 * (1.0 + 0.1 * np.arange(35.0).reshape(5, 7))
+        model = pieces.gaussian_source(
+            x * u.mas, y * u.mas, channels="sky", flux=st.lognorm(0.4, scale=1.5), fwhm=4.0
+        )
+        truth = np.asarray(backend.to_numpy(model.evaluate(flux=1.5)["sky"].values))
+        data = truth + sigma * np.random.default_rng(20261228).standard_normal((5, 7))
+
+        def built(values: np.ndarray) -> FittingProblem:
+            noise = (
+                backend.gp_noise(backend.kernel(GRID_KERNEL), backend.gp_solver(SolverKind.DENSE))
+                if correlated
+                else backend.independent_noise()
+            )
+            observed = Image(
+                x * u.mas,
+                y * u.mas,
+                values * BRIGHTNESS,
+                uncertainty=sigma * BRIGHTNESS,
+                mask=mask,
+            )
+            dataset = Dataset(
+                observed,
+                Instrument([], channel="sky", label="camera", input_kind=Image),
+                likelihood=Likelihood(GaussianFamily(), noise),
+                label="image",
+            )
+            return FittingProblem(model, DatasetCollection({"image": dataset}), seed=20261228)
+
+        problem = built(data)
+        theta = np.array([1.3])
+        simulation = problem.simulate(theta)
+        prediction = np.asarray(backend.to_numpy(simulation.predicted["image"].values))
+        keep = ~mask
+        covariance = np.diag(sigma[keep] ** 2)
+        if correlated:
+            points = np.stack([g[keep] for g in np.meshgrid(x, y, indexing="ij")], axis=1)
+            scaled = np.sqrt(3.0) * np.linalg.norm(points[:, None] - points[None], axis=-1) / 3.0
+            covariance += 0.05**2 * (1.0 + scaled) * np.exp(-scaled)
+        expected = st.multivariate_normal(cov=covariance).logpdf((data - prediction)[keep])
+        assert problem.log_likelihood(theta) == pytest.approx(expected, rel=1e-9)
+        moved = data.copy()
+        moved[mask] += 1e3
+        assert built(moved).log_likelihood(theta) == pytest.approx(expected, rel=1e-9)
+
+        if problem.backend in registered_realisations():
+            position = problem.unconstrain(theta)
+            for candidate in (problem, built(moved)):
+                total = realise(candidate).log_prob_unconstrained(position)
+                assert float(np.asarray(backend.to_numpy(total))) == pytest.approx(
+                    problem.log_prob_unconstrained(position), rel=1e-9
+                )
 
 
 class TestCrossBackendAgreement:

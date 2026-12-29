@@ -372,9 +372,10 @@ def add_posterior_predictive(
         complex_valued[label] = is_complex
     thetas, kept = _stored_thetas(tree, problem, thin)
     chains, draws = thetas.shape[0], thetas.shape[1]
+    # The container's own shape, so that a gridded kind keeps its axes.
     variables = {
         label: np.full(
-            (chains, draws, problem.datasets[label].observed.n_samples),
+            (chains, draws, *np.shape(problem.datasets[label].observed.values)),
             np.nan,
             dtype=complex if complex_valued[label] else float,
         )
@@ -393,10 +394,10 @@ def add_posterior_predictive(
                     continue
                 replicate = np.asarray(
                     drawn.values, dtype=complex if complex_valued[label] else float
-                ).ravel()
+                )
                 excluded = problem.datasets[label].effective_mask
                 if excluded is not None:
-                    replicate = np.where(np.asarray(excluded).ravel(), np.nan, replicate)
+                    replicate = np.where(excluded.reshape(replicate.shape), np.nan, replicate)
                 variables[label][chain, draw] = replicate
     for label in labels:
         if complex_valued[label]:
@@ -522,7 +523,7 @@ def add_residuals(
     chains, draws = thetas.shape[0], thetas.shape[1]
     variables = {
         label: np.full(
-            (chains, draws, problem.datasets[label].observed.n_samples),
+            (chains, draws, *np.shape(problem.datasets[label].observed.values)),
             np.nan,
             dtype=complex if complex_valued[label] else float,
         )
@@ -872,7 +873,7 @@ def _residual_of(
     excluded = dataset.effective_mask
     if excluded is not None:
         residual = np.where(np.asarray(excluded).ravel(), np.nan, residual)
-    return residual
+    return residual.reshape(np.shape(observed.values))
 
 
 def _rename_roles_for_component(
@@ -987,16 +988,23 @@ def gp_localisation(
     thetas, kept = _stored_thetas(tree, problem, thin)
     chains, draws = thetas.shape[0], thetas.shape[1]
     grid = None if at is None else np.asarray(at, dtype=float)
-    size = {
-        label: (problem.datasets[label].observed.n_samples if grid is None else int(grid.shape[0]))
+    # On the data's own grid, the container's shape; on an explicit one, a list.
+    size: dict[str, tuple[int, ...]] = {
+        label: (
+            np.shape(problem.datasets[label].observed.values)
+            if grid is None
+            else (int(grid.shape[0]),)
+        )
         for label in labels
     }
     variables: dict[str, np.ndarray] = {}
     for label in labels:
         variables[f"{label}_mean"] = np.full(
-            (chains, draws, size[label]), np.nan, dtype=complex if complex_valued[label] else float
+            (chains, draws, *size[label]),
+            np.nan,
+            dtype=complex if complex_valued[label] else float,
         )
-        variables[f"{label}_variance"] = np.full((chains, draws, size[label]), np.nan, dtype=float)
+        variables[f"{label}_variance"] = np.full((chains, draws, *size[label]), np.nan, dtype=float)
     for chain in range(chains):
         for draw in range(draws):
             simulation = problem.simulate(thetas[chain, draw])
@@ -1017,10 +1025,10 @@ def gp_localisation(
                 )
                 variables[f"{label}_mean"][chain, draw] = np.asarray(
                     conditional.mean, dtype=complex if complex_valued[label] else float
-                ).ravel()
+                ).reshape(size[label])
                 variables[f"{label}_variance"][chain, draw] = np.asarray(
                     conditional.variance, dtype=float
-                ).ravel()
+                ).reshape(size[label])
     for label in labels:
         if complex_valued[label]:
             variables[f"{label}_mean"] = _component_of(variables[f"{label}_mean"], component)
@@ -1138,11 +1146,9 @@ def add_pointwise_log_likelihood(
     groups = _requested_groups(problem, labels)
     thetas, kept = _stored_thetas(tree, problem, thin)
     chains, draws = thetas.shape[0], thetas.shape[1]
+    shapes = {label: np.shape(problem.datasets[label].observed.values) for label in labels}
     variables = {
-        label: np.full(
-            (chains, draws, problem.datasets[label].observed.n_samples), np.nan, dtype=float
-        )
-        for label in labels
+        label: np.full((chains, draws, *shapes[label]), np.nan, dtype=float) for label in labels
     }
     for chain in range(chains):
         for draw in range(draws):
@@ -1163,7 +1169,7 @@ def add_pointwise_log_likelihood(
                 split = dataset.route(routed.get(label, {}))
                 variables[label][chain, draw] = _pointwise_of(
                     dataset, predicted, split.get(LIKELIHOOD_COMPONENT)
-                )
+                ).reshape(shapes[label])
             for group in groups:
                 rotated = _joint_pointwise_of(problem, group, simulation.predicted, routed)
                 for member, column in rotated.items():

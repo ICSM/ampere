@@ -425,11 +425,43 @@ def _stored_axes(dataset: Any, label: str, index_dim: str) -> dict[str, Axis]:
     return found
 
 
+def _gridded_refusal(data: Any, variable: str, spatial: list, group: str, keyword: str) -> str:
+    """The refusal of a gridded variable by coordinate_of, with a line that draws it."""
+    selection, plane = "", ""
+    if spatial[2:]:
+        chosen = ", ".join(f'"{name}": 0' for name in spatial[2:])
+        selection = f".isel({{{chosen}}})"
+        plane = " (one plane of it; change the index for another)"
+    # xarray draws the second dimension across unless told otherwise, and drops a
+    # dimension of length one, after which naming it is an error.
+    across = f'x="{spatial[0]}"' if min(data.sizes[name] for name in spatial[:2]) > 1 else ""
+    line = f'tree["{group}"]["{variable}"]{selection}.median(("chain", "draw")).plot({across})'
+    hint = (
+        "name them with datasets=[...]"
+        if keyword == "datasets"
+        else f"name one of them with {keyword}=..."
+    )
+    caveat = (
+        " Read it with the caveat of ampere.results.gp_localisation_caveat()."
+        if group == "gp_localisation"
+        else ""
+    )
+    return (
+        f"ampere cannot draw {variable!r} here: it is indexed by {spatial}, and the 1-D "
+        f"diagnostics of diagnostics.md families B and C need exactly one ordered "
+        f"coordinate axis. Gridded kinds are out of scope here (DEVELOPMENT_PLAN.md §4.4). "
+        f"Draw the image from the stored group instead{plane}: {line} ."
+        f"{caveat} If the run also holds one-dimensional datasets, {hint}."
+    )
+
+
 def coordinate_of(
     dataset: Any,
     variable: str,
     *,
     coordinate: str | Callable[[dict[str, Axis]], tuple[np.ndarray, str]] | None = None,
+    group: str,
+    keyword: str = "datasets",
 ) -> tuple[str, np.ndarray]:
     """The coordinate axis a dataset variable is plotted against.
 
@@ -455,11 +487,7 @@ def coordinate_of(
     data = dataset[variable]
     spatial = [name for name in data.dims if name not in ("chain", "draw")]
     if len(spatial) != 1:
-        raise ResultsError(
-            f"dataset {variable!r} is indexed by {spatial}, and the 1-D diagnostics of "
-            f"diagnostics.md families B and C need exactly one ordered coordinate axis. "
-            f"Gridded kinds are out of scope here (DEVELOPMENT_PLAN.md §4.4)."
-        )
+        raise ResultsError(_gridded_refusal(data, variable, spatial, group, keyword))
     name = str(spatial[0])
     if not name.endswith("_index"):
         if coordinate is not None:

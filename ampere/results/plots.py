@@ -860,7 +860,9 @@ def plot_posterior_predictive(
     for index, label in enumerate(labels):
         observations = _observed_values(observed_group, label, component)
         variable = component_variable(label, component)
-        axis_name, coordinates = _p.coordinate_of(group, variable, coordinate=coordinate)
+        axis_name, coordinates = _p.coordinate_of(
+            group, variable, coordinate=coordinate, group=POSTERIOR_PREDICTIVE_GROUP
+        )
         coordinate_unit, value_unit = _p.dataset_units(tree, label, axis_name)
         replicates = np.asarray(group[variable].values, dtype=float)
         flat = replicates.reshape(-1, replicates.shape[-1])
@@ -1143,7 +1145,13 @@ def plot_residuals(
     )
     available = [base_label(str(name), component) for name in group.data_vars]
     labels = _p.select_datasets(available, datasets, what=RESIDUALS_GROUP)
-    fitted_with_gp = [label for label in labels if label in _p.gp_datasets(tree)]
+    # A gridded dataset is refused below, and so is the plot the warning points to.
+    fitted_with_gp = [
+        label
+        for label in labels
+        if label in _p.gp_datasets(tree)
+        and len(set(group[component_variable(label, component)].dims) - {"chain", "draw"}) == 1
+    ]
     if fitted_with_gp:
         warnings.warn(
             f"dataset(s) {sorted(fitted_with_gp)} were fitted with a Gaussian-process noise "
@@ -1160,7 +1168,9 @@ def plot_residuals(
     figure, axes = _p.new_axes(nrows=panels * len(labels))
     for index, label in enumerate(labels):
         variable = component_variable(label, component)
-        axis_name, coordinates = _p.coordinate_of(group, variable, coordinate=coordinate)
+        axis_name, coordinates = _p.coordinate_of(
+            group, variable, coordinate=coordinate, group=RESIDUALS_GROUP
+        )
         coordinate_unit, value_unit = _p.dataset_units(tree, label, axis_name)
         values = np.asarray(group[variable].values, dtype=float)
         flat = values.reshape(-1, values.shape[-1])
@@ -1293,7 +1303,9 @@ def plot_gp_localisation(
     z = float(st.norm.ppf(0.5 + band / 2.0))
     for index, label in enumerate(labels):
         stored = component_variable(label, component)
-        axis_name, coordinates = _p.coordinate_of(group, f"{stored}_mean", coordinate=coordinate)
+        axis_name, coordinates = _p.coordinate_of(
+            group, f"{stored}_mean", coordinate=coordinate, group=GP_LOCALISATION_GROUP
+        )
         coordinate_unit, value_unit = _p.dataset_units(tree, label, axis_name)
         means = np.asarray(group[f"{stored}_mean"].values, dtype=float)
         variances = np.asarray(group[f"{stored}_variance"].values, dtype=float)
