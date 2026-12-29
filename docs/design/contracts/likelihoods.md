@@ -737,7 +737,7 @@ Two keywords override it, one of them at a time: giving both is a
   quadrature may move the log-likelihood. A relative error of the density of at
   most `B` moves its logarithm by at most `−log(1 − B)`, and the errors of `b`
   independent blocks add, so the spacing is the largest with
-  `B(h) = 1 − e^{−ε/b}`. It must be finite, above zero and **at most 10⁻⁶**. The
+  `B(h) = 1 − e^{−ε/b}`, rounded down to six digits. It must be finite, above zero and **at most 10⁻⁶**. The
   proof would support any `B < 1`; the ceiling is a choice. A millionth of a nat is
   invisible in any posterior or evidence, and past it a wider spacing saves
   little time while the error grows by orders of magnitude for a few tenths of
@@ -749,8 +749,16 @@ Two keywords override it, one of them at a time: giving both is a
   statement of the error accepted.
 
 Neither is a number of nodes, because the extent moves with the residual: a fixed
-number would move every node with the parameters. A setting so fine that more than
-4096 nodes would cover the prior of `λ` alone is refused.
+number would move every node with the parameters. A quadrature that needs more than
+4096 nodes to cover the prior of `λ` alone is refused, **where it is used**: when a
+block's constants are computed, not at construction, because a matrix with nothing
+beside it has a closed form and a mask leaves more degrees of freedom. A very fine
+setting asks for that many, and so does the derived spacing with one degree of
+freedom beyond some 3000 samples; the message names the cause.
+
+The bound is on the error of the spacing, and the error can come close to it where `T`
+dominates `A`. It leaves out what the lattice's two ends omit, at most some 10⁻¹⁷ of
+a block's density each, and float64's rounding, which is larger than either.
 
 What was resolved is read from `quadrature_spacing`, `quadrature_nodes` (over all
 blocks, for a residual of zero and no mask) and `quadrature_bound` (nats, over all
@@ -760,8 +768,11 @@ blocks), is in the `repr`, and is logged once at construction, at `INFO` on
 A spacing can change the density, so one **that is not the derived one** is recorded in
 the likelihood's description, as `quadrature_step`, and enters the problem's hash
 with it. Which keyword set it is not recorded: a tolerance and the spacing it
-resolves to are one problem, and so are the default and the derived spacing given
-by hand.
+resolves to are one problem, and so are the default, the derived spacing given
+by hand and a tolerance of 10⁻¹² per block (a spacing within 10⁻¹² of the derived one,
+relatively, is replaced by it). The number recorded is the number used. A
+spacing from a tolerance is rounded because the last bits of `largest_step` follow
+the machine's `log` and `sin`, and a hash must not.
 
 *What 10⁻¹² is not.* It is the error of the **quadrature**, relative to the
 density. The computed log-density also carries the rounding of the
@@ -882,9 +893,9 @@ Beside a GP the `eᵢ` belong to `T` against `A(θ) = K(θ) + diag(σ²)`, so th
 with the hyperparameters, and their spread does not decide the error by itself.
 Measured with a 20σ residual in the faintest direction (the largest of twelve
 random bases, against the exact decomposition): with `T` as large as `σ²`, 10
-samples and 15 realisations, the error is 4·10⁻⁶ nats when that direction is as
-bright as the rest, 2·10⁻⁴ at a ratio of 10⁻², 0.01 at 10⁻⁴, 2 at 10⁻⁶; at the one
-ratio of 0.1 it is 2·10⁻⁵ nats for `T = σ²` and 2 for `T = 10⁶σ²` (30 with 100
+samples and 15 realisations, the error is 4·10⁻⁶ nats when that direction's `eᵢ` is
+as large as the rest, 2·10⁻⁴ at 10⁻² of the largest `eᵢ`, 0.01 at 10⁻⁴, 2 at 10⁻⁶; at
+the one ratio of 0.1 it is 2·10⁻⁵ nats for `T = σ²` and 2 for `T = 10⁶σ²` (30 with 100
 samples). Beside uncertainties alone nothing would be gained: the decomposition is
 made once in float64, and a lowered torch problem scores in float64 whatever the
 `dtype` of its noise model. A sum takes one

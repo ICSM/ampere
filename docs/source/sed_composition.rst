@@ -382,21 +382,27 @@ what came of it::
     ...     quadrature_tolerance=1e-8,
     ... )
     >>> noise
-    FixedCovarianceNoise(30x30, student_t from 35, quadrature_spacing=0.2106,
+    FixedCovarianceNoise(30x30, student_t from 35, quadrature_spacing=0.210603,
                          quadrature_nodes=98, quadrature_bound=1e-08 nats)
 
 The three are attributes too: ``noise.quadrature_spacing``,
-``noise.quadrature_nodes`` (for a residual of zero; an outlier adds some) and
+``noise.quadrature_nodes`` (for a residual of zero and no sample masked; an outlier adds some) and
 ``noise.quadrature_bound``. The same numbers are logged once, when the noise model
 is made, whichever keyword was used or none. To see them, turn on the ``INFO`` level
 of Python's logging, for example with ``logging.basicConfig(level=logging.INFO)``.
 A spacing other than the default is part of the run's hash; a tolerance and the
-spacing it leads to give the same hash.
+spacing it leads to give the same hash, and ``quadrature_tolerance=1e-12`` with one
+block is the default. (Spacings from a tolerance are rounded down to six digits, so
+that every machine finds the same one.)
 
-**The tolerance is a bound, and the actual error is usually much smaller.** The bound
-is proved for every matrix, kernel and residual, so it has to allow for the worst of
-them. In the tables below, the error at the loosest setting is at least twenty thousand
-times smaller than the bound.
+**The tolerance is a bound, and the actual error can be anything up to it.** The bound
+is proved for every matrix, kernel and residual. In the tables below, the error at the
+loosest setting is at least twenty thousand times smaller. Where the matrix dominates
+the uncertainties and the process it comes close to the bound: with uncertainties a
+tenth of the matrix's own standard deviations, it reached half to all of the
+tolerance. So ask for what you can accept, not for less in the hope of the
+difference. The bound is on the spacing's error alone: rounding in float64, which is
+about 1e-13 here, is not in it, and a tolerance below that buys nothing.
 
 The tables time one evaluation of the log-likelihood, without its gradient, at
 settings ampere accepts. "Actual error" is the difference from the same likelihood at a
@@ -426,8 +432,10 @@ These are medians of 40 timings, taken on an AMD Ryzen 9 6900HS restricted to tw
 Differences of a few per cent are noise. Yours will differ, but the pattern should not.
 Beside a process, the time goes into factorising the covariance, once per evaluation
 whatever the spacing, and the tolerance makes no difference worth having. Beside
-uncertainties alone that is done in advance and the nodes are most of the work: the
-loosest tolerance saves 10 to 20 per cent of an evaluation that takes under a millisecond.
+uncertainties alone that is done in advance and the nodes are a larger share of the
+work, roughly 60 to 70 per cent on the reference and jax backends and a third on
+torch: the loosest tolerance saves 10 to 20 per cent of an evaluation that takes under
+a millisecond.
 
 .. plot:: plots/quadrature_runtime.py
    :alt: Three panels of the time of one evaluation relative to the default, against
@@ -469,8 +477,10 @@ four times the default to move it by a hundredth.
    The effect of the spacing on a fitted parameter. The dashed line is a hundredth of
    its error bar.
 
-A setting much finer than the default only costs time and memory. One that would need
-more than 4096 nodes for an ordinary residual is refused.
+A setting much finer than the default only costs time and memory. An integral that would
+need more than 4096 nodes for an ordinary residual is refused when the data are first
+scored. With the default that takes one degree of freedom (one realisation more than
+samples) and some 3000 samples; estimate the covariance from more realisations.
 
 See also
 ---------
