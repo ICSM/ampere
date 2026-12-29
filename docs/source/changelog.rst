@@ -13,6 +13,10 @@ Unreleased
   now marked and warned about, as a dataset's is; a run written before this
   draws a warning that its group's solver was never recorded. A group's solver
   whose settings have no JSON form is now refused, as a dataset's already was.
+  **Known issue, not yet fixed:** what is inside a group (kernel, solver,
+  coupling, members) is in no hash, so the trained-artefact cache cannot tell
+  two problems apart that differ only there; see the warning under *Caching a
+  trained posterior* on the SBI page.
 * **A problem with another group is no longer taken for the run's.** The
   predictive check, the evidence and derived-group functions and
   ``append_training_set`` compare the recorded group and refuse a difference.

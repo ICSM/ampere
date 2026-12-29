@@ -1206,7 +1206,7 @@ is refused, as on a dataset's solver. It is beside `ampere_likelihoods` and
 `ampere_solver_config` and not inside them, because a reader may take their keys
 for dataset labels; being conditional, it moves no other run's attributes.
 
-**It is recorded and not hashed, and that is an open question.** Inside a group,
+**It is recorded and not hashed, and that is a known fault to be repaired.** Inside a group,
 these are in no hash today: the kernel family (a `Sum` against a `Product` of
 the same kernels included), the coupling class, the solver and its settings,
 which datasets the group spans, and their channel order.
@@ -1214,8 +1214,11 @@ which datasets the group spans, and their channel order.
 key agree between two problems that differ only in these, although they can
 score the same θ differently. Only the group's parameters reach the hashes,
 through the merged spec (and, since W8.20, its foreign functions, through
-`joint_foreign`). Until that is ruled on, do not rely on a hash to tell two such
-problems apart.
+`joint_foreign`). Ruled 2026-12-29 (Peter): the group's contents are to be
+hashed, in a follow-up item landing before `1.0.0b3`; the problem hash, model
+hash and artefact key of problems with a joint group will move then, and no
+others. Until it lands, do not rely on a hash to tell two such problems apart;
+in particular give each variant of a group its own artefact cache.
 
 **What compares the record instead.** Everything that takes a run and a problem
 (the `add_*` groups, `gp_localisation`, `predictive_check`, `bridge_evidence`,

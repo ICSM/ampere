@@ -202,6 +202,17 @@ closes it with a ``cache=`` argument —
 computes — so the *same* problem, method, architecture, budget and encoding
 train once and every identical rerun loads instead.
 
+.. warning::
+
+   **Known issue: a joint noise group is not in the key yet.** Two problems
+   that differ only inside a ``JointGaussianProcessNoise`` group — its kernel
+   family, its solver or the solver's settings, its coupling, the datasets it
+   spans or their channel order — have the same hashes, so the cache can load
+   a network that was trained under the other group. Until the group's
+   contents are hashed (ruled 2026-12-29; to land before ``1.0.0b3``), give
+   each such variant its own cache directory, or train without ``cache=``.
+   Problems with no joint group are not affected.
+
 :download:`cached_fit.py <../../examples/sbi/cached_fit.py>` demonstrates the
 store directly, one level below where ``SBIEngine(cache=...)`` calls it —
 useful in its own right for a caller who wants the caching seam without a
