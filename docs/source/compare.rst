@@ -212,8 +212,10 @@ models' predictions, each weighted by its probability:
 When to trust each estimator
 ----------------------------
 
-The methods are in order of preference. The first two estimate an evidence; the
-third does not, and should not be the source of one you quote.
+The first three methods are in order of preference. The first two estimate an
+evidence; the third does not, and should not be the source of one you quote. The
+last is not part of ampere and stands outside the order:
+:ref:`its section <compare-learnt-harmonic>` has the measurements behind its row.
 
 .. list-table::
    :header-rows: 1
@@ -243,6 +245,13 @@ third does not, and should not be the source of one you quote.
        Far enough out it is refused, and that refusal is itself a sign that the
        data dislike the value. The posterior changes sharply near the value: see
        below
+   * - ``harmonic``, with a package you install
+     - As a second opinion on the bridge from the same draws, without another
+       model evaluation. The draws are nearly independent, in many chains that have
+       all converged
+     - The posterior has separate modes: the error is then usually too small (up
+       to 2.6 times in the runs below). The sampler missed a mode: like the bridge, it
+       cannot know
 
 **Why Savage–Dickey ranks last.** Its error is an estimate, and near a sharp
 feature of the marginal posterior it can be several times too small (3.4 times, in
@@ -315,11 +324,136 @@ estimators that this version does not provide:
 
 * ``harmonic``: the learnt harmonic mean, from posterior draws alone. Later work,
   behind an optional extra: :func:`~ampere.results.harmonic_evidence` says so and
-  points to the bridge.
+  points to the bridge. Until then, :ref:`compare-learnt-harmonic` does it by hand.
 * ``importance_sampling``: an amortised posterior used as the proposal against the
   exact likelihood.
 * ``enfr``: an evidence learned from simulations, for models with no likelihood,
   recorded with the validation it passed.
+
+.. _compare-learnt-harmonic:
+
+The learnt harmonic mean, with ``harmonic`` installed by you
+------------------------------------------------------------
+
+**Read the licence first: it is not ampere's.** The package
+`harmonic <https://pypi.org/project/harmonic/>`_ is released under the GPL-3 *and*
+a second file, ``LICENSE_EXT.txt``, a "Non-Commercial Use License Condition",
+which says:
+
+    The rights granted under the Licence apply to the use of the Software for
+    academic, research and other similar non-commercial uses. Without limiting
+    other conditions in the License, the grant of rights under the License will
+    not include, and the License does not grant to you, the right to use the
+    Software for commercial uses.
+
+ampere neither ships ``harmonic`` nor depends on it, and nothing in ampere
+installs it for you. Whether your use is one the condition allows is for you to
+decide before you install it.
+
+**What it does.** A normalising flow learns the shape of the posterior from half of
+the chains. The average, over the other half, of the flow's density divided by the
+posterior's is then :math:`1/Z` (`McEwen et al. 2021
+<https://arxiv.org/abs/2111.12720>`_, `Polanska et al. 2024
+<https://arxiv.org/abs/2405.05969>`_; cite both if you use it). The model is never
+evaluated again, where the bridge evaluates it at up to 5000 new points.
+
+**Installing it.** In an environment of its own, on Python 3.12 or 3.13:
+
+.. code-block:: bash
+
+   python3.13 -m venv harmonic-env
+   harmonic-env/bin/pip install harmonic ampere-astro
+
+This was done with ``harmonic`` 1.3.1 in December 2026: wheels for Linux and for
+macOS on Apple silicon, none for Python 3.14, and 1.6 GB installed (it brings jax,
+flax and Jupyter). It requires exactly ``setuptools==68.0.0`` and
+``wheel==0.41.0``, which is why it should have its own environment: installed
+beside ampere's ``torch`` or ``sbi`` extra, it makes pip choose an older PyTorch,
+because current ones need a newer setuptools. If you would rather keep it apart
+from your fits, save the run with :func:`~ampere.results.to_netcdf` and read it back
+in the other environment, where you will need the problem too.
+
+**The recipe.** It is ``examples/harmonic_evidence/recipe.py`` in the repository,
+where ``python -m examples.harmonic_evidence.recipe`` runs it beside the bridge in
+about a minute:
+
+.. literalinclude:: ../../examples/harmonic_evidence/recipe.py
+   :language: python
+   :start-after: # [recipe-start]
+   :end-before: # [recipe-end]
+
+Three things in it are easy to get wrong:
+
+* **The coordinates.** A run stores its draws, and ``log_prior`` and
+  ``log_likelihood``, in the parameters' own coordinates. The recipe moves the draws
+  to the unconstrained ones, so the density needs the Jacobian, which
+  ``lnprior_unconstrained`` includes.
+* **The density.** It is prior times likelihood with every constant kept. A
+  constant dropped from the likelihood is a constant added to :math:`\ln Z`.
+* **The error.** The second number ``compute_ln_evidence`` returns is the logarithm
+  of the standard deviation of :math:`Z`, not the error of :math:`\ln Z`.
+
+The draws must be the posterior's. The recipe refuses an approximation's, as the
+bridge does, but makes none of the bridge's other checks.
+
+**What was measured.** Both estimators read the same draws, 32 chains of 1000, on
+problems whose evidence is known exactly, over 20 seeds each. "Independent" draws
+come from the exact posterior; the others are emcee's. The two-mode problems
+have a likelihood that is a mixture of two normals, of weights 0.7 and 0.3 and widths
+1 and 0.5, a given distance apart, and there emcee started from the prior. "Pull" is
+the deviation divided by the stated error, so an honest error gives a root mean
+square (rms) pull of 1.
+
+==============================  ===========  =========  ==============  =============  ============  =========  ========
+problem                         draws        method     mean deviation  rms deviation  median error  mean pull  rms pull
+==============================  ===========  =========  ==============  =============  ============  =========  ========
+line, normal priors             independent  harmonic   -0.0007         0.0018         0.0020        -0.31      0.97
+\                               \            bridge     -0.0000         0.0001         0.0001        -0.33      0.93
+line, normal priors             emcee        harmonic   +0.0049         0.0095         0.0085        +0.53      0.98
+\                               \            bridge     -0.0000         0.0011         0.0009        +0.00      1.08
+line, bounded slope             emcee        harmonic   +0.0024         0.0129         0.0109        +0.24      1.09
+\                               \            bridge     -0.0029         0.0113         0.0097        -0.29      1.22
+two modes, 5 apart              independent  harmonic   +0.0005         0.0031         0.0026        +0.17      1.20
+\                               \            bridge     +0.0050         0.0101         0.0098        +0.52      1.04
+two modes, 5 apart              emcee        harmonic   +0.0035         0.0219         0.0150        -0.02      1.30
+\                               \            bridge     -0.0059         0.0159         0.0164        -0.34      0.95
+two modes, 12 apart             independent  harmonic   +0.0057         0.0076         0.0029        +2.00      2.59
+\                               \            bridge     +0.0026         0.0208         0.0199        +0.14      1.05
+two modes, 12 apart             emcee        harmonic   -0.0279         0.0914         0.0609        -0.60      1.41
+\                               \            bridge     -0.0115         0.0296         0.0326        -0.36      0.89
+two modes, 5 apart, 5-D         independent  harmonic   -0.0011         0.0110         0.0119        +0.24      0.91
+\                               \            bridge     -0.0041         0.0092         0.0111        -0.37      0.83
+two modes, 5 apart, 5-D         emcee        harmonic   -0.0359         0.0679         0.0431        -0.79      1.54
+\                               \            bridge     -0.0169         0.0302         0.0275        -0.57      1.04
+==============================  ===========  =========  ==============  =============  ============  =========  ========
+
+On the pair of models of the next section, with three emcee seeds, it gave a log
+Bayes factor of 4.40, 4.38 and 4.39, each with an error of 0.02, where the bridge
+gave 4.40, 4.40 and 4.41 with an error of 0.003.
+
+**When to prefer it over the bridge.** On these measurements, seldom:
+
+* **With one mode it is honest and less precise**: its error was much the bridge's on
+  the bounded line, and some seven to twenty times larger on the others.
+* **With two modes its error is usually too small**, in five of the six rows above.
+  On emcee's draws it was off by two to
+  three times as much as the bridge in the wider and the five-dimensional cases, and
+  1.4 times in the other. On independent draws in two dimensions it was the more
+  precise of the two, by about a factor of three, but with the modes far apart its
+  error was 2.6 times too small and its :math:`\ln Z` leaned high. A flow is one
+  continuous map, and leaves a little of its density in the empty space between the
+  modes, where there are no draws to show it.
+* **Neither finds a mode the sampler missed.** On the two modes 12 apart, emcee from
+  its default start (a ball at the optimiser's mode) saw only one of them in all ten
+  runs. Both estimators then missed by at least 0.34 nats, with stated errors
+  below 0.01. A nested engine is the way to look for separate modes.
+* **It is worth its minute** where each model evaluation is so slow that the
+  bridge's few thousand are too many, where the model can no longer be
+  run, or as a check on the bridge that shares its draws but not its normal proposal.
+
+A failure is not always announced: if the two estimators disagree, believe neither
+until a nested engine has settled it. The table is printed, a row at a time, by
+``python -m examples.harmonic_evidence.measure``.
 
 Three estimators on one problem
 -------------------------------
