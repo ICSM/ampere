@@ -100,9 +100,9 @@ def learnt_harmonic_mean(
 def fit(problem: FittingProblem) -> Any:
     from ampere.inference import EmceeEngine
 
-    # With NUTS only this line changes, but ask for many chains, say
-    # NUTSEngine(problem).run(1000, warmup=500, chains=16): harmonic takes its error
-    # from the scatter between chains, and two in the inference half are too few.
+    # With NUTS the problem must be built on the jax or torch backend, and this line
+    # becomes, say, NUTSEngine(problem).run(1000, warmup=500, chains=16). Ask for many
+    # chains: harmonic takes its error from the scatter between those in the second half.
     return EmceeEngine(problem, walkers=32).run(1500, burn_in=500)
 
 
