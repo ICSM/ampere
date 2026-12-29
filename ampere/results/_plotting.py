@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import weakref
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import astropy.units as u
@@ -117,6 +117,56 @@ def require_corner() -> Any:
     return corner
 
 
+#: The series colours and line styles of the library's plots (W8.13): the Okabe
+#: and Ito colour-vision-safe hues, with orange and bluish green darkened so that
+#: the six differ in greyscale too (yellow and black are left out, black being
+#: the colour of observed data and reference lines). Sky blue is kept although
+#: its contrast on white is only 2.3:1. Six colours and five line styles have
+#: coprime lengths, so series i takes colour i mod 6 and style i mod 5 and the
+#: first thirty pairs are all different; series thirty-one repeats series one.
+SERIES_COLOURS = ("#0072B2", "#7A4A00", "#CC79A7", "#D55E00", "#56B4E9", "#005435")
+SERIES_LINESTYLES: tuple[Any, ...] = ("-", "--", "-.", ":", (0, (3, 1, 1, 1, 1, 1)))
+
+#: Marks an artist as one of ampere's series, for counting those on an axes.
+_SERIES_ATTRIBUTE = "_ampere_series"
+
+
+def series_colour(index: int) -> str:
+    """The colour of series *index*."""
+    return SERIES_COLOURS[index % len(SERIES_COLOURS)]
+
+
+def series_linestyle(index: int) -> Any:
+    """The line style of series *index*."""
+    return SERIES_LINESTYLES[index % len(SERIES_LINESTYLES)]
+
+
+def style_series(panel: Any, line: Any, keywords: Mapping[str, Any]) -> None:
+    """Restyle *line* as the next of ampere's series on *panel*.
+
+    The line is styled after it has been drawn, so the axes' property cycle,
+    which may be the caller's own, is left alone and advances exactly as it
+    would have without this. A colour or line style in *keywords* wins.
+    """
+    index = sum(getattr(other, _SERIES_ATTRIBUTE, False) for other in panel.get_lines())
+    if "color" not in keywords and "c" not in keywords:
+        line.set_color(series_colour(index))
+    if "linestyle" not in keywords and "ls" not in keywords:
+        line.set_linestyle(series_linestyle(index))
+    setattr(line, _SERIES_ATTRIBUTE, True)
+
+
+def use_series_cycle(panel: Any) -> None:
+    """Give *panel*, an axes of ampere's own figure, the series cycle."""
+    from cycler import cycler
+
+    pairs = range(len(SERIES_COLOURS) * len(SERIES_LINESTYLES))
+    panel.set_prop_cycle(
+        cycler(color=[series_colour(i) for i in pairs])
+        + cycler(linestyle=[series_linestyle(i) for i in pairs])
+    )
+
+
 def new_axes(ax: Any = None, *, nrows: int = 1, size: tuple[float, float] = (8.0, 3.0)) -> Any:
     """``(figure, axes_array)``, either fresh or wrapped around a caller's axes.
 
@@ -134,6 +184,8 @@ def new_axes(ax: Any = None, *, nrows: int = 1, size: tuple[float, float] = (8.0
             )
         return ax.get_figure(), np.array([ax], dtype=object)
     figure, axes = pyplot.subplots(nrows=nrows, figsize=(size[0], size[1] * nrows), squeeze=False)
+    for panel in axes.flat:
+        use_series_cycle(panel)
     return figure, axes[:, 0]
 
 
@@ -149,6 +201,8 @@ def grid_axes(nrows: int, ncols: int, size: tuple[float, float] = (5.0, 2.2)) ->
     figure, axes = pyplot.subplots(
         nrows=nrows, ncols=ncols, figsize=(size[0] * ncols, size[1] * nrows), squeeze=False
     )
+    for panel in axes.flat:
+        use_series_cycle(panel)
     return figure, axes
 
 

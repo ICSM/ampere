@@ -174,7 +174,7 @@ reStructuredText pages carries ``:alt:``: the nine figures of
 :doc:`reading_the_diagnostics` all do, and each describes what the figure
 shows. The notebook pages are the exception, below. The palettes of the
 library's plotting functions were checked for colour-vision deficiency, and
-the record, with the one docs figure whose red and green lines merge, is on
+the record, with the remedy since applied, is on
 the results API page (:doc:`ampere.results`).
 
 What fails or is limited
@@ -191,13 +191,13 @@ What fails or is limited
   content before the sidebar, so reaching search by keyboard takes every
   link on the page first. This is a property of alabaster; the site does not
   override its templates.
+* **Library figures distinguish thirty series, then repeat.** Trace lines
+  differ by colour only, six at a time; the marginal panel adds the line style.
+  Details are on the results API page.
 * **Heading permalinks cannot be reached by keyboard** (they are hidden
   until the pointer is over the heading, and their colour is below 3:1).
   They duplicate the table of contents, so nothing is lost, and they were
   left as the theme has them.
-* **Library figures in a few cases rely on hue alone** (traces, coverage
-  curves, several anomaly scores on one axes). They are listed, with the
-  remedy, on the results API page.
 
 The figure convention
 ---------------------

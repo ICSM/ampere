@@ -96,11 +96,12 @@ def build_kernel(spec: CovarianceSpec, classes: dict[KernelFamily, type[Kernel]]
     keywords: dict[str, Any] = {}
     if spec.axes is not None:
         keywords["axes"] = spec.axes
+    amplitude = spec.amplitude if spec.amplitude_prior is None else spec.amplitude_prior
     if spec.family is KernelFamily.SHO:
-        return classes[KernelFamily.SHO](spec.amplitude, spec.period, spec.quality, **keywords)
+        return classes[KernelFamily.SHO](amplitude, spec.period, spec.quality, **keywords)
     if spec.family is KernelFamily.ROTATION:
         return classes[KernelFamily.ROTATION](
-            spec.amplitude,
+            amplitude,
             spec.period,
             spec.quality,
             spec.delta_quality,
@@ -111,9 +112,9 @@ def build_kernel(spec: CovarianceSpec, classes: dict[KernelFamily, type[Kernel]]
         keywords["length_scale_unit"] = spec.length_scale_unit
     if spec.family is KernelFamily.USER:
         return user_kernel_type(classes[KernelFamily.MATERN12])(
-            spec.amplitude, spec.length_scale, **keywords
+            amplitude, spec.length_scale, **keywords
         )
-    return classes[spec.family](spec.amplitude, spec.length_scale, **keywords)
+    return classes[spec.family](amplitude, spec.length_scale, **keywords)
 
 
 def warped_kernel(

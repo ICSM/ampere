@@ -78,15 +78,17 @@ PAPER_FIGURES: tuple[str, ...] = (
     "fig_posteriors_1d",
 )
 
-#: W5.8's three kernels, one colour each. The stationary arm keeps the paper's
-#: red so that the extension's figure reads as a continuation of the study's:
-#: the red curve is "the flexible likelihood as M2 ran it", and the other two
-#: are what W5.7 and W4.5 added.
+#: W5.8's three kernels, one colour each, from the Okabe and Ito
+#: colour-vision-safe set (W8.13). The stationary arm keeps a red (vermillion) so
+#: that the extension's figure reads as a continuation of the study's: it is "the
+#: flexible likelihood as M2 ran it", and the other two are what W5.7 and W4.5
+#: added. Each also has its own line style, for greyscale.
 MANY_LINES_COLOURS = {
-    "matern32": COLOUR_FLEXIBLE,
-    "warped": "#1a9850",
-    "sum": "#7b3294",
+    "matern32": "#D55E00",
+    "warped": "#0072B2",
+    "sum": "#E69F00",
 }
+_MANY_LINES_LINESTYLES = {"matern32": "-", "warped": "--", "sum": "-."}
 
 #: The stem :func:`save_many_lines_figure` writes under.
 MANY_LINES_FIGURE = "fig_many_lines"
@@ -398,7 +400,8 @@ def figure_many_lines(
             continue
         median, low, high = conditioned
         colour = MANY_LINES_COLOURS.get(arm, "0.3")
-        axes[1].plot(grid, median, "-", color=colour, linewidth=1.3, label=arm)
+        style = _MANY_LINES_LINESTYLES.get(arm, ":")
+        axes[1].plot(grid, median, linestyle=style, color=colour, linewidth=1.3, label=arm)
         axes[1].fill_between(grid, low, high, color=colour, alpha=0.15, linewidth=0)
     axes[1].set_xlabel(r"wavelength ($\mu$m)")
     axes[1].set_ylabel("conditioned GP mean (Jy)")

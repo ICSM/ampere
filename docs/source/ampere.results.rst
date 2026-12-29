@@ -184,42 +184,45 @@ so one call covers a joint fit. To plot such a group, name the datasets with
 real coordinate by :func:`~ampere.results.gp_localisation_score`, using the
 same rule.
 
-**W7.7**: the palettes of the eight plotting functions, checked for colour-vision
-deficiency (2026-10-08; the method and the other measurements are on
-:doc:`accessibility`). The nine figures the documentation builds (they exercise four of the
-functions: residuals, localisation, posterior predictive and anomaly score) were
-simulated as deuteranopia and protanopia with the Machado, Oliveira and
-Fernandes (2009) severity-1.0 matrices on linearised sRGB, and eight remain
-readable, because each separates its elements by form, lightness or
-position as well as hue. The ninth, the many-lines study's lower panel, draws
-its three conditioned means in red, green and purple chosen by the figure
-script (not by the library), and under both simulations the red and green
-lines become two similar olive-brown lines that only the legend order
-distinguishes. :func:`~ampere.results.plot_corner` draws black
-histograms and contours with the truth lines in the ``corner`` package's
-default steel blue. :func:`~ampere.results.plot_posterior_predictive` draws
-the observed data and the observed ``T`` in black against a replicate band
-and median in matplotlib's default property cycle.
-:func:`~ampere.results.plot_residuals`,
-:func:`~ampere.results.plot_gp_localisation` and
-:func:`~ampere.results.plot_anomaly_score` draw one band and one line from
-that cycle over a grey (``0.6``) zero line, and
-:func:`~ampere.results.plot_sbc_ranks` one cycle-coloured histogram per
-panel over a grey null band (``0.85``) and expected line (``0.5``). Three
-functions rely on **hue alone** to separate things a reader must tell apart:
-:func:`~ampere.results.plot_trace` (one cycle colour per chain, in the trace
-and in the marginal histograms), :func:`~ampere.results.plot_coverage` (one
-cycle colour per parameter, every line with the same ``.`` marker, against a
-dashed grey diagonal and a black TARP line) and
-:func:`~ampere.results.plot_anomaly_score` when scores of several provenances
-share an axes (one cycle line each, identified by the legend). Under the
-simulations the cycle's blue and purple merge (CIE76 distance 8.0
-deuteranopia, 5.7 protanopia), green and red merge for deuteranopia (7.3),
-and orange and green for protanopia (4.6), so with five or more chains,
-parameters or provenances some pairs cannot be told apart. The remedy,
-recorded and not applied, is to vary the line style or marker with the colour
-(``cycler`` of colour and linestyle), or to use a colour-vision-safe cycle
-such as Okabe and Ito's.
+**W7.7**: the palettes of the eight plotting functions were checked for
+colour-vision deficiency (2026-10-08; the method and the other measurements are
+on :doc:`accessibility`). The nine figures the documentation then built (four of
+the functions: residuals, localisation, posterior predictive and anomaly score)
+were simulated as deuteranopia and protanopia with the Machado, Oliveira and
+Fernandes (2009) severity-1.0 matrices on linearised sRGB, and eight remained
+readable, because each separated its elements by form, lightness or position as
+well as hue. The ninth, the many-lines study's lower panel, drew its three
+conditioned means in red, green and purple, and under both simulations the red
+and green lines became two similar olive-brown lines. Three functions then
+relied on hue alone: ``plot_trace``, ``plot_coverage`` and
+``plot_anomaly_score`` with several provenances on one axes. Under the
+simulations matplotlib's default cycle merged blue with purple (CIE76 distance
+8.0 deuteranopia, 5.7 protanopia), green with red for deuteranopia (7.3) and
+orange with green for protanopia (4.6).
+
+**W8.13** applied the remedy. Series colours are the Okabe and Ito hues without
+yellow and black, with orange darkened to brown and bluish green to dark green,
+and there are five line styles. The two lengths are coprime, so series *i* takes
+colour *i* mod 6 and style *i* mod 5, and **thirty series are distinct; the
+thirty-first repeats the first**. Under the same simulations the closest two of
+the six colours are 24.9 CIE76 units apart for deuteranopia, 18.8 for
+protanopia and 21.0 for tritanopia, and their greyscale lightnesses differ by at
+least 5.2 in L*. Three of the pairs are close enough in one of these that the
+line style is the clearer cue.
+
+* ``plot_coverage`` and ``plot_anomaly_score`` colour and style each line, by
+  counting ampere's own series on the axes. A caller's ``ax=`` keeps its property
+  cycle, and the caller's later lines are drawn as they would have been.
+* ``plot_trace`` keeps the trace panel solid, because a gap there means rejected
+  draws. Its lines therefore differ by colour only, six of them before the
+  colours repeat; the marginal panel beside it, coloured by chain in the same
+  way, adds the line style, and its legend identifies a chain.
+* An explicit ``color=`` or ``linestyle=`` wins. In ``plot_coverage`` and
+  ``plot_anomaly_score`` a ``color=`` given without ``linestyle=`` leaves the
+  series' own line style, which is not always solid.
+* The model band of the predictive check takes the vermillion. The many-lines
+  figure takes vermillion, blue and orange with three line styles; its closest
+  pair, vermillion and orange, is 18.3 apart for deuteranopia and 16.4 in L*.
 
 **W7.15**: :func:`~ampere.results.add_posterior_predictive`,
 :func:`~ampere.results.add_residuals` and :func:`~ampere.results.gp_localisation`
