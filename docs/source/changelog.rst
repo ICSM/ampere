@@ -17,7 +17,8 @@ Unreleased
   are unchanged, so fits with NUTS or an ensemble sampler, and VI with any guide
   but ``"laplace"``, are unaffected. The covariance now comes from differences of
   the gradient, with one :class:`~ampere.inference.HessianFallbackWarning` per fit
-  that says how well they agree (:doc:`optimisers`). A second derivative through the torch solver now
+  that says how well they agree, and the result's ``message`` records it
+  (:doc:`optimisers`). A second derivative through the torch solver now
   raises an error naming it, so ``VIEngine(guide="laplace")`` and
   ``optimise(method="vi")``, which had the same fault, refuse ``QuasisepGP`` on
   torch; on jax, where they raised already, the error now names the solver and

@@ -140,7 +140,8 @@ class Optimum:
         Whether the optimiser reported convergence for the kept start.
     message
         The optimiser's own message for the kept start, plus anything the
-        route adds (a fallback taken, a temporary solver built).
+        route adds (a fallback taken, a temporary solver built, a covariance
+        from differences of the gradient and how well its two estimates agree).
     evaluations
         Objective evaluations summed over every start (gradient evaluations
         counted with them on the native routes).

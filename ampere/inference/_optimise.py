@@ -1072,13 +1072,13 @@ def _map_route(problem: FittingProblem, positions: np.ndarray, options: dict[str
     curvature = -(density_curvature - jacobian_curvature)
     covariance, refusal = covariance_from_hessian(curvature)
     if differenced is not None:
-        _warn_differenced(
-            differenced,
+        spread = (
             None
             if covariance is None
-            else _covariance_spread(differenced.halves, jacobian_curvature),
-            cause,
+            else _covariance_spread(differenced.halves, jacobian_curvature)
         )
+        _warn_differenced(differenced, spread, cause)
+        message = f"{message}; {_differenced_clause(differenced, spread)}"
     return build_optimum(
         problem,
         route="map",
@@ -1119,6 +1119,21 @@ def _where_raised(error: Exception) -> str:
     return f"{type(origin).__name__}{where}: {error}"
 
 
+def _is_approximate(differenced: DifferencedHessian, spread: float) -> bool:
+    """Whether a covariance of that *spread* is to be called approximate."""
+    return spread > _APPROXIMATE or not math.isfinite(differenced.asymmetry)
+
+
+def _differenced_clause(differenced: DifferencedHessian, spread: float | None) -> str:
+    """What :attr:`Optimum.message` keeps of :func:`_warn_differenced`'s warning, same figures."""
+    source = f"central differences of the gradient ({differenced.calls} gradient calls)"
+    if spread is None:
+        return f"covariance refused, from {source}, scaled asymmetry {differenced.asymmetry:.0e}"
+    if _is_approximate(differenced, spread):
+        return f"approximate covariance from {source}, two estimates disagree by up to {spread:.0e}"
+    return f"covariance from {source}, two estimates agree to {spread:.0e}"
+
+
 def _warn_differenced(differenced: DifferencedHessian, spread: float | None, cause: str) -> None:
     """Say, once a fit, that the covariance came from differences, and how good it is (W8.38).
 
@@ -1129,7 +1144,7 @@ def _warn_differenced(differenced: DifferencedHessian, spread: float | None, cau
             f"The covariance is refused, for the reason in covariance_refusal; the scaled "
             f"asymmetry of the differences is {differenced.asymmetry:.0e}."
         )
-    elif spread > _APPROXIMATE or not math.isfinite(differenced.asymmetry):
+    elif _is_approximate(differenced, spread):
         accuracy = (
             f"The covariance is approximate: two estimates of it from those differences disagree "
             f"by up to {spread:.0e} in the standard deviations (relative) and correlations, and "

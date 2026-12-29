@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import re
 import warnings
 from collections.abc import Callable
 from typing import Any
@@ -37,7 +38,7 @@ from ampere.inference._optimise import (
     gradient_difference_hessian,
     jacobian_term,
 )
-from ampere.results import Optimum
+from ampere.results import Optimum, from_netcdf, to_netcdf
 
 GRID = np.linspace(1.0, 11.5, 80)
 
@@ -113,6 +114,12 @@ def assert_the_same_covariance(optimum: Optimum, dense: Optimum, tolerance: floa
     )
 
 
+def the_figure(text: str) -> str:
+    """The one accuracy figure of a warning or of a message."""
+    (figure,) = re.findall(r"\d+e[+-]\d+", text)
+    return figure
+
+
 def hessian_warning(said: list[warnings.WarningMessage]) -> str:
     (warning,) = said
     return str(warning.message)
@@ -172,7 +179,29 @@ def test_a_mode_on_a_bound_is_a_ridge_as_with_dense_gp(
         assert found.covariance is None
         assert found.covariance_refusal is not None
         assert "zero (to finite precision)" in found.covariance_refusal
-    assert "The covariance is refused" in hessian_warning(said)
+    warned = hessian_warning(said).split(" The cause: ")[0]
+    assert "The covariance is refused" in warned
+    assert dense.message == "stayed"
+    assert optimum.message == (
+        "stayed; covariance refused, from central differences of the gradient "
+        f"({optimum.evaluations - 1} gradient calls), scaled asymmetry {the_figure(warned)}"
+    )
+
+
+@pytest.mark.usefixtures("at_the_medians")
+def test_the_saved_message_records_the_differences(native: Any, tmp_path: Any) -> None:
+    """The warning is gone once the result is on disk: the message keeps its figure."""
+    optimum, said = fitted(problem_on(native, native.QuasisepGP(), 1e2))
+    figure = the_figure(hessian_warning(said).split(" The cause: ")[0])
+    assert optimum.message == (
+        "stayed; covariance from central differences of the gradient (10 gradient calls), "
+        f"two estimates agree to {figure}"
+    )
+    path = to_netcdf(optimum.to_datatree(), f"{tmp_path}/optimum.nc")
+    back = Optimum.from_datatree(from_netcdf(path))
+    assert back.message == optimum.message
+    assert back.identity == optimum.identity
+    np.testing.assert_array_equal(back.covariance, optimum.covariance)
 
 
 @pytest.mark.usefixtures("at_the_medians")
@@ -201,6 +230,11 @@ def test_rows_that_disagree_are_reported(native: Any, monkeypatch: pytest.Monkey
     message = hessian_warning(said)
     assert "The covariance is approximate" in message
     assert "20 gradient calls" in message
+    figure = the_figure(message.split(" The cause: ")[0])
+    assert optimum.message == (
+        "stayed; approximate covariance from central differences of the gradient "
+        f"(20 gradient calls), two estimates disagree by up to {figure}"
+    )
 
 
 @pytest.mark.usefixtures("at_the_medians")
@@ -239,6 +273,7 @@ def test_the_other_solvers_are_exact_and_silent(native: Any, solver: str) -> Non
     problem = problem_on(native, getattr(native, solver)(), 1e2)
     optimum, said = fitted(problem)
     assert said == []
+    assert optimum.message == "stayed"
     assert optimum.evaluations == 1
     mode = np.asarray(optimum.unconstrained, dtype=float)
     density = realise(problem).log_prob_unconstrained

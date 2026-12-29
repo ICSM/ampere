@@ -271,7 +271,8 @@ tried: 50 and 300 points with 2, 5 and 12 parameters on both backends, and
 signal-to-noise ratio, so the warning says how well two estimates from the same
 differences agree. Where they disagree by more than ``1e-3`` it says plainly that
 the covariance is approximate. Their agreement shows the rounding, and is not a
-bound on the error.
+bound on the error. The result's ``message`` records the same in one clause (the
+differences, the gradient calls, the agreement), so a saved result still says it.
 
 For an exact Hessian use ``DenseGP``, or ``QuasisepGP(provider="scan")`` on jax.
 ``VIEngine(guide="laplace")`` and ``optimise(method="vi")`` need one, take no
