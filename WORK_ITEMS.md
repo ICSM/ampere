@@ -6156,3 +6156,8 @@ and jax.
 | W8.35, W8.36 | **drafted 2026-12-27** from the rulings on PR #98; neither started |
 | W8.37 | **drafted 2026-12-28** from Peter's ruling on PR #113 (a non-uniform FFT path for `EquispacedFourierGP`, chosen automatically for large N; the solver table's GPU column measured with it); not started |
 | W8.38 | **drafted 2026-12-28** from Peter's rulings (torch `QuasisepGP`'s Hessian wrong under `optimise("map")`, jax's default provider raising; a loud finite-difference fall-back; in `1.0.0b1` and `1.0.0b2`); dispatched the same day |
+| W8.34 | merged 2026-12-29 at `be3408b` (PR #115, on Peter's word). `OptionalDependencyError(install_command=)`: the command kept as an attribute; given with an extra, both are printed; `args` carries it. Opus-reviewed (no defect); Peter's rulings of 2026-12-29: all three as built |
+| W8.32 | merged 2026-12-29 at `0a85bd5` (PR #116, on Peter's word). The derived groups on an image dataset, stored on its own two axes; a masked pixel no longer makes an image impossible to evaluate |
+| W8.33 | merged 2026-12-29 at `6a6c22e` (PR #119, stacked on #116, on Peter's word). `component=` applied to the complex datasets of a call, the real ones stored as they are |
+| W8.35 | merged 2026-12-29 at `22b233d` (PR #117, on Peter's word). The duplicate row of a `padwithflags` export masked in a file read as CASA's; `padding_copy="refuse"` by default where the copy cannot be judged (Peter, 2026-12-29); the four `.npz`/text gaps warned about |
+| setup-pixi 0.11.4 | merged 2026-12-29 at `e434987` (PR #118, dependabot; the pin checked against upstream's tag) |
