@@ -127,6 +127,7 @@ from ampere.core.dataset import (
     LIKELIHOOD_COMPONENT,
 )
 from ampere.core.exceptions import LoweringError
+from ampere.core.foreign import HeldArguments, evaluating
 from ampere.core.likelihood import (
     DENSE_ROUTE,
     REDUCED_RANK_ROUTE,
@@ -1287,6 +1288,9 @@ class LoweredProblem:
         if foreign is not None:
             raise foreign
         self.problem = problem
+        #: What ``realise`` holds a nested foreign model's calls to, where a gradient is
+        #: asked for (W8.20). None in a lowering made by hand or for a gradient-free use.
+        self.held_arguments: HeldArguments | None = None
         self.parameters = LoweredParameterSet(problem.parameters, strict=problem.strict)
         self._mapping = problem.mapping
         self._datasets = tuple(_LoweredDataset(problem, label) for label in problem.datasets)
@@ -1350,13 +1354,14 @@ class LoweredProblem:
         """Each dataset's own ``log p(data | θ)``, in the **constrained** space."""
         vector = jnp.asarray(theta, dtype=jnp.float64).reshape(-1)
         routed = self._route(vector)
-        terms = {
-            dataset.label: dataset.log_likelihood(routed)
-            for dataset in self._datasets
-            if dataset.label not in self._grouped
-        }
-        for group in self._joint:
-            terms[group.label] = group.log_likelihood(routed)
+        with evaluating(self.held_arguments):
+            terms = {
+                dataset.label: dataset.log_likelihood(routed)
+                for dataset in self._datasets
+                if dataset.label not in self._grouped
+            }
+            for group in self._joint:
+                terms[group.label] = group.log_likelihood(routed)
         return terms
 
     def _terms_unconstrained(self, unconstrained: Any) -> dict[str, jax.Array]:

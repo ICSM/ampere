@@ -122,6 +122,8 @@ from .engine import (
     _JITTER_SPREAD,
     DEFAULT_CACHE_SIZE,
     Engine,
+    _has_gradient,
+    _supplied_density,
     _non_differentiable_parts,
     _refuse_foreign_parts,
     unconstrained_jacobian_correction,
@@ -276,7 +278,7 @@ class BlackjaxEngine(Engine):
                 f"noise models and GP solver; or use NUTSEngine or VIEngine, which run the torch "
                 f"backend too, or a gradient-free engine, which runs every backend."
             )
-        if not problem.differentiable:
+        if not _has_gradient(problem):
             raise EngineError(
                 f"{self.NAME} needs a differentiable problem, and this one declares "
                 f"differentiable=False. That flag is aggregated from what the models, instrument "
@@ -316,7 +318,7 @@ class BlackjaxEngine(Engine):
                 f"realisation (ampere.core.realise)."
             )
         super().__init__(problem, cache_size=cache_size, use_realisation=False)
-        self.density = density
+        self.density = _supplied_density(self.NAME, problem, density)
 
     @classmethod
     def _require(cls) -> Any:

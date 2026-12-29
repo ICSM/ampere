@@ -81,8 +81,13 @@ from typing import Any
 import astropy.units as u
 import numpy as np
 
-from ampere.core.dataset import Dataset, FittingProblem
-from ampere.core.foreign import foreign_callables
+from ampere.core.dataset import Dataset, FittingProblem, foreign_holders
+from ampere.core.foreign import (
+    WalkNotes,
+    foreign_callables,
+    held_foreign_functions,
+    walking_once,
+)
 from ampere.core.likelihood import Likelihood
 from ampere.core.parameter import HierarchicalPrior, describe_prior
 from ampere.core.results_schema import FunctionSamples
@@ -586,8 +591,14 @@ def _describe_instrument(instrument: Instrument) -> dict[str, Any]:
 
 
 def dataset_fingerprint(dataset: Dataset) -> dict[str, Any]:
-    """Everything about one :class:`~ampere.core.dataset.Dataset` a run depends on."""
-    return {
+    """Everything about one :class:`~ampere.core.dataset.Dataset` a run depends on.
+
+    ``foreign`` (W8.20) is present only where a step, the noise model, the family
+    or anything they hold runs a :class:`~ampere.core.ForeignFunction`: each by
+    where it is held. Conditional, as :func:`model_fingerprint`'s is, so the
+    fingerprint of a dataset with none is unchanged.
+    """
+    fingerprint = {
         "label": dataset.label,
         "model": dataset.model,
         "channel": dataset.channel,
@@ -596,6 +607,24 @@ def dataset_fingerprint(dataset: Dataset) -> dict[str, Any]:
         "likelihood": describe_likelihood(dataset.likelihood),
         "latent_size": None if dataset.latent is None else int(dataset.latent.size),
     }
+    if foreign := held_foreign_functions(foreign_holders(dataset), notes=WalkNotes()):
+        fingerprint["foreign"] = {path: held.describe() for path, held in foreign.items()}
+    return fingerprint
+
+
+def _joint_foreign(problem: FittingProblem) -> dict[str, Any]:
+    """``{"joint_foreign": ...}``, or nothing where no joint noise group runs a host callable.
+
+    A joint group belongs to no dataset, so no :func:`dataset_fingerprint` sees
+    it (W8.20).
+    """
+    found = problem.foreign_functions
+    described = {
+        group: {path: held.describe() for path, held in found[group].items()}
+        for group in problem.datasets.joint
+        if group in found
+    }
+    return {"joint_foreign": described} if described else {}
 
 
 #: Keys of :func:`model_fingerprint` that name the *implementation* rather than
@@ -621,9 +650,9 @@ def model_fingerprint(model: object) -> dict[str, Any]:
     returns ``None`` unless a model overrides it.
 
     ``foreign`` (W8.0) is present only for a model holding a
-    :class:`~ampere.core.ForeignFunction`: the host callables it runs, by
-    qualified name and source hash. Conditional, so every fingerprint taken
-    before it existed is unchanged.
+    :class:`~ampere.core.ForeignFunction`, itself or in anything it holds
+    (W8.20): the host callables it runs, by qualified name and source hash.
+    Conditional, so every fingerprint taken before it existed is unchanged.
     """
     parameters = getattr(model, "parameters", None)
     describe = getattr(model, "describe", None)
@@ -681,6 +710,7 @@ def problem_fingerprint(problem: FittingProblem) -> dict[str, Any]:
         "datasets": [dataset_fingerprint(problem.datasets[label]) for label in problem.datasets],
         "ties": [{"name": tie.name, "sites": list(tie.sites)} for tie in problem.ties],
         "sites": {name: list(paths) for name, paths in problem.sites().items()},
+        **_joint_foreign(problem),
     }
 
 
@@ -769,6 +799,7 @@ def model_hash_fingerprint(problem: FittingProblem) -> dict[str, Any]:
             }
             for label in problem.datasets
         ],
+        **_joint_foreign(problem),
     }
 
 
@@ -868,6 +899,7 @@ def free_priors(problem: FittingProblem) -> dict[str, dict[str, Any]]:
     return priors
 
 
+@walking_once()  # the record asks where the foreign functions are about six times
 def provenance_attrs(
     problem: FittingProblem,
     *,
@@ -1099,12 +1131,12 @@ def provenance_attrs(
     foreign = problem.foreign_part_names
     if foreign:
         attrs["foreign_parts"] = canonical_json(list(foreign))
-    # W8.0, conditional for the same reason: the host callables a native model
-    # runs, readable here as well as hashed into model_hash above.
+    # W8.0, conditional for the same reason: the host callables the problem runs,
+    # readable here as well as hashed into model_hash above. Since W8.20 those on
+    # steps, in likelihoods and in the objects any piece holds, by where they are.
     callables = {
-        label: found
-        for label, model in problem.models.items()
-        if (found := foreign_callables(model))
+        label: {path: held.describe() for path, held in functions.items()}
+        for label, functions in problem.foreign_functions.items()
     }
     if callables:
         attrs["foreign_callables"] = canonical_json(callables)

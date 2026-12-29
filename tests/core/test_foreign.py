@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import ctypes
 import functools
+import hashlib
 import math
 import pickle
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import astropy.units as u
@@ -341,16 +343,19 @@ def test_a_user_jacobian_in_a_unit_is_refused() -> None:
         call.host_jacobian((1, 0), (True,), call.host_values((1, 0), *args), *args)
 
 
-def test_a_routine_on_an_instrument_step_is_identified_by_a_buffer_only() -> None:
+HIDDEN = {"single": single, "double": double}
+
+
+def test_a_routine_the_walk_cannot_see_is_identified_by_a_buffer() -> None:
     """The documented limit (``lowering.md`` §8.1) and the documented way round it."""
     from ampere.backends.reference import BlackBody, CalibrationScale
     from ampere.core import Instrument
     from ampere.results import provenance_attrs
 
     class Routine(CalibrationScale):
-        def __init__(self, fn: Any, version: float | None = None) -> None:
+        def __init__(self, name: str, version: float | None = None) -> None:
             super().__init__(1.0)
-            self.routine = ForeignFunction(fn, ["norm"], version=str(version))
+            self.compute = lambda grid: ForeignFunction(HIDDEN[name], ["norm"])(grid, {"norm": 1.0})
             if version is not None:
                 self.register_buffer("routine_version", version)
 
@@ -361,8 +366,8 @@ def test_a_routine_on_an_instrument_step_is_identified_by_a_buffer_only() -> Non
         assert "ampere_foreign_callables" not in attrs
         return attrs["ampere_model_hash"], attrs["ampere_problem_hash"]
 
-    assert hashes(Routine(single)) == hashes(Routine(double))
-    first, second = hashes(Routine(single, 1.0)), hashes(Routine(double, 2.0))
+    assert hashes(Routine("single")) == hashes(Routine("double"))
+    first, second = hashes(Routine("single", 1.0)), hashes(Routine("double", 2.0))
     assert first[0] != second[0]
     assert first[1] != second[1]
 
@@ -481,3 +486,151 @@ class TestAStepTheRoutineCannotUse:
             warnings.simplefilter("error")
             found = slope(differenced(overflows, 1e-3), [1e300, np.inf, np.nan])
         assert np.isnan(found).all()
+
+
+class TestFixedArguments:
+    """``fixed_arguments=True`` is a statement, and it is checked (W8.20)."""
+
+    def test_the_first_call_s_arguments_are_the_only_ones(self) -> None:
+        call = ForeignFunction(power, ["norm", "index"], fixed_arguments=True)
+        first = call(GRID, {"norm": 2.0, "index": 1.0})
+        np.testing.assert_array_equal(call(GRID, {"norm": 2.0, "index": 1.0}), first)
+        # The grid is another matter: channels and predictions have their own.
+        assert call(np.array([3.0]), {"norm": 2.0, "index": 1.0}).tolist() == [6.0]
+        with pytest.raises(TransformationError, match=r"'index' changed: it was 1\.0 .*\[1\.5\]"):
+            call(GRID, {"norm": 2.0, "index": 1.5})
+
+    def test_rounding_is_not_a_change_and_anything_more_is(self) -> None:
+        call = ForeignFunction(power, ["norm", "index"], fixed_arguments=True)
+        call(GRID, {"norm": 0.3, "index": 1.0})
+        call(GRID, {"norm": 0.1 + 0.2, "index": 1.0})
+        call(GRID, {"norm": np.float32(0.3), "index": np.array(1)})
+        with pytest.raises(TransformationError, match="'norm' changed"):
+            call(GRID, {"norm": 0.3 * (1 + 1e-12), "index": 1.0})
+
+    def test_the_first_call_s_precision_is_kept(self) -> None:
+        call = ForeignFunction(times, ["norm"], fixed_arguments=True)
+        call(GRID, {"norm": np.float32(0.1)})
+        call(GRID, {"norm": 0.1})
+
+    @pytest.mark.parametrize("first", [np.inf, -np.inf, np.nan, 1.0])
+    def test_a_value_that_is_not_finite_is_compared_exactly(self, first: float) -> None:
+        call = ForeignFunction(times, ["norm"], fixed_arguments=True)
+        for _ in range(2):
+            call(GRID, {"norm": first})
+        for other in {np.inf, -np.inf, 2.0} - {first}:
+            with pytest.raises(TransformationError, match="'norm' changed"):
+                call(GRID, {"norm": other})
+
+    def test_an_exact_zero_and_what_rounding_leaves_are_the_same(self) -> None:
+        left_over = 1.0 - 0.9 - 0.1
+        assert left_over != 0.0
+        for first, second in [(0.0, left_over), (left_over, 0.0)]:
+            call = ForeignFunction(times, ["norm"], fixed_arguments=True)
+            call(GRID, {"norm": first})
+            call(GRID, {"norm": second})
+            with pytest.raises(TransformationError, match="'norm' changed"):
+                call(GRID, {"norm": 1e-14})
+        # Between two small numbers it does not help: an argument may be of that size.
+        call = ForeignFunction(times, ["norm"], fixed_arguments=True)
+        call(GRID, {"norm": 1e-20})
+        with pytest.raises(TransformationError, match="'norm' changed"):
+            call(GRID, {"norm": 2e-20})
+
+    def test_grids_that_keep_changing_are_warned_about_once(self) -> None:
+        call = ForeignFunction(times, ["norm"], fixed_arguments=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            for n in range(64):
+                for _ in range(2):
+                    call(GRID + n, {"norm": 1.0})
+        with pytest.warns(UserWarning, match="ampere: .*more than 64 different grids") as caught:
+            for n in range(64, 200):
+                call(GRID + n, {"norm": 1.0})
+        assert len(caught) == 1
+        assert "gradient" in str(caught[0].message)
+        plain = ForeignFunction(times, ["norm"])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            for n in range(200):
+                plain(GRID + n, {"norm": 1.0})
+
+    def test_a_grid_that_stays_the_same_is_digested_once(self, monkeypatch: Any) -> None:
+        digested = []
+        blake2b = hashlib.blake2b
+
+        def counted(data: bytes, **kwargs: Any) -> Any:
+            digested.append(len(data))
+            return blake2b(data, **kwargs)
+
+        call = ForeignFunction(times, ["norm"], fixed_arguments=True)
+        monkeypatch.setattr("ampere.core.foreign.hashlib.blake2b", counted)
+        for _ in range(5):
+            call(GRID.copy(), {"norm": 1.0})
+        assert len(digested) == 1
+        grid = GRID.copy()
+        call(grid, {"norm": 1.0})
+        grid += 1.0  # the same object, and another grid
+        call(grid, {"norm": 1.0})
+        assert len(digested) == 2
+
+    def test_the_last_grid_is_not_carried_by_a_pickle(self) -> None:
+        call = ForeignFunction(power, ["norm", "index"], fixed_arguments=True)
+        call(np.linspace(1.0, 2.0, 100_000), {"norm": 1.0, "index": 1.0})
+        assert len(pickle.dumps(call)) < 10_000
+        again = pickle.loads(pickle.dumps(call))
+        again(GRID, {"norm": 1.0, "index": 1.0})
+
+    def test_the_grids_may_arrive_on_several_threads(self) -> None:
+        grids = [np.full(1000, float(n)) for n in range(200)]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            for _ in range(20):
+                call = ForeignFunction(times, ["norm"], fixed_arguments=True)
+                with ThreadPoolExecutor(8) as pool:
+                    list(pool.map(lambda grid, call=call: call(grid, {"norm": 1.0}), grids))
+        assert sum("different grids" in str(w.message) for w in caught) == 20
+
+    def test_an_array_is_compared_element_by_element_and_by_shape(self) -> None:
+        call = ForeignFunction(weights, ["coefficients"], fixed_arguments=True)
+        call(GRID, {"coefficients": np.array([1e12, 1.0])})
+        for other in ([1e12, 1.001], [1e12, 1.0, 0.0]):
+            with pytest.raises(TransformationError, match="'coefficients' changed"):
+                call(GRID, {"coefficients": np.array(other)})
+
+    def test_one_changed_row_of_a_stack_is_enough(self) -> None:
+        call = ForeignFunction(single, ["norm"], dtype="float32", fixed_arguments=True)
+        call.host_values((1, 0), GRID[None], np.array([2.0, 2.0]))
+        with pytest.raises(TransformationError, match="'norm' changed"):
+            call.host_values((1, 0), GRID[None], np.array([2.0, 3.0]))
+
+    def test_the_first_values_travel_with_a_pickle(self) -> None:
+        call = ForeignFunction(power, ["norm", "index"], fixed_arguments=True)
+        call(GRID, {"norm": 2.0, "index": 1.0})
+        with pytest.raises(TransformationError, match="'norm' changed"):
+            pickle.loads(pickle.dumps(call))(GRID, {"norm": 3.0, "index": 1.0})
+
+    def test_the_contract_path_raises_and_does_not_score_it_as_a_failure(self) -> None:
+        class Holder(PortableModel):
+            def __init__(self) -> None:
+                super().__init__(GRID)
+                self.register_parameter(Parameter("norm", st.uniform(0, 5)))
+                self.line = self.FOREIGN(times, ["norm"], fixed_arguments=True)
+
+            def _flux(self, grid: Any, context: Any) -> Any:
+                return self.line(grid, context)
+
+        observed = Spectrum(GRID * u.um, GRID * u.Jy, uncertainty=np.full(3, 0.1) * u.Jy)
+        problem = FittingProblem(Holder(), [Dataset(observed)])
+        with pytest.raises(TransformationError, match="fixed_arguments=True"):
+            problem.log_prob([4.9])
+
+    def test_it_is_recorded_only_where_declared(self) -> None:
+        plain = ForeignFunction(power, ["norm", "index"]).describe()
+        fixed = ForeignFunction(power, ["norm", "index"], fixed_arguments=True).describe()
+        assert "fixed_arguments" not in plain
+        assert fixed == {**plain, "fixed_arguments": True}
+
+    def test_a_jacobian_beside_it_is_refused(self) -> None:
+        with pytest.raises(TransformationError, match="one or the other"):
+            differenced(times, 1e-3, fixed_arguments=True)

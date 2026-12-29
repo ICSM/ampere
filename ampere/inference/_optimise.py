@@ -95,7 +95,12 @@ from ampere.core.dataset import LIKELIHOOD_COMPONENT, FittingProblem
 from ampere.core.foreign import ForeignDerivativeError
 from ampere.results import Optimum, StartSummary, hash_of, provenance_attrs
 
-from .engine import draw_prior_positions, unconstrained_jacobian_correction
+from .engine import (
+    _has_gradient,
+    _non_differentiable_parts,
+    draw_prior_positions,
+    unconstrained_jacobian_correction,
+)
 from .exceptions import BoundSaturationWarning, EngineError
 
 __all__ = [
@@ -611,14 +616,14 @@ def _resolve(problem: FittingProblem, method: str) -> str:
     """Which route *method* means for *problem*, refusing a native one by name."""
     from ampere.core.realisation import registered_realisations
 
-    native = problem.differentiable and problem.backend in registered_realisations()
+    native = _has_gradient(problem) and problem.backend in registered_realisations()
     if method == "auto":
         return "map" if native else "scipy"
     if method in ("map", "vi") and not native:
         why = (
             f"its backend is {problem.backend!r}, which has no differentiable realisation"
             if problem.backend not in registered_realisations()
-            else "it is not differentiable (a piece declares DIFFERENTIABLE = False)"
+            else f"it is not differentiable ({_non_differentiable_parts(problem)})"
         )
         raise EngineError(
             f"optimise(method={method!r}) needs a gradient through ampere.core.realise, and this "

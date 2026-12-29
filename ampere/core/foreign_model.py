@@ -16,7 +16,7 @@ from typing import Any, ClassVar
 from .exceptions import TransformationError
 from .foreign import ForeignFunction
 from .kernels import ArrayOps
-from .parameter import Parameter
+from .parameter import Derived, Parameter
 from .transform import ChannelRequirements, Model, PortableModel
 
 __all__ = ["ForeignModel", "ForeignOutput"]
@@ -67,7 +67,8 @@ class ForeignModel(PortableModel):
 
     Notes
     -----
-    ``DIFFERENTIABLE`` is ``False`` unless a Jacobian was declared, and then
+    ``DIFFERENTIABLE`` is ``False`` unless a Jacobian was declared or every
+    parameter is held fixed (then there is no gradient to carry), and then
     ``True`` on the native backends only: the reference backend has no
     differentiable path for it to serve. ``self.foreign.gradient`` says where
     the derivative comes from.
@@ -121,7 +122,28 @@ class ForeignModel(PortableModel):
             failures=failures,
             version=version,
         )
-        object.__setattr__(self, "DIFFERENTIABLE", self.foreign.DIFFERENTIABLE)
+        native = self.foreign.BACKEND != "reference"
+        differentiable = self.foreign.DIFFERENTIABLE or (
+            native and bool(self._foreign_held_fixed())
+        )
+        object.__setattr__(self, "DIFFERENTIABLE", differentiable)
+
+    def _foreign_held_fixed(self) -> tuple[ForeignFunction, ...]:
+        """:attr:`foreign`, where no free parameter reaches it (W8.20).
+
+        Read by :func:`~ampere.core.foreign.underivable_functions`. A merge cannot
+        free a fixed parameter (a tie or a population over one is refused), so the
+        model's own declaration answers for the problem's.
+        """
+        return () if any(map(self._varies, self.foreign.arguments)) else (self.foreign,)
+
+    def _varies(self, name: str) -> bool:
+        if name not in self.parameters:  # demoted to a buffer
+            return False
+        parameter = self.parameters[name]
+        if isinstance(parameter.prior, Derived):
+            return any(map(self._varies, parameter.prior.references))
+        return not parameter.is_fixed
 
     @property
     def ops(self) -> ArrayOps:

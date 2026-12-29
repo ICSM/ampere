@@ -49,6 +49,19 @@ Unreleased
   difference is not finite, stops the run with an error naming the parameter,
   and one that leaves the routine's output bit-identical (float32 internals, a
   table) warns. See :doc:`advanced`.
+* **It is found wherever you hold it.** A ``ForeignFunction`` on an instrument
+  step, on a noise model or in a helper object is recorded with the run and
+  enters the hashes a cached artefact is keyed on, and one with no ``jacobian=``
+  makes NUTS and VI refuse the problem before they start, naming it. Where all
+  its arguments are held fixed, say ``fixed_arguments=True`` (a
+  ``ForeignModel`` works it out, on its own or as a part of another model); a call
+  that breaks the promise stops the run, one that cannot be checked (from a helper
+  you compiled yourself, from a function whose trace jax keeps, or from another
+  thread) is refused before it starts, and a
+  grid that keeps changing warns. ``VIEngine`` and ``BlackjaxEngine`` now check a
+  ``density=`` of yours at the reference values, as ``NUTSEngine`` did.
+  Setting ``DIFFERENTIABLE = True`` by hand no longer does. A place that AMPERE
+  could not look into is named in a warning when the problem is composed.
 * **Photometry has a front door,** ``ampere.photometry``.
   :func:`~ampere.photometry.read_photometry` reads a table of fluxes (CSV,
   VOTable or astropy ``Table``), or VizieR's photometry for a target, into a

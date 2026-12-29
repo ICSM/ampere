@@ -125,12 +125,13 @@ import numpy as np
 
 from ampere.core.dataset import Evaluation, FittingProblem, part_name
 from ampere.core.exceptions import LoweringError
-from ampere.core.simulate import Executor
+from ampere.core.foreign import CallNotHeldError, HeldArguments, one_reference_evaluation
 from ampere.core.realisation import (
     log_likelihood_terms_of,
     realise,
     registered_realisations,
 )
+from ampere.core.simulate import Executor
 from ampere.results import Optimum, emit
 from ampere.results.exceptions import ResultsError
 from ampere.results.optimum import aligned
@@ -286,7 +287,7 @@ class _EvaluationCache:
         if problem.backend not in registered_realisations():
             return
         try:
-            realisation = realise(problem)
+            realisation = realise(problem, gradient=False)
         except LoweringError:
             return
         terms = log_likelihood_terms_of(realisation)
@@ -1168,12 +1169,100 @@ def _refuse_foreign_parts(engine: str, problem: FittingProblem) -> None:
     )
 
 
+def _has_gradient(problem: FittingProblem) -> bool:
+    """Whether a gradient reaches every part of *problem*, as it stands now (W8.20).
+
+    ``problem.differentiable`` is settled at composition. A piece may build its
+    routine at the first evaluation, or be given one later, so the walk is made
+    again here, unless ``capabilities=`` was passed and overrules it.
+    """
+    return problem.differentiable and (
+        problem.capabilities_given or not problem.underivable_functions
+    )
+
+
+def _native_point(problem: FittingProblem, point: np.ndarray) -> Any:
+    """*point* as the array that a run on *problem*'s backend passes to a density."""
+    if problem.backend == "torch":
+        import torch  # pyrefly: ignore[missing-import]
+
+        return torch.as_tensor(point, dtype=torch.float64)
+    if problem.backend == "jax":
+        import jax  # pyrefly: ignore[missing-import]
+
+        return jax.numpy.asarray(point)
+    return point
+
+
+@one_reference_evaluation()
+def _supplied_density(
+    engine: str, problem: FittingProblem, density: Callable[[Any], Any]
+) -> Callable[[Any], Any]:
+    """A caller's own *density*, checked at the reference values and held to its arguments there.
+
+    **The check** is the cheapest necessary condition that *density* is this problem's.
+    Not a proof — they are two implementations of one quantity, and only
+    the conformance and backend suites compare them properly. But a driver
+    handed the *wrong* problem's density would sample a healthy-looking
+    posterior of something else entirely, and one point costs nothing.
+
+    **The hold** is what a realised density has (W8.20): see
+    :class:`ampere.core.foreign.HeldArguments`. It is there although the problem
+    shows no foreign function, since the walk may not see one, and not where the problem
+    was given its ``capabilities=`` by hand.
+    """
+    held: HeldArguments | None = None
+    if problem.gradient_on_trust:
+        held = HeldArguments(problem.functions_held_fixed)
+        density = held.hold(density)
+    reference = problem.unconstrain(problem.reference_values)
+    expected = problem.log_prob_unconstrained(reference)
+    point = _native_point(problem, reference)
+
+    def evaluate() -> float:
+        # ``float()``, not ``float(np.asarray(...))``: a CUDA tensor has no
+        # ``__array__`` (W6.18, as in ampere.core.realisation's self-check).
+        return float(density(point))
+
+    try:
+        got = evaluate() if held is None else held.at_reference(evaluate)
+    except CallNotHeldError as error:
+        raise EngineError(f"{engine} cannot use the supplied density: {error}") from error
+    except Exception as error:  # the lowering refusing is not this driver's to interpret
+        raise EngineError(
+            f"{engine} could not evaluate the supplied density at the problem's reference "
+            f"values: {error}. It must be a callable of the unconstrained free vector "
+            f"(length {problem.free_size}) returning a scalar."
+        ) from error
+    if not math.isclose(got, expected, rel_tol=1e-6, abs_tol=1e-6):
+        raise EngineError(
+            f"{engine} was given a density that disagrees with the problem it was given: "
+            f"at the problem's reference values the lowered density is {got!r} and "
+            f"FittingProblem.log_prob_unconstrained is {expected!r}. The two are meant to be "
+            f"the same quantity computed twice; sampling the first and recording the second "
+            f"would produce a run that looks healthy and describes a different posterior."
+        )
+    return density
+
+
 def _non_differentiable_parts(problem: FittingProblem) -> str:
-    """The pieces declaring ``DIFFERENTIABLE = False``, for a refusal to name (W8.0)."""
+    """What takes the gradient away, for a refusal to name (W8.0).
+
+    The pieces declaring ``DIFFERENTIABLE = False``, and every host callable with
+    no derivative by where it is held (W8.20), with the remedies.
+    """
     parts = (*problem.models.values(), *problem.datasets.capability_parts)
     named = sorted(
         {part_name(part) for part in parts if not getattr(part, "DIFFERENTIABLE", False)}
     )
+    routines = [f"{path} = {held!r}" for path, held in problem.underivable_functions.items()]
+    if routines:
+        named.append(
+            f"the host callable(s) no gradient passes through: {'; '.join(routines)} — wrap each "
+            f"with this backend's ForeignFunction or ForeignModel and pass jacobian=, or, where "
+            f"every argument is held fixed, say so: fixed_arguments=True on a ForeignFunction, "
+            f"fixed=True on every Parameter of a ForeignModel"
+        )
     return ", ".join(named) or "none by their own flags; capabilities= was passed explicitly"
 
 

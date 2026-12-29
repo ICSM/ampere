@@ -207,9 +207,40 @@ Inside a :class:`~ampere.core.PortableModel`, ``self.FOREIGN`` is the wrapper fo
             return column(context) * self.opacity(grid, context) * planck(grid, context)
 
 The ``self.DIFFERENTIABLE`` line says that the model has a gradient when its routine does.
-If you forget it, assigning a routine with no ``jacobian=`` to the model already sets the flag to ``False``, so NUTS and VI still refuse the model by name.
-That works for a direct attribute only: for a routine inside a list or a helper object, on an instrument step or on a noise model, set the flag yourself.
-If all of the routine's arguments are held fixed no Jacobian is needed, and you can set the flag to ``True`` after assigning it.
+If you forget it nothing goes wrong: when the problem is composed, AMPERE looks for routines with no ``jacobian=`` in every model, instrument step and noise model and in the objects they hold, and NUTS and VI refuse the problem, naming the routine and where it is.
+
+**When the routine's arguments are all held fixed** no Jacobian is needed.
+A ``ForeignModel`` whose parameters are all fixed works that out for itself.
+If it is a part of another model, NUTS and VI also check that the outer model always passes it the same values, and stop, naming the argument, if it does not; emcee, dynesty and the other gradient-free engines do not need this and do not check it.
+They can only check a call that your model makes directly.
+NUTS and VI refuse the problem, when you build the engine, if they find the routine called in one of these ways:
+
+* from a helper that you compiled yourself with ``jax.jit``: leave it uncompiled, since AMPERE compiles the whole density;
+* on jax, from a function whose trace jax keeps although you compiled nothing, which is one wrapped in ``jax.checkpoint``, the body of a ``lax.scan`` or a branch of a ``lax.cond``, if you store it or define it at module level: write it as a lambda or a function inside ``_flux``;
+* from another thread: call it on the thread that runs your model;
+* by another fit that is running in another thread while you build the engine: build the engine first.
+
+Or wrap the routine with ``fixed_arguments=True`` as below, which works in all of them.
+If you use a compiled helper in an instrument step, the order of the fits matters as well: NUTS after emcee may be refused where NUTS before emcee runs.
+
+This is found at the problem's reference values only.
+A call of that kind that is made only elsewhere in the parameter space is not found, and its gradient would be wrong without an error; a stored ``lax.cond`` branch that is not taken at the reference values is enough for that.
+A call in another process is not found either: AMPERE warns that the routine was not called.
+
+If you apply one routine to several constants, use ``vmap`` over them; ``lax.scan``, ``lax.map`` and a Python ``if`` that reorders the calls are refused.
+Anywhere else, say so where you wrap the routine::
+
+    self.opacity = self.FOREIGN(grain_opacity, ["log_size"], fixed_arguments=True)
+
+AMPERE checks it as the fit runs: a call with other arguments than the first one's stops the run, naming the argument.
+For a second fit at another fixed value, wrap the routine again.
+
+.. warning::
+
+   ``fixed_arguments=True`` says nothing about the *grid*.
+   If your code shifts the grid by a fitted parameter, such as a redshift, and cuts it from the graph on the way (``detach``, ``stop_gradient``, or a copy into numpy), the gradient of that parameter is wrong and no error says so.
+   AMPERE warns once when such a routine has been called on more than 64 different grids.
+   Pass the parameter to the routine as an argument, with a ``jacobian=``, and shift the grid inside it.
 
 ``examples/foreign_opacity/`` is that model in full: a grain-size quadrature with a Fortran calling convention, its ``ctypes`` wrapper, one-line twins on both backends and a NUTS fit.
 
@@ -224,10 +255,13 @@ A routine that returns NaN or infinity without raising is treated as having fail
 **What the run records.** The routine's qualified name and a hash of its Python source, in ``ampere_foreign_callables``, and both enter the model hash a cached artefact is keyed on.
 A hash of a wrapper cannot see the compiled library behind it, so say which version it is with ``version=``.
 
-**This covers a routine held by the model itself**, as ``self.opacity`` is above, or in a list or dictionary the model holds.
-A routine inside an instrument step, a noise model or a helper object is *not* recorded: swapping it changes the fit and no hash, and ``version=`` does not help there.
-Hold the routine on the model.
-On a step or a noise model, where you cannot, register a number that you change with the routine, ``self.register_buffer("routine_version", 2.0)``, which the hashes do include.
+**It is found wherever you hold it**: on a model, an instrument step or a noise model, in a list or a dictionary, or in a helper object any of them holds.
+The record says where, as ``instrument.gain.helper.routine`` under the dataset's label.
+What is *not* found is a ``ForeignFunction`` that you build afresh inside a method, keep in a dictionary or an object at the top of a module (``ROUTINES["grain"]``) or in a ``pandas`` table, reach through another module's function, get from a mapping that makes its values on request, or attach to an array or a tensor, and a routine that you call without wrapping it.
+Swapping one of those changes the fit and no hash, and ``version=`` does not help there.
+When you compose the problem AMPERE warns, naming the place, about an object that it cannot look into, about a dictionary whose keys are objects of your own class (it then cannot record which key goes with which routine), and about a routine that belongs to another piece and is reached only through an object that points back to this one, such as a project that lists all your steps.
+It cannot warn about the cases in the list above, because nothing shows it that something was missed.
+Hold the wrapped routine on the piece that calls it, wrapped once for each place that uses it; if you cannot, register a number that you change with the routine, ``self.register_buffer("routine_version", 2.0)``, which the hashes do include.
 
 
 Very slow models

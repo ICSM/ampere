@@ -1171,7 +1171,7 @@ began, not what problem it was over — but the schema constant is, so
 
 **One conditional attribute, and the constant does not move** *(Added W8.0,
 2026-12-24; decision-log row "A host callable on the native path")*.
-**`ampere_foreign_callables`** is written only when a model holds a
+**`ampere_foreign_callables`** is written only when the problem holds a
 `ForeignFunction` (`lowering.md` §8.1): canonical JSON, per model label and
 attribute, of the callable's qualified name, source hash and `version=`, its
 declared arguments, shape and dtype, and where its derivative comes from. The
@@ -1179,6 +1179,49 @@ same record joins that model's fingerprint, so an edited routine moves
 `ampere_model_hash` and `ampere_problem_hash`. No run an earlier ampere could
 make carries one, so nothing that exists changes, as with
 `ampere_foreign_parts`.
+
+*(Amended W8.20, 2026-12-27; decision-log row "A foreign function, wherever it is
+held")* The record covers every `ForeignFunction` the problem holds and not only
+the models': its first key is the top-level component (a model, a dataset or a
+joint noise group) and its second the path within it, as
+`{"sed": {"instrument.gain.helper.routine": {...}}}`. A dataset's enter
+`dataset_fingerprint` under a `foreign` key and a joint group's enter
+`problem_fingerprint` and `model_hash_fingerprint` under `joint_foreign`, each
+present only where there is one, and `"fixed_arguments": true` appears in a
+function's own record only where declared. `PROVENANCE_SCHEMA_VERSION` therefore
+stays 12: the hashes of a problem with no foreign function, and of one whose
+models hold theirs directly and nowhere else, are byte for byte what they were
+(`tests/results/test_foreign_provenance.py` pins values computed before the
+change, and W8.0's own recipe for the models). **Whatever W8.0 recorded is recorded
+as W8.0 did**: an attribute of a model, and the items of a list, tuple or mapping
+that is one, each named by `str` of its key, whatever the type of the key and
+whoever wrote the mapping. The one exception had no hash to keep: a key whose text
+held a memory address, or listed a set of text, was a new one in every process, and
+is now named by its class or in a fixed order.
+
+The hashes that move are those of a problem with a function that **W8.0 did not
+record**, which is the correction, and no release has written any of them:
+
+- one in a step, a likelihood, a joint noise group or a helper object;
+- in a model, one in a `deque`, a set, a `UserList` or a list within a list; in a
+  class attribute; in a method's closure; or one that a method names as a module
+  global, where the model does not also hold that same function directly;
+- in a model, the first of two whose names read the same, as in `{"1": f, 1: g}`, or
+  `{"b": f}` as `held` beside an attribute called `held.b`: W8.0 kept the second only.
+  Both are recorded now, and the second still has the plain name, so such a mapping
+  written in the other order has another hash, as it had.
+
+In those new holdings two keys that read the same are told apart by their type, and a
+key with no lasting text (an object of the user's own class) is named by its class,
+with a warning that the pairing of key and function is not recorded.
+`lowering.md` §8.1 tabulates what is seen and what is not.
+
+**A record with a function in it is not always portable between Python versions.**
+The source hash is of whatever Python source the callable has, and that of a bare
+`ctypes` handle is a class inside Python's own `ctypes` module, which 3.12 and 3.13
+write differently: such a problem has one hash on 3.12 and another on 3.13 and
+3.14, and an artefact cached under the one is not found under the other. This is so
+since W8.0. A Python function round the handle, with a `version=`, does not have it.
 
 **The start's kind, and the constant is now 11** *(Amended W7.12,
 2026-10-07; decision-log row "The ensembles' default start")*. Since W7.12

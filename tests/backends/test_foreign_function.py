@@ -279,8 +279,9 @@ def test_a_model_holding_a_routine_without_a_jacobian_is_not_differentiable(
         with pytest.raises(EngineError, match="Holder"):
             engine(forgotten)
     assert _held(native, jacobian="finite-difference", step=1e-6).differentiable is True
-    # Its arguments may all be held fixed: what the author then states is believed.
-    assert _held(native, stated=True).differentiable is True
+    # Its arguments may all be held fixed: that is declared, and not by the flag.
+    assert _held(native, stated=True).differentiable is False
+    assert _held(native, fixed_arguments=True).differentiable is True
 
 
 def table(grid: Any, norm: float) -> Any:

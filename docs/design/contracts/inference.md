@@ -1367,6 +1367,31 @@ Phase 2's backends override these on their own `Model` and `Transformation`
 subclasses; the `Capable` protocol remains the statement of the surface for
 anything duck-typed into `capability_parts`.
 
+*(Amended W8.20.)* One claim is checked rather than believed: a piece holding a
+`ForeignFunction` that no gradient passes through is not `differentiable`,
+whatever its flag says, and `FittingProblem` asks the same of the families and
+joint noise groups, which are not capability parts. `lowering.md` §8.1 is the
+rule; `capabilities=` still overrides it, as it does every flag. The gradient
+engines ask again when they are built, for a function that a piece created or was
+given after the problem was composed, and refuse it by name in the same words. A
+`ForeignModel` inside another piece is accepted when its own parameters are all
+fixed. What that piece passes it is then checked while a gradient is asked for and not
+otherwise: `realise(problem)`, and a gradient engine given a density of the caller's
+own, hold each such call to the arguments it had at the first evaluation, the one at
+the reference values, and a later one that differs raises, naming the argument. The
+check belongs to that realisation or engine. A call made outside that evaluation cannot
+be held: one in a helper, or a whole supplied density, that was compiled with `jit` and
+traced beforehand, one in a function whose trace jax keeps by itself (a stored `lax.scan`
+body, say), or one from another thread or process. If the evaluation at the reference values
+makes one, `realise` raises `LoweringError` and the engine `EngineError`, naming the
+function and the ways out; a function accepted on this ground that it does not call at
+all is warned about. One that is called so only at other values is not detected
+(`lowering.md` §8.1). `NUTSEngine`, `VIEngine` and `BlackjaxEngine` therefore all evaluate
+a supplied `density=` at the reference values when they are built, and refuse one that
+disagrees with the problem. The gradient-free engines and the native
+simulation call `realise(problem, gradient=False)`, and neither they nor `log_prob`
+are held to anything. `capabilities=` given by hand turns it off.
+
 ### Non-native parts in a native problem
 
 *(Added by W3.8, ruled by Peter 2026-09-08 on W2.4 slice 3's carried finding —
@@ -1570,7 +1595,7 @@ problem; the numpy path of §10 remains the definition of the quantity.
   A backend registers at import: importing `ampere.backends.jax` is the
   user's opt-in to jax, and it is also the moment the jax realisation
   becomes reachable.
-- `realise(problem) -> Realisation` — dispatches on `problem.backend` and
+- `realise(problem, *, gradient=True) -> Realisation` — dispatches on `problem.backend` and
   **checks the result on use**: it names the same backend, its `free_size`
   is the problem's, and it agrees with `problem.log_prob_unconstrained` at
   the problem's reference values. A backend with nothing registered (the
