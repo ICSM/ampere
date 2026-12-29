@@ -32,6 +32,7 @@ from ampere.core import (
     realise,
     registered_realisations,
 )
+from ampere.core.scale_mixture import largest_step
 
 from .backends.reference import ReferenceBackend
 from .composition import COORDINATE_UNIT, FLUX_UNIT
@@ -207,24 +208,26 @@ class TestTheDensity:
         with pytest.raises(LikelihoodError, match="with 2 blocks cannot be summed with"):
             noise + gp
 
+    @pytest.mark.filterwarnings("ignore:.*quadrature_step=.* is coarser:UserWarning")
     def test_a_given_quadrature_spacing_is_the_same_on_every_backend(
         self, backend: ConformanceBackend, tolerances: Tolerances
     ) -> None:
         """One coarse enough to change the value changes it alike."""
         estimated = {"family": "student_t", "n_realisations": REALISATIONS}
+        coarse = {"quadrature_step": largest_step(0.5 * REALISATIONS, 0.99e-6)}
         values = [
             score(
                 other.fixed_covariance_noise(given(COVARIANCE), **estimated, **step),
                 *pair(sigma=SIGMA),
             )
             for other, step in (
-                (backend, {"quadrature_step": 0.6}),
-                (ReferenceBackend(), {"quadrature_step": 0.6}),
+                (backend, coarse),
+                (ReferenceBackend(), coarse),
                 (backend, {}),
             )
         ]
         assert values[0] == pytest.approx(values[1], abs=tolerances.exact)
-        assert abs(values[0] - values[2]) > 1e-6
+        assert abs(values[0] - values[2]) > 1e-9
 
     def test_a_masked_sample_struck_from_the_matrix_is_excised(
         self, backend: ConformanceBackend, tolerances: Tolerances

@@ -82,6 +82,7 @@ from ampere.core import JointGaussianProcessNoise as _CoreJointGaussianProcessNo
 from ampere.core import IndependentNoise as _CoreIndependentNoise
 from ampere.core import DTYPE, FunctionSamples, GPSolver, Kernel, LikelihoodError, NoiseModel
 from ampere.core.fixed_covariance import FixedCovarianceSolver as _CoreFixedCovarianceSolver
+from ampere.core.fixed_covariance import single_precision_refused
 
 from ._config import BACKEND, DEFAULT_DEVICE, DEFAULT_DTYPE, as_tensor, place, to_numpy
 from . import _mixture
@@ -540,6 +541,8 @@ class FixedCovarianceSolver(_CoreFixedCovarianceSolver):
             size = term.index.size
             block = residual[torch.as_tensor(term.index, device=residual.device)]
             if term.rule is not None:
+                if residual.dtype != torch.float64:
+                    raise single_precision_refused(f"a torch problem in {residual.dtype}")
                 z = as_tensor(term.whitener, **where) @ block
                 total = total + term.log_normaliser
                 total = total + _mixture.diagonal_log_density(
@@ -619,6 +622,15 @@ class FixedCovarianceNoise(_CoreFixedCovarianceNoise):
             order=order,
         )
         place(self, dtype, device)
+
+    def solver_for(
+        self, observed: FunctionSamples, retain: np.ndarray
+    ) -> _CoreFixedCovarianceSolver:
+        """As the core's; an estimated matrix beside uncertainties needs float64."""
+        solver = super().solver_for(observed, retain)
+        if self.dtype != torch.float64 and any(term.rule is not None for term in solver.terms):
+            raise single_precision_refused(f"a FixedCovarianceNoise in {self.dtype}")
+        return solver
 
 
 # ---------------------------------------------------------------------------

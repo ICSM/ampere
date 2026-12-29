@@ -48,9 +48,12 @@ from .likelihood import (
 from .results_schema import SORT_ORDER, FunctionSamples
 from .scale_mixture import (
     NODES_MAX,
+    TOLERANCE,
     MixtureNodes,
     MixtureRule,
+    error_bound,
     evaluate,
+    largest_step,
     mixture_rule,
     threshold,
 )
@@ -73,10 +76,11 @@ _ROUNDING = 1e-10
 
 _LOG_2PI = math.log(2.0 * math.pi)
 
-#: The estimated loss, in nats, above which a log-density limited by float64
-#: rather than by the quadrature is warned about. The estimate is an upper bound
-#: and runs some tens of times above the loss itself.
-_LOSS_WARNED = 1e-5
+#: The largest proved bound on the relative error that a given ``quadrature_step``
+#: may have. It moves a log-density by at most a millionth of a nat, far below what
+#: a posterior or an evidence can show; past it the error grows by orders of
+#: magnitude for a few per cent of the spacing, and nothing else would say so.
+_COARSEST_BOUND = 1e-6
 
 #: The kernel slot of a sum with no Gaussian process in it: zero covariance.
 #: :class:`FixedCovarianceSolver` never evaluates it; it is there because a
@@ -146,31 +150,78 @@ def _factor(matrix: np.ndarray) -> np.ndarray:
         return vectors * np.sqrt(np.clip(values, 0.0, None))
 
 
-def _decompose(lower: np.ndarray, scale: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """``(e, V^T R^-1)`` of :mod:`ampere.core.scale_mixture`, from ``R = lower`` and ``T``."""
+def _decompose(
+    lower: np.ndarray, scale: np.ndarray, rank: int, warned: list[str]
+) -> tuple[np.ndarray, np.ndarray]:
+    """``(e, V^T R^-1)`` of :mod:`ampere.core.scale_mixture`, from ``R = lower`` and ``T``.
+
+    Says so, once per noise component, when a direction ``T`` has was lost.
+    """
     inverse = scipy.linalg.solve_triangular(lower, np.eye(len(lower)), lower=True)
     half = scipy.linalg.solve_triangular(lower, scale, lower=True)
     reduced = scipy.linalg.solve_triangular(lower, half.T, lower=True)
     eigenvalues, vectors = np.linalg.eigh(0.5 * (reduced + reduced.T))
-    return np.asarray(threshold(np, eigenvalues)), vectors.T @ inverse
+    kept = np.asarray(threshold(np, eigenvalues, rank))
+    if np.count_nonzero(kept) < rank:
+        _warn_of_loss(len(lower), warned)
+    return kept, vectors.T @ inverse
 
 
 def _rank(scale: np.ndarray) -> int:
-    """How many directions a covariance says anything about."""
-    values = np.linalg.eigvalsh(scale)
+    """How many directions a covariance has, each sample measured in its own standard deviation.
+
+    As a correlation matrix, so that a sample whose variance is far below its
+    neighbours' counts; one with a variance of zero does not.
+    """
+    deviation = np.sqrt(np.diag(scale))
+    present = deviation > 0.0
+    if not np.any(present):
+        return 0
+    deviation = deviation[present]
+    values = np.linalg.eigvalsh((scale[np.ix_(present, present)] / deviation).T / deviation)
     return int(np.count_nonzero(values > values.size * np.finfo(DTYPE).eps * values[-1]))
 
 
-def _rule(size: int, n_realisations: int, step: float | None) -> MixtureRule:
+def _rule(size: int, n_realisations: int, step: float | None, rank: int) -> MixtureRule:
     """The lattice of a block of *size* samples, with a refused spacing named."""
     try:
-        return mixture_rule(_degrees(size, n_realisations), size, step)
+        return mixture_rule(_degrees(size, n_realisations), size, step, rank)
     except ValueError as error:
         raise LikelihoodError(
             f"FixedCovarianceNoise's quadrature_step cannot be used for a block of {size} "
             f"samples and {n_realisations} realisations: {error}. Leave quadrature_step out "
             f"and it is derived."
         ) from error
+
+
+def _check_step(step: float, n_realisations: int) -> None:
+    """Refuse a spacing with too poor a guarantee, and warn of one poorer than the default.
+
+    ``(nu + p) / 2`` is half the realisations whatever a block's size or mask, so the
+    bound is known at construction.
+    """
+    shape = 0.5 * n_realisations
+    derived = largest_step(shape)
+    if step <= derived:
+        return
+    bound = error_bound(step, shape)
+    advice = (
+        f"The derived spacing for {n_realisations} realisations is {derived:.3g}, with a bound of "
+        f"{TOLERANCE:.0e}; leave quadrature_step out to use it."
+    )
+    if bound > _COARSEST_BOUND:
+        raise LikelihoodError(
+            f"FixedCovarianceNoise's quadrature_step={step:.3g} is too coarse: it bounds the "
+            f"relative error of the density by nothing better than {bound:.2g}, and the most "
+            f"accepted is {_COARSEST_BOUND:.0e} ({largest_step(shape, _COARSEST_BOUND):.3g} "
+            f"here). {advice}"
+        )
+    warnings.warn(
+        f"ampere.FixedCovarianceNoise: quadrature_step={step:.3g} is coarser than the derived "
+        f"spacing, and the density's relative error is now bounded by {bound:.2g} only. {advice}",
+        UserWarning,
+        stacklevel=3,
+    )
 
 
 def _degrees(size: int, n_realisations: int) -> float:
@@ -200,37 +251,6 @@ def _mixture_loo(nodes: MixtureNodes, whitener: np.ndarray) -> np.ndarray:
     return -(peak + np.log(np.sum(np.exp(terms - peak), axis=0)))
 
 
-def _float64_loss(
-    rule: MixtureRule, eigenvalues: np.ndarray, z: np.ndarray, nodes: MixtureNodes, rank: int
-) -> float:
-    """An upper estimate, in nats, of what float64 costs this log-density.
-
-    The quadrature's own error is far below; this is the decomposition's. Two
-    things are lost when the estimated covariance is tiny beside the other terms
-    in some direction. An eigenvalue under ``N`` machine epsilons is set to zero,
-    and with it goes the Student-t's tail there: bounded by the largest tail it
-    could have had. One above it is known to that absolute accuracy only: the
-    first-order effect, from the derivative with respect to the decomposed matrix.
-    """
-    size = eigenvalues.size
-    floor = size * float(np.finfo(DTYPE).eps)
-    reach = np.sum(nodes.b**2, axis=1) + np.max(nodes.precision, axis=1)
-    moved = 0.5 * floor * np.abs(nodes.inverse_scale - 1.0) * reach
-    loss = float(np.sum(nodes.weights * np.minimum(moved, 1.0)))
-    zeroed = eigenvalues == 0.0
-    lost = int(np.count_nonzero(zeroed)) - (size - rank)
-    if lost > 0:
-        nu = rule.degrees
-        square = np.sort(z[zeroed] ** 2)[-lost:]
-        tail = (
-            _log_gamma_ratio(0.5 * nu, 0.5)
-            - 0.5 * math.log(nu * math.pi * floor)
-            - 0.5 * (nu + 1.0) * np.log1p(square / (nu * floor))
-        )
-        loss += float(np.sum(np.logaddexp(0.0, tail + 0.5 * (square + _LOG_2PI))))
-    return loss
-
-
 def _warn_of_cut(nodes: MixtureNodes, rule: MixtureRule, warned: list[str]) -> None:
     """Say so, once per noise component, when a lattice was cut short."""
     if not nodes.cut or "cut" in warned:
@@ -239,32 +259,43 @@ def _warn_of_cut(nodes: MixtureNodes, rule: MixtureRule, warned: list[str]) -> N
     warnings.warn(
         f"ampere.FixedCovarianceNoise: the residual is so large, for a covariance estimated with "
         f"{rule.degrees:.3g} degrees of freedom, that the Student-t's quadrature would need more "
-        f"than {NODES_MAX} nodes. It was cut there, and this log-density is a lower bound. A "
-        f"starting point nearer the data avoids it; so does family='gaussian', which that many "
-        f"realisations justify. Reported once for this noise model.",
+        f"than {NODES_MAX} nodes. It was cut there, and this log-density is too low, "
+        f"possibly by a large factor. A starting point nearer the data avoids it; so does "
+        f"family='gaussian', which that many realisations justify. Reported "
+        f"once for this noise model.",
         UserWarning,
         stacklevel=4,
     )
 
 
-def _warn_of_loss(loss: float, warned: list[str]) -> None:
-    """Say so, once per noise component, when float64 has lost part of a density."""
-    if not loss > _LOSS_WARNED or "loss" in warned:
+def _warn_of_loss(size: int, warned: list[str]) -> None:
+    """Say so, once per noise component, when float64 has lost part of an estimated covariance."""
+    if "loss" in warned:
         return
     warned.append("loss")
     warnings.warn(
-        f"ampere.FixedCovarianceNoise: in some direction the estimated covariance is so much "
-        f"smaller than the other noise terms (the Gaussian process, the uncertainties) that "
-        f"float64 cannot follow its Student-t tail, and the residual there is an outlier for "
-        f"which that tail matters. A covariance below about 2e-16 times the number of samples "
-        f"of the rest is treated as zero, which leaves the outlier with a Gaussian's tail. This "
-        f"log-density may be wrong by up to about {loss:.2g} nats. Check that the matrix is in "
-        f"the right unit and that the kernel's amplitude prior stops at the scale of the data; "
-        f"if both are right, mask the outlier, or leave the matrix out, since it adds nothing "
-        f"measurable beside the rest. Reported once for this noise model, at the first "
-        f"evaluation affected.",
+        f"ampere.FixedCovarianceNoise: relative to the other noise terms (the uncertainties, the "
+        f"Gaussian process), the estimated covariance is more than "
+        f"{1.0 / (size * np.finfo(DTYPE).eps):.0e} times smaller in one direction than in "
+        f"another. float64 cannot resolve the smaller one, which is treated as zero: a residual "
+        f"there meets a Gaussian's tail instead of a Student-t's, and an outlier there makes the "
+        f"log-density too low, by up to hundreds of nats at 20 sigma. If some samples have a "
+        f"covariance that is negligible beside their uncertainties, set their rows and columns "
+        f"of the matrix to zero, which says so exactly; otherwise check their units, and that "
+        f"the kernel's amplitude prior stops at the scale of the data. Reported once for this "
+        f"noise model.",
         UserWarning,
         stacklevel=4,
+    )
+
+
+def single_precision_refused(what: str) -> LikelihoodError:
+    """The refusal of a backend asked for the quadrature in less than float64 (**W8.28**)."""
+    return LikelihoodError(
+        f"{what} cannot score an estimated covariance, FixedCovarianceNoise(family='student_t'), "
+        f"beside other noise terms: the quadrature needs float64. Its eigenvalues are resolved to "
+        f"some 1e-7 of the largest in float32, so a direction in which the matrix is fainter than "
+        f"that would be given a Student-t's tail of rounding's size, silently. Use float64."
     )
 
 
@@ -389,7 +420,6 @@ class FixedCovarianceSolver(GPSolver):
         self._quadrature_step = quadrature_step
         #: Shared with the noise component, so that a loss is reported once.
         self._warned = [] if warned is None else warned
-        self._ranks: dict[int, int] = {}
         self.terms: tuple[CovarianceTerm, ...] = tuple(
             self._term(index, matrix, factor) for index, matrix, factor in self._blocks
         )
@@ -420,14 +450,15 @@ class FixedCovarianceSolver(GPSolver):
         normaliser = -float(np.sum(np.log(np.diag(lower))))
         if degrees is not None and independent:
             assert self._n_realisations is not None  # degrees come from it
-            eigenvalues, whitener = _decompose(lower, scale)
+            rank = _rank(scale)
+            eigenvalues, whitener = _decompose(lower, scale, rank, self._warned)
             return CovarianceTerm(
                 index,
                 whitener,
                 normaliser - 0.5 * size * _LOG_2PI,
                 degrees,
                 eigenvalues,
-                _rule(size, self._n_realisations, self._quadrature_step),
+                _rule(size, self._n_realisations, self._quadrature_step, rank),
             )
         if degrees is None:
             normaliser -= 0.5 * size * _LOG_2PI
@@ -439,19 +470,12 @@ class FixedCovarianceSolver(GPSolver):
         return CovarianceTerm(index, whitener, normaliser, degrees)
 
     def _nodes(self, position: int, block: np.ndarray) -> MixtureNodes:
-        """The quadrature of one block, with float64's own loss reported."""
+        """The quadrature of one block."""
         term = self.terms[position]
         assert term.rule is not None and term.eigenvalues is not None  # the caller has checked
         z = term.whitener @ block
         nodes = evaluate(term.rule, term.eigenvalues, z)
         _warn_of_cut(nodes, term.rule, self._warned)
-        if not nodes.cut and "loss" not in self._warned:
-            if position not in self._ranks:
-                self._ranks[position] = _rank(self._blocks[position][1])
-            _warn_of_loss(
-                _float64_loss(term.rule, term.eigenvalues, z, nodes, self._ranks[position]),
-                self._warned,
-            )
         return nodes
 
     def _check_variance(self, variance: np.ndarray) -> None:
@@ -589,8 +613,6 @@ class EstimatedCovariance:
     factor: np.ndarray
     n_realisations: int
     rule: MixtureRule
-    #: How many directions ``T`` says anything about.
-    rank: int
     #: What the noise component has already warned about; shared with it.
     warned: list[str]
 
@@ -659,14 +681,12 @@ class EstimatedCovarianceGP(GPSolver):
         """``(nodes, V^T R^-1, -log|R| - (N/2) log 2 pi)`` at one parameter vector."""
         estimate = self._estimate
         lower = self._lower(kernel, coordinates, variance, values)
-        eigenvalues, whitener = _decompose(lower, estimate.scale)
+        eigenvalues, whitener = _decompose(
+            lower, estimate.scale, estimate.rule.rank, estimate.warned
+        )
         z = whitener @ np.asarray(residual, dtype=DTYPE)
         nodes = evaluate(estimate.rule, eigenvalues, z)
         _warn_of_cut(nodes, estimate.rule, estimate.warned)
-        if not nodes.cut and "loss" not in estimate.warned:
-            _warn_of_loss(
-                _float64_loss(estimate.rule, eigenvalues, z, nodes, estimate.rank), estimate.warned
-            )
         normaliser = -float(np.sum(np.log(np.diag(lower)))) - 0.5 * z.size * _LOG_2PI
         return nodes, whitener, normaliser
 
@@ -850,9 +870,10 @@ class FixedCovarianceNoise(NoiseModel):
     distribution, which the degrees of freedom and the residual set, over the
     spacing. Half the derived spacing is twice the nodes and the same number to
     rounding. A wider one saves nodes and loses accuracy fast: at 1.4 times the
-    derived spacing the bound on the error can reach 1e-6. A spacing that
-    guarantees no digit at all is refused, and so is one so fine that the nodes
-    would number tens of thousands. Because a given spacing can change the
+    derived spacing the bound on the error can reach 1e-6. A spacing coarser than
+    the derived one warns, once, with its bound; one whose bound is above 1e-6 is
+    refused at construction, and so, when the samples are known, is one so fine
+    that more than 4096 nodes would cover the prior of the scale alone. Because a given spacing can change the
     log-density, it is part of the likelihood's spec and so of the run's hash;
     left at ``None`` it is absent from both.
 
@@ -917,6 +938,8 @@ class FixedCovarianceNoise(NoiseModel):
                     f"FixedCovarianceNoise's quadrature_step is a spacing in log(scale), a finite "
                     f"number above zero, or None to have it derived; got {quadrature_step!r}."
                 )
+            assert n_realisations is not None  # family='student_t' has one
+            _check_step(float(quadrature_step), int(n_realisations))
         blocks, unit = _as_blocks(matrix)
         factors = []
         for position, block in enumerate(blocks):
@@ -1231,8 +1254,7 @@ class FixedCovarianceNoise(NoiseModel):
                     scale=matrix * ((self._n_realisations - 1) / degrees),
                     factor=_factor(matrix),
                     n_realisations=self._n_realisations,
-                    rule=_rule(size, self._n_realisations, self._quadrature_step),
-                    rank=_rank(matrix),
+                    rule=_rule(size, self._n_realisations, self._quadrature_step, _rank(matrix)),
                     warned=self._warned_losses,
                 ),
             )

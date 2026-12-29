@@ -2333,6 +2333,34 @@ class GaussianProcessNoise(NoiseModel):
         """The :class:`~ampere.core.FixedCovarianceNoise` in this sum, if any (**W8.16**)."""
         return getattr(self, "_fixed_component", None)
 
+    def __add__(self, other: object) -> Any:
+        """Refused by name for any noise but a ``FixedCovarianceNoise``, which adds itself."""
+        from .fixed_covariance import FixedCovarianceNoise  # it imports this module
+
+        if not isinstance(other, NoiseModel) or isinstance(other, FixedCovarianceNoise):
+            return NotImplemented
+        if isinstance(other, GaussianProcessNoise):
+            advice = (
+                "Two independent processes are one whose kernel is the sum: "
+                "GaussianProcessNoise(Sum(first_kernel, second_kernel)), and add the "
+                "FixedCovarianceNoise, if there is one, to that."
+            )
+        elif isinstance(other, JointGaussianProcessNoise):
+            advice = (
+                "A process shared between datasets is the noise of a joint group, declared by "
+                "itself; its likelihood has no term for a second process or a fixed covariance."
+            )
+        else:
+            advice = (
+                "The observed container's own uncertainties are already in the sum; a scale or a "
+                "jitter on them is an argument of the GaussianProcessNoise."
+            )
+        raise LikelihoodError(
+            f"a {type(self).__name__} cannot be added to a {type(other).__name__}. {advice}"
+        )
+
+    __radd__ = __add__
+
     def with_fixed_covariance(self, component: FixedCovarianceNoise) -> Self:
         """A copy whose covariance is ``Σ + K(θ) + diag(sigma²)`` (**W8.16**).
 

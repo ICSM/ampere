@@ -193,6 +193,7 @@ from ampere.core.hsgp import (
     spectral_values,
 )
 from ampere.core.fixed_covariance import EstimatedCovarianceGP as _CoreEstimatedCovarianceGP
+from ampere.core.fixed_covariance import single_precision_refused
 from ampere.core.kernels import (
     _as_points,
     _check_finite,
@@ -619,12 +620,7 @@ class DenseGP(GPSolver):
     def with_estimated_covariance(self, estimate: Any) -> EstimatedCovarianceGP:
         """The exact marginal beside an estimated covariance, by quadrature (**W8.28**)."""
         if self.precision_name != "float64":
-            raise LikelihoodError(
-                f"DenseGP in {self.precision_name} cannot add an estimated covariance, "
-                f"FixedCovarianceNoise(family='student_t'): the quadrature's eigenvalues need "
-                f"float64, and in less a Student-t's tail is lost beside a Gaussian process a "
-                f"thousand times larger. Leave the solver in float64."
-            )
+            raise single_precision_refused(f"DenseGP in {self.precision_name}")
         return EstimatedCovarianceGP(self, estimate)
 
     def _kernel_matrix(

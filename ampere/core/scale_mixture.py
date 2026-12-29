@@ -74,7 +74,8 @@ _TRUNCATION = 17.0 * math.log(10.0)
 
 #: The most nodes one evaluation uses. Up to a million degrees of freedom any
 #: residual fits; at 1e8 one beyond some 1e4 sigma does not, and the lattice is
-#: then cut at its lower end, which leaves a lower bound on the density.
+#: then cut at its lower end, where such a residual's mass is: the log-density
+#: comes out too low, by as much as its own size.
 NODES_MAX = 2**14
 
 #: The most nodes a spacing given by the user may put across the prior alone.
@@ -126,6 +127,8 @@ class MixtureRule:
     degrees: float
     #: The number of samples ``N`` it was built for.
     size: int
+    #: How many directions ``T`` has; the rest of its eigenvalues are zero.
+    rank: int
     #: The spacing ``h`` in ``log(lambda)``.
     step: float
     #: The index of the uppermost node.
@@ -138,12 +141,15 @@ class MixtureRule:
     error_bound: float
 
 
-def mixture_rule(degrees: float, size: int, step: float | None = None) -> MixtureRule:
+def mixture_rule(
+    degrees: float, size: int, step: float | None = None, rank: int | None = None
+) -> MixtureRule:
     """The rule for *size* samples and *degrees* of freedom.
 
-    With *step* ``None`` the spacing is derived. A given one is used as it is;
-    ``ValueError`` when it guarantees not even one digit, or asks for more nodes
-    than any evaluation should have.
+    With *step* ``None`` the spacing is derived. A given one is used as it is, and
+    ``ValueError`` says that it asks for more nodes than any evaluation should have;
+    how coarse a one to accept is the caller's to decide, by :attr:`~MixtureRule.error_bound`.
+    *rank* is that of ``T``, full unless said otherwise.
     """
     nu = float(degrees)
     shape = 0.5 * (nu + size)
@@ -156,17 +162,12 @@ def mixture_rule(degrees: float, size: int, step: float | None = None) -> Mixtur
     # The posterior of lambda is stochastically below Gamma((nu + N)/2, nu/2).
     upper = _tail(_TRUNCATION / shape, 1.0) + math.log1p(size / nu)
     bound = error_bound(step, shape)
-    if bound >= 1.0:
-        raise ValueError(
-            f"a spacing of {step:.3g} bounds the relative error of the density by nothing "
-            f"better than {bound:.3g}, so not one digit is guaranteed; the derived spacing "
-            f"here is {derived:.3g}"
-        )
     if (upper - lower_tail) / step > _NODES_ACROSS_THE_PRIOR:
         raise ValueError(
             f"a spacing of {step:.3g} needs {(upper - lower_tail) / step:.3g} nodes for the "
-            f"smallest residual, against {(upper - lower_tail) / derived:.0f} at the derived "
-            f"spacing of {derived:.3g}, whose error is already below rounding"
+            f"smallest residual, where the limit "
+            f"is {_NODES_ACROSS_THE_PRIOR}; the derived spacing of {derived:.3g} needs "
+            f"{(upper - lower_tail) / derived:.0f}, and its error is already below rounding"
         )
     half = 0.5 * nu
     if half < 20.0:
@@ -178,6 +179,7 @@ def mixture_rule(degrees: float, size: int, step: float | None = None) -> Mixtur
     return MixtureRule(
         degrees=nu,
         size=int(size),
+        rank=int(size if rank is None else rank),
         step=float(step),
         last=math.ceil(upper / step),
         lower_tail=lower_tail,
@@ -222,14 +224,18 @@ def first_node(xp: Any, rule: MixtureRule, scaled: Any, whitened: Any) -> Any:
     return xp.maximum(index, (rule.last - NODES_MAX + 1) * xp.ones_like(index))
 
 
-def threshold(xp: Any, eigenvalues: Any) -> Any:
-    """*eigenvalues* of ``R^-1 T R^-T`` in ``[0, 1]``, with those that are rounding at zero.
+def threshold(xp: Any, eigenvalues: Any, rank: int) -> Any:
+    """Ascending *eigenvalues* of ``R^-1 T R^-T`` in ``[0, 1]``, rounding set to zero.
 
-    A direction ``T`` does not have must keep its Gaussian tail; an ``e`` of 1e-17
-    left by rounding would give it a Student-t's.
+    A direction ``T`` does not have must keep its Gaussian tail; what rounding leaves
+    there would give it a Student-t's. All but the *rank* largest are such, however
+    large the rounding of an ill-conditioned ``A + T`` makes them. One ``T`` does have
+    is known to ``N`` machine epsilons **of the largest**, and is lost below that.
     """
-    floor = eigenvalues.shape[-1] * _EPS
-    return xp.where(eigenvalues < floor, 0.0 * eigenvalues, xp.clip(eigenvalues, 0.0, 1.0))
+    count = eigenvalues.shape[-1]
+    position = xp.cumsum(xp.ones_like(eigenvalues), -1)
+    kept = (position > count - rank) & (eigenvalues > count * _EPS * eigenvalues[..., -1:])
+    return xp.where(kept, xp.clip(eigenvalues, 0.0, 1.0), 0.0 * eigenvalues)
 
 
 def node_block(
@@ -265,12 +271,12 @@ class MixtureNodes:
     precision: np.ndarray
     #: ``z/m``, ``(nodes, N)``.
     b: np.ndarray
-    #: Whether :data:`NODES_MAX` cut the lattice short, so that this is a lower bound.
+    #: Whether :data:`NODES_MAX` cut the lattice short, so that this is too low.
     cut: bool
 
 
 def evaluate(rule: MixtureRule, eigenvalues: np.ndarray, z: np.ndarray) -> MixtureNodes:
-    """The quadrature in numpy, for one residual."""
+    """The quadrature in numpy, for one residual. It holds several nodes x N arrays."""
     present = eigenvalues > 0.0
     with np.errstate(over="ignore", invalid="ignore"):
         scaled = np.sum(z[present] ** 2 / eigenvalues[present])

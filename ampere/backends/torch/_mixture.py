@@ -96,7 +96,7 @@ def _curve(
 
 
 def _decomposed(
-    scale: torch.Tensor, total: torch.Tensor, residual: torch.Tensor
+    rank: int, scale: torch.Tensor, total: torch.Tensor, residual: torch.Tensor
 ) -> tuple[torch.Tensor, ...]:
     """``(works, log|R|, e, z, R^-T V)``; the identity stands in for a failed factorisation."""
     identity = torch.eye(total.shape[-1], dtype=total.dtype, device=total.device)
@@ -110,7 +110,7 @@ def _decomposed(
     basis = torch.linalg.solve_triangular(lower.mT, vectors, upper=True)
     z = (basis.mT @ residual[..., None]).squeeze(-1)
     log_root = torch.log(torch.diagonal(lower, dim1=-2, dim2=-1)).sum(-1)
-    return works, log_root, threshold(torch, e), z, basis
+    return works, log_root, threshold(torch, e, rank), z, basis
 
 
 def _batched(size: int, in_dims: Any, tensors: Any) -> list[torch.Tensor]:
@@ -140,11 +140,14 @@ class _Density(torch.autograd.Function):
     def forward(  # pyrefly: ignore[bad-override]
         rule: MixtureRule, scale: torch.Tensor, total: torch.Tensor, residual: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        works, log_root, e, z, basis = _decomposed(scale, total, residual)
+        works, log_root, e, z, basis = _decomposed(rule.rank, scale, total, residual)
         value, weights, precision, b = _nodes(rule, e, z)
         value = torch.where(works, value - log_root, torch.full_like(value, torch.nan))
         by_total = 0.5 * basis @ _slope(weights, precision, b) @ basis.mT
         by_residual = -(basis @ _average(weights, b)[..., None]).squeeze(-1)
+        # Not the stand-in's: a slope of zero there would read as a stationary point.
+        by_total = torch.where(works[..., None, None], by_total, torch.nan)
+        by_residual = torch.where(works[..., None], by_residual, torch.nan)
         return value, by_total, by_residual
 
     @staticmethod
@@ -189,7 +192,7 @@ class _Curvature(torch.autograd.Function):
         along_total: torch.Tensor,
         along_residual: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        _, _, e, z, basis = _decomposed(scale, total, residual)
+        _, _, e, z, basis = _decomposed(rule.rank, scale, total, residual)
         _, *nodes = _nodes(rule, e, z)
         moved = 0.5 * (along_total + along_total.mT)
         rho = (basis.mT @ along_residual[..., None]).squeeze(-1)
@@ -279,7 +282,7 @@ def log_density(
     """``log int Gamma(l) N(residual; 0, total + (1/l - 1) scale) dl + (N/2) log 2 pi``.
 
     *total* is ``A + T`` and *scale* the constant ``T``: differentiable in *total* and
-    *residual*, whose derivatives are those in ``A`` and ``r``. NaN where *total* has
-    no Cholesky factor.
+    *residual*, whose derivatives are those in ``A`` and ``r``. The value and both
+    gradients are NaN where *total* has no Cholesky factor.
     """
     return _Density.apply(rule, scale, total, residual)[0]

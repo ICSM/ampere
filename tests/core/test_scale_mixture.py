@@ -25,10 +25,13 @@ from ampere.core import (
     GaussianFamily,
     GaussianProcessNoise,
     HilbertSpaceGP,
+    IndependentNoise,
+    JointGaussianProcessNoise,
     Likelihood,
     LikelihoodError,
     Matern32,
     QuasisepGP,
+    RotationCoupling,
     Spectrum,
     VecchiaGP,
 )
@@ -403,17 +406,65 @@ class TestTheProcess:
         with pytest.raises(LikelihoodError, match=rf"{solver.NAME} cannot add an estimated"):
             solver.with_estimated_covariance(None)
 
+    @pytest.mark.parametrize("swapped", [False, True])
+    def test_a_second_process_or_a_joint_one(self, swapped) -> None:
+        summed = FixedCovarianceNoise(
+            COVARIANCE, family="student_t", n_realisations=20
+        ) + GaussianProcessNoise(KERNEL)
+        joint = JointGaussianProcessNoise(
+            KERNEL, datasets=("a", "b"), coupling=RotationCoupling(0.3, 0.0, 0.0)
+        )
+        for other_noise, message in (
+            (
+                GaussianProcessNoise(KERNEL),
+                r"GaussianProcessNoise\(Sum\(first_kernel, second_kernel",
+            ),
+            (joint, "the noise of a joint group"),
+            (IndependentNoise(), "uncertainties are already in the sum"),
+        ):
+            pair = (other_noise, summed) if swapped else (summed, other_noise)
+            with pytest.raises(LikelihoodError, match=message):
+                pair[0] + pair[1]
+        with pytest.raises(TypeError):
+            summed + 1.0
+
 
 class TestTheOverride:
     def test_the_derived_spacing_and_a_given_one(self) -> None:
         residual = np.array([0.2, -0.5, 0.9, 0.3, -0.2])
-        derived = mixture_rule(10 - SIZE, SIZE).step
+        rule = mixture_rule(10 - SIZE, SIZE)
+        assert rule.error_bound == pytest.approx(TOLERANCE, rel=1e-6)
         exact = score(10, residual)
-        assert score(10, residual, quadrature_step=derived) == exact
-        assert score(10, residual, quadrature_step=derived / 2.0) == pytest.approx(exact, abs=2e-12)
-        coarse = abs(score(10, residual, quadrature_step=3.0 * derived) - exact)
-        assert 1e-9 < coarse < 2.0 * error_bound(3.0 * derived, 5.0)
-        assert mixture_rule(5, 5).error_bound == pytest.approx(TOLERANCE, rel=1e-6)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert score(10, residual, quadrature_step=rule.step) == exact
+            half = score(10, residual, quadrature_step=rule.step / 2.0)
+        assert half == pytest.approx(exact, abs=2e-12)
+
+    def test_one_coarser_than_the_derived_warns_with_its_bound(self) -> None:
+        """Once, at construction, where the bound is already known: a mask does not move it."""
+        step = largest_step(5.0, 1e-7)
+        with pytest.warns(UserWarning, match=r"ampere\..* by 1e-07 only") as w:
+            likelihood, predicted, observed = composed(
+                10, residual=np.array([0.2, -0.5, 0.9, 0.3, -0.2]), quadrature_step=step
+            )
+        assert len(w) == 1
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            coarse = likelihood.log_prob(predicted, observed)
+        assert 1e-12 < abs(coarse - score(10, np.array([0.2, -0.5, 0.9, 0.3, -0.2]))) < 1e-7
+        for size in (1, 3, SIZE):
+            assert mixture_rule(10 - size, size, step).error_bound == pytest.approx(1e-7)
+
+    @pytest.mark.parametrize("step", [1.01, 1.5, 5.0])
+    def test_one_past_a_millionth_is_refused_at_construction(self, step) -> None:
+        """1.5 moved a log-density by 0.19 while its bound, 0.55, was below one."""
+        if step == 1.01:
+            step *= largest_step(5.0, 1e-6)
+        with pytest.raises(LikelihoodError, match=r"too coarse: .* the most accepted is 1e-06"):
+            FixedCovarianceNoise(
+                COVARIANCE, family="student_t", n_realisations=10, quadrature_step=step
+            )
 
     def test_it_is_declared_only_when_it_is_given(self) -> None:
         def spec(**declaration) -> dict:
@@ -428,7 +479,7 @@ class TestTheOverride:
         assert given["fixed_covariance"]["quadrature_step"] == 0.1
         assert hash_of(plain) == hash_of(spec(quadrature_step=None))
         assert hash_of(given) != hash_of(plain)
-        assert hash_of(given) != hash_of(spec(quadrature_step=0.2))
+        assert hash_of(given) != hash_of(spec(quadrature_step=0.05))
 
     @pytest.mark.parametrize("step", [0.0, -0.1, math.nan, math.inf, True, "0.1"])
     def test_a_spacing_that_is_not_one(self, step) -> None:
@@ -436,69 +487,109 @@ class TestTheOverride:
             composed(10, quadrature_step=step)
 
     @pytest.mark.parametrize("beside", BESIDE)
-    @pytest.mark.parametrize(
-        ("step", "message"), [(5.0, "not one digit is guaranteed"), (1e-4, "needs .* nodes")]
-    )
-    def test_a_spacing_that_makes_no_sense_here(self, beside, step, message) -> None:
-        with pytest.raises(LikelihoodError, match=message):
-            composed(10, beside, quadrature_step=step)
+    def test_one_so_fine_that_the_nodes_run_away(self, beside) -> None:
+        with pytest.raises(LikelihoodError, match=r"needs .* nodes .* where the limit is 4096"):
+            composed(10, beside, quadrature_step=1e-4)
 
     def test_a_known_covariance_has_no_quadrature(self) -> None:
         with pytest.raises(LikelihoodError, match="only with family='student_t'"):
             FixedCovarianceNoise(COVARIANCE, quadrature_step=0.1)
 
 
+def diagonal_truth(scale: np.ndarray, residual: np.ndarray, nu: float) -> float:
+    """``diag(scale)`` beside unit errors: the integral with no linear algebra in it."""
+    v = np.linspace(-90.0, 6.0, 960001)
+    logs = -0.5 * nu * (np.exp(v) - v)
+    for t, r in zip(scale, residual, strict=True):
+        variance = 1.0 + t * np.exp(-v)
+        logs -= 0.5 * (np.log(variance) + r * r / variance)
+    top = logs.max()
+    constant = 0.5 * nu * math.log(0.5 * nu) - math.lgamma(0.5 * nu)
+    total = float(top) + math.log(float(np.sum(np.exp(logs - top))) * (v[1] - v[0]))
+    return total + constant - 0.5 * len(scale) * math.log(2.0 * math.pi)
+
+
 class TestWhatFloat64Loses:
     """The guarantee is the quadrature's; where the decomposition falls short, it is said."""
 
     @staticmethod
-    def one_sample(scale: float, residual: float, nu: int) -> tuple[float, list[str]]:
-        """One sample of unit error beside a matrix of *scale*, scored three times."""
+    def scored(scale: np.ndarray, residual: np.ndarray, nu: int) -> tuple[float, list[str]]:
+        """Unit errors beside the t of scale matrix *scale*, scored three times."""
+        size = len(residual)
+        observed = Spectrum(
+            np.arange(1.0, size + 1.0) * u.um, residual * u.Jy, uncertainty=np.ones(size) * u.Jy
+        )
+        noise = FixedCovarianceNoise(
+            scale * nu / (nu + size - 1.0) * u.Jy**2, family="student_t", n_realisations=nu + size
+        )
+        likelihood = Likelihood(GaussianFamily(), noise)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            likelihood, predicted, observed = composed(
-                nu + 1, (1.0, False), np.array([[scale]]), np.array([residual])
-            )
             for _ in range(3):
-                value = likelihood.log_prob(predicted, observed)
+                value = likelihood.log_prob(observed.with_values(np.zeros(size)), observed)
         return value, [str(w.message) for w in caught if w.category is UserWarning]
 
-    @pytest.mark.parametrize(
-        ("residual", "loss"), [(8.0, 6.94), (12.0, 46.1), (20.0, 173.0)], ids=str
-    )
-    def test_a_tail_too_faint_to_represent(self, residual, loss) -> None:
-        """``T = 1e-18``, ``nu = 1``: in exact arithmetic the outlier finds a Cauchy tail."""
-        value, messages = self.one_sample(1e-18, residual, 1)
-        # Far from the centre the sum's density is the t's own.
-        exact = st.t(1, scale=1e-9).logpdf(residual)
-        assert exact - value == pytest.approx(loss, rel=0.01)
+    @pytest.mark.parametrize("size", [1, 30, 100])
+    @pytest.mark.parametrize("scale", [1e-18, 1e-15, 1e-14, 1e-10])
+    @pytest.mark.parametrize(("nu", "reach"), [(1, 20.0), (5, 6.0), (5, 3.0)])
+    def test_a_matrix_far_below_the_rest_keeps_its_tail(self, size, scale, nu, reach) -> None:
+        """A misfit in every sample at once: 28 to 203 nats were lost here in silence."""
+        spread = scale * np.random.default_rng(7).uniform(0.5, 2.0, size)
+        residual = np.full(size, reach)
+        value, messages = self.scored(np.diag(spread), residual, nu)
+        assert value == pytest.approx(diagonal_truth(spread, residual, nu), rel=1e-11, abs=1e-9)
+        assert not messages
+
+    def test_a_matrix_with_no_direction_to_spare(self) -> None:
+        """Rank two in five, a million times the errors: rounding is not a third direction."""
+        rng = np.random.default_rng(828)
+        half = 1e3 * rng.standard_normal((SIZE, 2))
+        rotation = np.linalg.qr(half, mode="complete")[0]
+        # Beside unit errors the pencil is the matrix's own: two t directions, three normal.
+        inner = np.linalg.eigvalsh(half.T @ half)
+        z = np.array([0.5, -1.0, 9.0, -12.0, 15.0])
+        scale = half @ half.T
+        vectors = np.linalg.eigh(rotation[:, :2].T @ scale @ rotation[:, :2])[1]
+        residual = rotation[:, :2] @ vectors @ z[:2] + rotation[:, 2:] @ z[2:]
+        value, messages = self.scored(scale, residual, 2)
+        expected = diagonal_truth(np.append(inner, np.zeros(3)), z, 2)
+        assert value == pytest.approx(expected, abs=1e-7)
+        assert not messages
+
+    @pytest.mark.parametrize("reach", [0.0, 20.0])
+    def test_a_direction_lost_beside_another_is_said_once(self, reach) -> None:
+        """Whatever the residual: the next one may be the outlier."""
+        scale = np.array([1.0, 1.0, 1e-18])
+        residual = np.array([0.1, -0.2, reach])
+        value, messages = self.scored(np.diag(scale), residual, 1)
         (message,) = messages  # once, not three times
         assert message.startswith("ampere.FixedCovarianceNoise: ")
         assert "treated as zero" in message
-        reported = float(message.split("by up to about ")[1].split(" ")[0])
-        assert loss < reported < 2.0 * loss
+        assert "set their rows and columns of the matrix to zero" in message
+        short = diagonal_truth(scale, residual, 1) - value
+        assert short > 100.0 if reach else abs(short) < 1e-9
+        # The remedy it names: the same density, declared, and nothing to say.
+        struck, silent = self.scored(np.diag([1.0, 1.0, 0.0]), residual, 1)
+        assert struck == pytest.approx(value, abs=1e-9)
+        assert not silent
 
-    @pytest.mark.parametrize(("scale", "residual"), [(1e-18, 3.0), (1e-6, 8.0), (2.0, 40.0)])
-    def test_where_nothing_is_lost_nothing_is_said(self, scale, residual) -> None:
-        assert not self.one_sample(scale, residual, 1)[1]
-
-    def test_an_eigenvalue_of_a_few_digits(self) -> None:
-        """Fifteen sigma along a direction the matrix has at 1e-13 of the rest."""
-        turn = np.linalg.qr(np.random.default_rng(1).standard_normal((3, 3)))[0]
-        matrix = (turn * np.array([1.0, 1e-6, 1e-13])) @ turn.T
-        for reach, warned in ((1.0, 0), (15.0, 1)):
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter("always")
-                score(4, reach * turn[:, 2], (1.0, False), matrix=0.5 * (matrix + matrix.T))
-            assert len(caught) == warned
+    def test_ordinary_problems_are_silent(self) -> None:
+        rng = np.random.default_rng(11)
+        for size, nu, ratio, reach in itertools.product(
+            (5, 30), (1, 5, 30), (1e-4, 1.0, 1e4), (1.0, 6.0)
+        ):
+            half = rng.standard_normal((size, size + 3))
+            _, messages = self.scored(
+                ratio * half @ half.T / size, reach * rng.standard_normal(size), nu
+            )
+            assert not messages, (size, nu, ratio, reach)
 
     def test_a_process_far_larger_than_the_matrix(self) -> None:
         """The same loss from a kernel's amplitude, and one warning for the noise model."""
-        residual = np.array([1e9, 0.0, 0.0, 0.0, 0.0])
         likelihood, predicted, observed = composed(
-            SIZE + 1, (None, True), residual=residual, kernel=Matern32(1e8, 1e-3)
+            SIZE + 1, residual=np.full(SIZE, 0.1), kernel=Matern32(1e7, 1e6)
         )
-        with pytest.warns(UserWarning, match=r"ampere\.FixedCovarianceNoise: in some direction"):
+        with pytest.warns(UserWarning, match=r"ampere\.FixedCovarianceNoise: relative to the"):
             likelihood.log_prob(predicted, observed)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
@@ -509,7 +600,7 @@ class TestWhatFloat64Loses:
         likelihood, predicted, observed = composed(
             10**9, "errors", residual=np.full(SIZE, 1e6 * SIGMA)
         )
-        with pytest.warns(UserWarning, match="this log-density is a lower bound"):
+        with pytest.warns(UserWarning, match="this log-density is too low"):
             assert np.isfinite(likelihood.log_prob(predicted, observed))
 
 

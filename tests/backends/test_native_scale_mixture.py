@@ -32,8 +32,9 @@ from ampere.core import (
     Spectrum,
 )
 from ampere.core.exceptions import CapabilityError
-from ampere.core.scale_mixture import mixture_rule
+from ampere.core.scale_mixture import evaluate, mixture_rule
 from ampere.inference import NUTSEngine, VIEngine, optimise
+from ampere.inference import _optimise
 from ampere.inference._optimise import finite_difference_hessian
 
 GRID = np.array([1.0, 1.7, 3.1, 4.0])
@@ -275,9 +276,31 @@ class TestTheDerivativesAreWritten:
             third(kit.array(POINT))
         assert issubclass(CapabilityError, NotImplementedError)
 
-    def test_no_factorisation_is_no_density(self, kit: Kit) -> None:
+    @pytest.mark.parametrize("scale", [1e-15, 1e6])
+    def test_eigenvalues_that_rounding_could_hide_or_invent(self, kit: Kit, scale) -> None:
+        """A faint matrix keeps its tails, and one of rank two in five gets no third."""
+        size, rank = 5, 5 if scale < 1.0 else 2
+        present = np.arange(size) < rank
+        turn = np.linalg.qr(np.random.default_rng(828).standard_normal((size, size)))[0]
+        own = scale * np.linspace(0.5, 2.0, size) * present
+        matrix = (turn * own) @ turn.T
+        z = np.array([6.0, -8.0, 7.0, 9.0, -6.0])
+        found = kit.mixture.log_density(
+            mixture_rule(5, size, rank=rank),
+            kit.array(matrix),
+            kit.array(np.eye(size) + matrix),
+            kit.array(turn @ (z * np.sqrt(1.0 + own))),
+        )
+        expected = evaluate(mixture_rule(5, size), own / (1.0 + own), z).log_density
+        expected -= 0.5 * np.sum(np.log1p(own))
+        assert float(found) == pytest.approx(expected, abs=1e-7)
+
+    def test_no_factorisation_is_no_density_and_no_slope(self, kit: Kit) -> None:
+        """As ``DenseGP`` alone: ``-inf``, whose gradient is NaN and not a stationary zero."""
         function = density(kit, 9, 0.1)
         assert float(function(kit.array([np.nan, 1.0, 0.0]))) == -np.inf
+        for refused in ([np.nan, 1.0, 0.0], [1e200, 1.0, 0.0]):
+            assert np.isnan(np.asarray(kit.grad(function)(kit.array(refused)))[0])
 
     def test_less_than_float64_is_refused(self, kit: Kit) -> None:
         if kit.name == "torch":
@@ -288,11 +311,25 @@ class TestTheDerivativesAreWritten:
         noise = kit.module.FixedCovarianceNoise(
             COVARIANCE * u.Jy**2, family="student_t", n_realisations=9
         )
-        with pytest.raises(LikelihoodError, match="need float64"):
+        with pytest.raises(LikelihoodError, match="needs float64"):
             noise + kit.module.GaussianProcessNoise(kit.module.Matern32(1.0, 1.0), solver)
 
+    def test_less_than_float64_beside_uncertainties_alone(self, kit: Kit) -> None:
+        if kit.name != "torch":
+            pytest.skip("a jax noise model has no precision of its own")
+        single = importlib.import_module("torch").float32
+        noise = kit.module.FixedCovarianceNoise(
+            COVARIANCE * u.Jy**2, family="student_t", n_realisations=9, dtype=single
+        )
+        errors = np.full(SIZE, 0.1) * u.Jy
+        everything = np.ones(SIZE, dtype=bool)
+        with pytest.raises(LikelihoodError, match="needs float64"):
+            noise.solver_for(Spectrum(GRID * u.um, RESIDUAL * u.Jy, uncertainty=errors), everything)
+        # With nothing beside it there is no quadrature, and nothing changes.
+        assert noise.solver_for(Spectrum(GRID * u.um, RESIDUAL * u.Jy), everything).terms
 
-def problem(kit: Kit) -> FittingProblem:
+
+def problem(kit: Kit, *, gp: bool = True) -> FittingProblem:
     """A power law, a process and a covariance measured from sixteen realisations."""
     rng = np.random.default_rng(3)
     grid = np.linspace(1.0, 8.0, 12)
@@ -302,9 +339,11 @@ def problem(kit: Kit) -> FittingProblem:
     observed = Spectrum(grid * u.um, values * u.Jy, uncertainty=np.full(12, 0.02) * u.Jy)
     noise = kit.module.FixedCovarianceNoise(
         np.cov(drawn[1:], rowvar=False) * u.Jy**2, family="student_t", n_realisations=16
-    ) + kit.module.GaussianProcessNoise(
-        kit.module.Matern32(st.lognorm(0.7, scale=0.05), st.lognorm(0.5, scale=2.0))
     )
+    if gp:
+        noise = noise + kit.module.GaussianProcessNoise(
+            kit.module.Matern32(st.lognorm(0.7, scale=0.05), st.lognorm(0.5, scale=2.0))
+        )
     model = kit.module.PowerLaw(grid, norm=st.norm(2.0, 0.5), index=st.norm(-0.5, 0.3))
     dataset = Dataset(
         observed, Instrument(()), Likelihood(GaussianFamily(), noise), label="spectrum"
@@ -331,6 +370,20 @@ class TestTheEngines:
             lambda v: -composed.log_prob_unconstrained(v), np.asarray(mode.unconstrained)
         )
         assert mode.covariance == pytest.approx(np.linalg.inv(direct), rel=0.02, abs=1e-6)
+
+    @pytest.mark.parametrize("gp", [True, False])
+    def test_the_curvature_is_the_written_one(self, kit: Kit, gp, monkeypatch) -> None:
+        """Not the central differences that ``optimise`` falls back on without a Hessian."""
+
+        def fall_back(*_: Any) -> Any:
+            raise AssertionError("the gradient was differenced")
+
+        monkeypatch.setattr(_optimise, "gradient_difference_hessian", fall_back)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            found = optimise(problem(kit, gp=gp), method="map")
+        assert found.covariance is not None
+        assert "differences" not in found.message
 
     def test_nuts_and_vi_find_the_same_posterior(self, composed, mode) -> None:
         """Against importance sampling from the mode, which uses no gradient at all."""

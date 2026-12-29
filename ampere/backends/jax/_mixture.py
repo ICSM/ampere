@@ -200,7 +200,9 @@ def _diagonal_state_jvp(rule: MixtureRule, primals: Any, tangents: Any) -> Any:
 # -- from the full covariance -------------------------------------------------
 
 
-def _decomposed(scale: jax.Array, total: jax.Array, residual: jax.Array) -> tuple[Any, ...]:
+def _decomposed(
+    rank: int, scale: jax.Array, total: jax.Array, residual: jax.Array
+) -> tuple[Any, ...]:
     """``(works, log|R|, e, z, R^-T V)``; the identity stands in for a failed factorisation."""
     identity = jnp.eye(total.shape[-1], dtype=total.dtype)
     lower = jnp.linalg.cholesky(jnp.where(jnp.all(jnp.isfinite(total)), total, identity))
@@ -210,7 +212,13 @@ def _decomposed(scale: jax.Array, total: jax.Array, residual: jax.Array) -> tupl
     reduced = jsl.solve_triangular(lower, half.T, lower=True)
     e, vectors = jnp.linalg.eigh(0.5 * (reduced + reduced.T), symmetrize_input=False)
     basis = jsl.solve_triangular(lower, vectors, lower=True, trans=1)
-    return works, jnp.sum(jnp.log(jnp.diag(lower))), threshold(jnp, e), residual @ basis, basis
+    return (
+        works,
+        jnp.sum(jnp.log(jnp.diag(lower))),
+        threshold(jnp, e, rank),
+        residual @ basis,
+        basis,
+    )
 
 
 @functools.partial(jax.custom_jvp, nondiff_argnums=(0,))
@@ -220,10 +228,10 @@ def log_density(
     """``log int Gamma(l) N(residual; 0, total + (1/l - 1) scale) dl + (N/2) log 2 pi``.
 
     *total* is ``A + T`` and *scale* the constant ``T``: differentiable in *total* and
-    *residual*, whose derivatives are those in ``A`` and ``r``. NaN where *total* has
-    no Cholesky factor.
+    *residual*, whose derivatives are those in ``A`` and ``r``. The value and both
+    gradients are NaN where *total* has no Cholesky factor.
     """
-    works, log_root, e, z, _ = _decomposed(scale, total, residual)
+    works, log_root, e, z, _ = _decomposed(rule.rank, scale, total, residual)
     return jnp.where(works, _slope(rule, e, z, matrix=False)[0] - log_root, jnp.nan)
 
 
@@ -236,12 +244,13 @@ def _log_density_jvp(rule: MixtureRule, primals: Any, tangents: Any) -> Any:
 @functools.partial(jax.custom_jvp, nondiff_argnums=(0,))
 def _state(rule: MixtureRule, scale: jax.Array, total: jax.Array, residual: jax.Array) -> Any:
     """The log-density with its gradients in *total* and in *residual*."""
-    works, log_root, e, z, basis = _decomposed(scale, total, residual)
+    works, log_root, e, z, basis = _decomposed(rule.rank, scale, total, residual)
     value, mean, inner = _slope(rule, e, z, matrix=True)
     return (
         jnp.where(works, value - log_root, jnp.nan),
-        0.5 * basis @ inner @ basis.T,
-        -basis @ mean,
+        # Not the stand-in's: a slope of zero there would read as a stationary point.
+        jnp.where(works, 0.5 * basis @ inner @ basis.T, jnp.nan),
+        jnp.where(works, -basis @ mean, jnp.nan),
     )
 
 
@@ -249,7 +258,7 @@ def _state(rule: MixtureRule, scale: jax.Array, total: jax.Array, residual: jax.
 def _state_jvp(rule: MixtureRule, primals: Any, tangents: Any) -> Any:
     value, by_total, by_residual = _state(rule, *primals)
     _, total_dot, residual_dot = tangents
-    _, _, e, z, basis = _decomposed(*_differentiated_twice(primals))
+    _, _, e, z, basis = _decomposed(rule.rank, *_differentiated_twice(primals))
 
     def hessian(tangent: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
         moved = 0.5 * (tangent[0] + tangent[0].T)
