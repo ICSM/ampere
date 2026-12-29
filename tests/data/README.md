@@ -150,11 +150,13 @@ VizieR asks that the service and the catalogues used be cited (Ochsenbein, Bauer
 | Fetched | 2026-12-28 |
 | Read by | `tests/spectroscopy/test_specutils.py` (W8.11) |
 
-**Redistribution basis.** SDSS data releases are public: DR17 is served without
-authentication by the SDSS Science Archive Server, and SDSS publishes its
-releases for general use, asking that publications carry its acknowledgement
-(<https://www.sdss.org/collaboration/citing-sdss/>). That page's wording was not
-fetched when the file was added, so the basis is to be confirmed at review.
+**Redistribution basis.** The SDSS data-use policy states: "All SDSS data
+released in our public data releases is considered in the public domain"
+(<https://www.sdss4.org/collaboration/>, "Data Use Policy", read 2026-12-29).
+DR17 is a public release, served without authentication by the SDSS Science
+Archive Server. SDSS asks that papers using SDSS-IV data carry its
+acknowledgement, given on the same page; no page read names a licence for the
+data or speaks of copies in other repositories.
 
 **Verifying.** `sha256sum tests/data/spec-0266-51602-0001.fits` must print the
 checksum above; the test checks it too.
