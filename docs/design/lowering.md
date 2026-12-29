@@ -1338,7 +1338,7 @@ it lowers as a site; it is §7's buffer case with one refinement.
   matrix-vector product and a sum: no Cholesky is traced, and none is
   differentiated. For an estimated matrix beside uncertainties (*W8.28*) the
   whitener is `VᵀR⁻¹`, the block's eigenvalues `e` and its lattice (a spacing, a
-  last node and a bound's constants) cross with it, and the sum runs over the
+  last node, a bound's constants and the matrix's rank) cross with it, and the sum runs over the
   nodes. The container's uncertainties are in those constants, which
   is allowed because they are not parameters either.
 - **Added to a GP, the retained matrix crosses** and is summed with `K(θ)`
