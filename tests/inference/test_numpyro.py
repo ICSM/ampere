@@ -264,7 +264,12 @@ class TestRefusals:
         assert error.value.package == "jaxns"
         assert "no ampere extra" in str(error.value)
         # Not the core's generic "pip install jaxns", which would bring jaxns 3.
-        assert str(error.value).endswith('pip install "jaxns<3" tfp-nightly')
+        assert str(error.value) == (
+            "running the numpyro engine (ampere.inference.NumpyroEngine) (no ampere extra "
+            "provides this; numpyro's wrapper takes jaxns 2.x, and tensorflow-probability "
+            "matching your jax) requires the optional dependency 'jaxns', which is not installed."
+            '\nInstall it with: pip install "jaxns<3" tfp-nightly'
+        )
 
     def test_nested_with_the_wrapper_but_no_jaxns_says_the_same(
         self, monkeypatch: pytest.MonkeyPatch

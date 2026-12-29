@@ -245,19 +245,12 @@ class NumpyroEngine(Engine):
         try:
             return importlib.import_module(module)
         except ImportError as error:
-            failure = OptionalDependencyError(
+            raise OptionalDependencyError(
                 package or module,
                 extra=extra,
                 context=f"running the numpyro engine (ampere.inference.NumpyroEngine){note}",
-            )
-            if command is not None:
-                # The core message would end "pip install <package>", which
-                # here installs a jaxns that numpyro's wrapper cannot use.
-                head = str(failure).rsplit("\n", 1)[0]
-                # ImportError prints `msg`; `args` is kept in step with it.
-                failure.msg = f"{head}\nInstall it with: {command}"
-                failure.args = (failure.msg,)
-            raise failure from error
+                install_command=command,
+            ) from error
 
     # -- the run --------------------------------------------------------------
 

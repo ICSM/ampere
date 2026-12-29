@@ -385,12 +385,26 @@ class OptionalDependencyError(AmpereError, ImportError):
         What was being attempted, phrased as a noun phrase, e.g.
         ``"lowering a ParameterSet to a paramax pytree"``. Used verbatim at
         the start of the message.
+    install_command
+        The command that installs the package, for the cases where neither of
+        the two the message would otherwise give is right, e.g.
+        ``'pip install "jaxns<3" tfp-nightly'`` (**W8.34**). It replaces
+        ``pip install <package>``. Given together with *extra*, both are
+        printed, the extra first and the command as the alternative.
 
     Attributes
     ----------
-    package, extra, context
-        As above; kept as attributes so tests and tooling can assert on the
-        cause without parsing the message.
+    package
+        As above; this and the three below are kept as attributes so tests and
+        tooling can assert on the cause without parsing the message.
+    extra
+        As above.
+    context
+        As above.
+    install_command
+        As above. The inherited ``args`` holds these four in the constructor's
+        order, so that the exception survives pickling and copying; the message
+        is ``str(err)``.
 
     Examples
     --------
@@ -402,16 +416,34 @@ class OptionalDependencyError(AmpereError, ImportError):
     Install ampere's "jax" extra: pip install "ampere-astro[jax]"
     >>> err.package, err.extra
     ('paramax', 'jax')
+    >>> err = OptionalDependencyError("jaxns", install_command='pip install "jaxns<3"')
+    >>> print(err)
+    this operation (jaxns) requires the optional dependency 'jaxns', which is not installed.
+    Install it with: pip install "jaxns<3"
+    >>> err.install_command
+    'pip install "jaxns<3"'
     """
 
-    def __init__(self, package: str, extra: str | None = None, context: str | None = None) -> None:
+    def __init__(
+        self,
+        package: str,
+        extra: str | None = None,
+        context: str | None = None,
+        install_command: str | None = None,
+    ) -> None:
         self.package = package
         self.extra = extra
         self.context = context
+        self.install_command = install_command
         subject = context if context else f"this operation ({package})"
         message = f"{subject} requires the optional dependency {package!r}, which is not installed."
         if extra is not None:
             message += f'\nInstall ampere\'s "{extra}" extra: pip install "ampere-astro[{extra}]"'
+            if install_command:
+                message += f"\nOr install it with: {install_command}"
         else:
-            message += f"\nInstall it with: pip install {package}"
+            message += f"\nInstall it with: {install_command or f'pip install {package}'}"
         super().__init__(message)
+        # BaseException pickles and copies as ``type(self)(*self.args)``; the
+        # message alone there would be read back as the package's name.
+        self.args = (package, extra, context, install_command)

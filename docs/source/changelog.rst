@@ -49,6 +49,12 @@ Unreleased
   from 1252.41 to 1244.84 micron, ATCA 9 mm from 8912.16 to 8873.58, LABOCA from
   872.03 to 869.78. Predicted fluxes are unchanged: the pivot is where a point is
   labelled and plotted.
+* **A missing dependency can name its own install command.**
+  :class:`~ampere.core.OptionalDependencyError` takes an optional
+  ``install_command=``, kept as an attribute, in place of
+  ``pip install <package>``; no existing message changes. Its ``args`` are
+  now the constructor's arguments rather than the message, and the exception
+  survives pickling and copying.
 * **The at-a-bound check measures a logarithmic box in its logarithm.**
   :func:`~ampere.inference.saturated_bounds` no longer reports a well-measured
   value low in a positive box spanning a decade or more (a ``loguniform``

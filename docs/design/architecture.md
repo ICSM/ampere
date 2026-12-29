@@ -387,7 +387,9 @@ Rules, binding on all new code:
    function/method/`__init__` that needs them.
 3. **One shared exception type carries the failure**:
    `ampere.core.exceptions.OptionalDependencyError(package, extra,
-   context)`, raised on *use*, never on package import. This standardises
+   context, install_command)` (the last added at W8.34, for a package
+   neither an ampere extra nor `pip install <package>` installs correctly;
+   given with an extra, both are printed), raised on *use*, never on package import. This standardises
    what W0.5 did ad hoc per-module in legacy (each module rolled its own
    message) — new code uses the one helper, so tests and tooling can
    assert on it uniformly.
@@ -534,6 +536,11 @@ structure are exactly the two things that negotiation reconciles.
   `lowering.md` §12.4's "the relevant exceptions" disposition; W1.13
   landed `LoweringError` beside it and `ResultsError` had already moved
   to core). No longer open.
+  *Amended W8.34: an optional `install_command`, kept as an attribute like
+  its siblings, replaces `pip install <package>` (and is printed after the
+  extra's line if both are given); `args` is now the four constructor
+  arguments rather than the message, so the exception survives pickling and
+  copying.*
 
 ## 10. Reconciliation with W1.1 (done 2026-09-01)
 
