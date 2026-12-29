@@ -274,7 +274,8 @@ from .simulate import (
     ThreadExecutor,
     chunk_bounds,
 )
-from .foreign import ForeignDerivativeError, ForeignFunction
+from .foreign import ForeignDerivativeError, ForeignFunction, RelativeStep
+from .foreign_check import JacobianCheck, SlopeCheck, check_jacobian
 from .foreign_model import ForeignModel, ForeignOutput
 from .transform import (
     COORDINATE_RTOL,
@@ -389,6 +390,7 @@ __all__ = [
     "IndependentNoise",
     "InducingPointGP",
     "Instrument",
+    "JacobianCheck",
     "JointGaussianProcessNoise",
     "Kernel",
     "KernelSpec",
@@ -436,6 +438,7 @@ __all__ = [
     "QuasiseparableTerm",
     "Realisation",
     "RealisationFactory",
+    "RelativeStep",
     "RiceFamily",
     "RotationCoupling",
     "RotationTerm",
@@ -446,6 +449,7 @@ __all__ = [
     "SignalToNoise",
     "Simulation",
     "SimulationBatch",
+    "SlopeCheck",
     "SpectralMixture",
     "Spectrum",
     "SquaredExponential",
@@ -471,6 +475,7 @@ __all__ = [
     # -- W5.11: the axis identity -------------------------------------------
     "axis_type_code",
     # -----------------------------------------------------------------------
+    "check_jacobian",
     "chunk_bounds",
     "declared_capabilities",
     "decode",

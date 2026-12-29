@@ -54,11 +54,13 @@ import numpy as np
 from .exceptions import TransformationError
 
 __all__ = [
+    "CENTRAL_DIFFERENCE",
     "FINITE_DIFFERENCE",
     "CallNotHeldError",
     "ForeignDerivativeError",
     "ForeignFunction",
     "HeldArguments",
+    "RelativeStep",
     "WalkNotes",
     "callable_identity",
     "evaluating",
@@ -72,8 +74,11 @@ __all__ = [
     "warn_walk",
 ]
 
-#: The one string ``jacobian=`` accepts: forward differences with an explicit step.
+#: The strings ``jacobian=`` accepts, both with an explicit step: forward differences,
+#: at one call per differentiated argument element, and central ones, at two (W8.21).
 FINITE_DIFFERENCE = "finite-difference"
+CENTRAL_DIFFERENCE = "central-difference"
+_DIFFERENCES = (FINITE_DIFFERENCE, CENTRAL_DIFFERENCE)
 
 
 #: How many units in the last place a fixed argument may differ by between two
@@ -107,6 +112,94 @@ class ForeignDerivativeError(TransformationError):
     difference whose step is lost in the rounding of the value it is added to,
     or whose quotient is not finite although the routine's outputs are.
     """
+
+
+@dataclasses.dataclass(frozen=True)
+class RelativeStep:
+    """A finite-difference step that is a fraction of the argument's own size (W8.21).
+
+    For an argument whose size is not known beforehand to within a few orders of
+    magnitude, such as an abundance: no one absolute step suits ``sqrt(a)`` at both
+    1e-8 and 1. The step at ``x`` is ``fraction * |x|``, or *smallest* where that is
+    larger. It depends on ``x`` alone.
+
+    Parameters
+    ----------
+    fraction
+        The step as a fraction of the argument's absolute value, non-zero and below one
+        in size. A negative one steps downwards first.
+    smallest
+        The least size of the step, in the argument's own unit. **At zero, and near it, a
+        fraction is no step at all**: with the default, 0, a derivative asked for at
+        exactly zero raises :class:`ForeignDerivativeError`. Give one if the argument
+        can pass through zero.
+
+    Examples
+    --------
+    >>> RelativeStep(1e-3).at(np.array([2.0, -4.0])).tolist()
+    [0.002, 0.004]
+    >>> RelativeStep(1e-3, smallest=0.5).at(np.array([0.0, 1000.0])).tolist()
+    [0.5, 1.0]
+    """
+
+    fraction: float
+    smallest: float = 0.0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "fraction", float(self.fraction))
+        object.__setattr__(self, "smallest", float(self.smallest))
+        if not 0.0 < abs(self.fraction) < 1.0:
+            raise TransformationError(
+                f"a relative step is a non-zero fraction below one in size, got {self.fraction}."
+            )
+        if not (math.isfinite(self.smallest) and self.smallest >= 0.0):
+            raise TransformationError(
+                f"a relative step's smallest= is a finite size, zero or more, got {self.smallest}."
+            )
+
+    def at(self, values: np.ndarray) -> np.ndarray:
+        """The step at each of *values*."""
+        size = np.maximum(abs(self.fraction) * np.abs(values), self.smallest)
+        return np.copysign(size, self.fraction)
+
+
+def _stepped(
+    values: np.ndarray,
+    step: float | RelativeStep,
+    bounds: tuple[float, float] | None,
+    central: bool,
+) -> list[np.ndarray]:
+    """Where the routine is called to difference it at *values*: one point each, or two.
+
+    A step that would cross one of *bounds* is turned the other way, and shortened to the
+    farther bound where neither way has room. A central difference with a bound within one
+    step takes both its points on the side away from it. A value outside the bounds, which
+    the routine has already been called at, is stepped inwards if a bound is within a step
+    and as if there were none if not. All of it depends on the value alone, so that the slope is a
+    function of position and NUTS stays exact.
+    """
+    size = step.at(values) if isinstance(step, RelativeStep) else step
+    points = [values + size, values - size]
+    if bounds is not None:
+        low, high = bounds
+        with np.errstate(invalid="ignore", over="ignore"):
+            fits, other = (((low <= point) & (point <= high)) for point in points)
+            near = (low - np.abs(size) <= values) & (values <= high + np.abs(size))
+            up = high - values >= values - low
+            room = np.where(up, high - values, values - low)
+            away = np.where(up, 1.0, -1.0)
+            if central:
+                turned = near & ~(fits & other)
+                width = np.minimum(np.abs(size), 0.5 * room)
+                inward = [np.clip(values + k * away * width, low, high) for k in (1.0, 2.0)]
+                points = [
+                    np.where(turned, new, old) for new, old in zip(inward, points, strict=True)
+                ]
+            else:
+                farther = np.where(up, high, low)
+                turned = np.where(other, points[1], farther)
+                points[0] = np.where(near & ~fits, turned, points[0])
+    return points if central else points[:1]
 
 
 def callable_identity(fn: Callable[..., Any], *, version: str | None = None) -> dict[str, Any]:
@@ -407,15 +500,20 @@ class ForeignFunction:
         What *fn* returns, ``"float64"`` or ``"float32"``. A result of any
         other dtype is refused rather than cast; a declared float32 is promoted.
     jacobian
-        ``None`` (no derivative), ``"finite-difference"``, or a callable with
+        ``None`` (no derivative), ``"finite-difference"`` (forward),
+        ``"central-difference"``, or a callable with
         *fn*'s own signature returning ``{argument: d output / d argument}``,
         each entry of shape ``(*shape, *argument shape)``.
     step
-        The forward-difference step, in each argument's own unit: one number
-        for every argument, or a mapping naming each. Required by
-        ``"finite-difference"`` and refused otherwise. A gradient costs one call
-        per differentiated argument element. **The step is absolute**, not a
-        fraction of the value, and should be small beside the parameter's scale.
+        The finite-difference step, in each argument's own unit: one number
+        for every argument, or a mapping naming each. Required by the two
+        differences and refused otherwise. A gradient costs one call
+        per differentiated argument element, and two for a central difference,
+        whose error falls with the square of the step and not with the step.
+        **A number is an absolute step**, not a
+        fraction of the value, and should be small beside the parameter's scale;
+        a :class:`RelativeStep` in its place is a fraction of the value.
+        :func:`~ampere.core.check_jacobian` says whether a step is a good one.
 
         **A step too small to measure anything is not passed over.** One lost in
         the rounding of the value (1e-5 at 1e12), or one whose difference is not
@@ -424,10 +522,12 @@ class ForeignFunction:
         *fn* may truly be flat there, or may work in float32 inside and never
         have seen the step.
 
-        **It can leave the prior's support**: at a value within one step of the
+        **It can leave the prior's support**, of which a bare function knows nothing:
+        at a value within one step of the
         upper bound, *fn* is called beyond it. A negative step differences
         backwards, which moves the trouble to the lower bound. An exception named
-        in *failures* makes the gradient NaN there; any other stops the run.
+        in *failures* makes the gradient NaN there; any other stops the run. A
+        :class:`~ampere.core.ForeignModel` has the priors, and turns its steps back.
 
         **A float32 callable needs a large step**, because its rounding (about
         6e-8 of the output) is divided by the step. For ``a * grid**0.37`` at
@@ -467,6 +567,13 @@ class ForeignFunction:
 
         A :class:`~ampere.core.ForeignModel` works this out from its parameters
         and does not take it.
+    approximate_jacobian
+        Your statement that *jacobian* is **not the slope of fn to working accuracy**: a
+        fitted surrogate, say, or the derivative of a simpler routine. It changes no
+        number. NUTS accepts or refuses each step on the density itself, so there such a
+        slope costs efficiency and not correctness, and nothing is said. Variational
+        inference, the optimiser's gradient route and blackjax's unadjusted MCLMC and
+        Pathfinder have no such step, and warn that the answer inherits the slope's error.
 
     Examples
     --------
@@ -485,6 +592,9 @@ class ForeignFunction:
     DIFFERENTIABLE: ClassVar[bool] = False
     #: The backend whose arrays go in and come out.
     BACKEND: ClassVar[str] = "reference"
+    #: Where each argument may be stepped to, low and high, for those that have bounds: a
+    #: ``ForeignModel`` reads them from its priors.
+    _bounds: Mapping[str, tuple[Any, Any]] = types.MappingProxyType({})
 
     def __init__(
         self,
@@ -494,11 +604,12 @@ class ForeignFunction:
         shape: Sequence[int] | None = None,
         dtype: Any = "float64",
         jacobian: str | Callable[..., Mapping[str, Any]] | None = None,
-        step: float | Mapping[str, float] | None = None,
+        step: float | RelativeStep | Mapping[str, float | RelativeStep] | None = None,
         vectorised: bool = False,
         failures: Sequence[type[Exception]] = (),
         version: str | None = None,
         fixed_arguments: bool = False,
+        approximate_jacobian: bool = False,
     ) -> None:
         if not callable(fn):
             raise TransformationError(f"a foreign function wraps a callable, got {fn!r}.")
@@ -510,9 +621,10 @@ class ForeignFunction:
             raise TransformationError(
                 f"a foreign function returns float64 or float32, got dtype={dtype!r}."
             )
-        if isinstance(jacobian, str) and jacobian != FINITE_DIFFERENCE:
+        if isinstance(jacobian, str) and jacobian not in _DIFFERENCES:
             raise TransformationError(
-                f"jacobian= takes a callable, {FINITE_DIFFERENCE!r} or None, got {jacobian!r}."
+                f"jacobian= takes a callable, {FINITE_DIFFERENCE!r}, {CENTRAL_DIFFERENCE!r} or "
+                f"None, got {jacobian!r}."
             )
         if jacobian is not None and not isinstance(jacobian, str) and not callable(jacobian):
             raise TransformationError(f"jacobian= is not callable: {jacobian!r}.")
@@ -520,6 +632,10 @@ class ForeignFunction:
             raise TransformationError(
                 "fixed_arguments=True says that no argument varies, so there is nothing for "
                 "jacobian= to differentiate. Give one or the other."
+            )
+        if approximate_jacobian and jacobian is None:
+            raise TransformationError(
+                "approximate_jacobian=True describes a jacobian=, and none was given."
             )
         _check_signature(fn, names, "the foreign callable")
         if callable(jacobian):
@@ -535,6 +651,7 @@ class ForeignFunction:
         #: The arguments already warned about in :meth:`_unresponsive`: once each.
         self._flat: set[str] = set()
         self.fixed_arguments = bool(fixed_arguments)
+        self.approximate_jacobian = bool(approximate_jacobian)
         #: Each argument as :meth:`_check_fixed` first saw it, and its dtype's precision.
         self._first: dict[str, tuple[np.ndarray, float]] = {}
         #: A digest of each grid seen, until there are too many: see :meth:`_check_grid`.
@@ -545,45 +662,67 @@ class ForeignFunction:
             callable_identity(jacobian, version=version) if callable(jacobian) else jacobian
         )
 
-    def _steps(self, step: float | Mapping[str, float] | None) -> dict[str, float] | None:
-        if self.jacobian != FINITE_DIFFERENCE:
+    def _steps(
+        self, step: float | RelativeStep | Mapping[str, float | RelativeStep] | None
+    ) -> dict[str, float | RelativeStep] | None:
+        if not isinstance(self.jacobian, str):
             if step is not None:
-                raise TransformationError(f"step= belongs to jacobian={FINITE_DIFFERENCE!r} only.")
+                raise TransformationError(
+                    f"step= belongs to jacobian={FINITE_DIFFERENCE!r} and "
+                    f"{CENTRAL_DIFFERENCE!r} only."
+                )
             return None
         if step is None:
             raise TransformationError(
-                f"jacobian={FINITE_DIFFERENCE!r} needs an explicit step=, in each argument's own "
+                f"jacobian={self.jacobian!r} needs an explicit step=, in each argument's own "
                 f"unit: a step right for a temperature in kelvin is wrong for an index of order "
                 f"one, and ampere will not guess it. Give one number, or a mapping over "
                 f"{list(self.arguments)}."
             )
+        return self._named_steps(step)
+
+    def _named_steps(
+        self, step: float | RelativeStep | Mapping[str, float | RelativeStep]
+    ) -> dict[str, float | RelativeStep]:
+        """*step* for each argument, checked."""
+
+        def one(value: float | RelativeStep) -> float | RelativeStep:
+            return value if isinstance(value, RelativeStep) else float(value)
+
         steps = (
-            {str(name): float(value) for name, value in step.items()}
+            {str(name): one(value) for name, value in step.items()}
             if isinstance(step, Mapping)
-            else dict.fromkeys(self.arguments, float(step))
+            else dict.fromkeys(self.arguments, one(step))
         )
         if set(steps) != set(self.arguments):
             raise TransformationError(
                 f"step= names {sorted(steps)}, but the arguments are {sorted(self.arguments)}."
             )
-        if any(not math.isfinite(value) or value == 0.0 for value in steps.values()):
+        numbers = [value for value in steps.values() if not isinstance(value, RelativeStep)]
+        if any(not math.isfinite(value) or value == 0.0 for value in numbers):
             raise TransformationError(f"every step must be finite and non-zero, got {steps}.")
         return steps
 
     @property
     def gradient(self) -> str:
-        """Where a derivative would come from: ``none``, ``user`` or ``finite-difference``."""
+        """Where a derivative comes from: ``none``, ``user``, or the difference's own name."""
         if self.jacobian is None:
             return "none"
-        return FINITE_DIFFERENCE if isinstance(self.jacobian, str) else "user"
+        return self.jacobian if isinstance(self.jacobian, str) else "user"
 
     def describe(self) -> dict[str, Any]:
         """The declaration and the callable's identity, as plain data for provenance.
 
-        ``fixed_arguments`` is there only where it was declared, so the record of a
-        function that does not use it is what it was before W8.20.
+        ``fixed_arguments`` and ``approximate_jacobian`` are there only where they were
+        declared, and a relative step has a form of its own, so the record of a
+        function that uses none of them is what it was before W8.20.
         """
-        declared = {"fixed_arguments": True} if self.fixed_arguments else {}
+        flags = ("fixed_arguments", "approximate_jacobian")
+        declared = {flag: True for flag in flags if getattr(self, flag)}
+        steps = self.step and {
+            name: dataclasses.asdict(step) if isinstance(step, RelativeStep) else step
+            for name, step in self.step.items()
+        }
         return {
             **self._identity,
             "arguments": list(self.arguments),
@@ -591,7 +730,7 @@ class ForeignFunction:
             "dtype": self.dtype.name,
             "gradient": self.gradient,
             "jacobian": self._jacobian_identity,
-            "step": self.step,
+            "step": steps,
             "vectorised": self.vectorised,
             "failures": [f"{kind.__module__}.{kind.__qualname__}" for kind in self.failures],
             **declared,
@@ -751,14 +890,14 @@ class ForeignFunction:
         """``d output / d argument`` for each *active* argument, batch axes leading.
 
         *output* is the value already computed at this point, so that a
-        finite difference costs one call per argument element and not one more.
+        forward difference costs one call per argument element and not one more.
         ``None`` spends that one more: what a caller passes when its own copy of
         the value has been rounded below float64.
         """
         lead, grids, shared, stacks = self._unstack(ndims, grid, values)
         chosen = [index for index, wanted in enumerate(active) if wanted]
         shape = self.output_shape(grids[0].shape)
-        if self.jacobian == FINITE_DIFFERENCE:
+        if isinstance(self.jacobian, str):
             if output is None:
                 base = self._rows(grids, shared, stacks)
             else:
@@ -868,11 +1007,22 @@ class ForeignFunction:
         grids: Sequence[np.ndarray],
         shared: bool,
         stacks: Sequence[np.ndarray],
+        *,
+        steps: Mapping[str, float | RelativeStep] | None = None,
+        central: bool | None = None,
+        flat: list[str] | None = None,
     ) -> list[np.ndarray]:
-        """Forward differences, every perturbed point handed to :meth:`_rows` together."""
-        assert self.step is not None
+        """Finite differences, every perturbed point handed to :meth:`_rows` together.
+
+        Those declared, or, for :func:`~ampere.core.check_jacobian`, those of *steps* and
+        *central*, with the labels that would be warned about put in *flat* instead.
+        """
+        steps = self.step if steps is None else steps
+        assert steps is not None
+        central = self.jacobian == CENTRAL_DIFFERENCE if central is None else central
         count, shape = len(grids), base.shape[1:]
         batches: list[list[np.ndarray]] = [[] for _ in stacks]
+        # What each point is from the value it differences: one to an element, or two.
         widths: list[np.ndarray] = []
         labels: list[str] = []
         sizes: list[int] = []
@@ -883,22 +1033,24 @@ class ForeignFunction:
             size = math.prod(stack.shape[1:])
             sizes.append(size)
             for element in range(size):
-                moved = stack.copy()
-                flat = moved.reshape(count, size)
-                before = flat[:, element].copy()
-                flat[:, element] += self.step[name]
+                before = stack.reshape(count, size)[:, element]
                 labels.append(self._label(name, stack.shape[1:], element))
-                stuck = scored & np.isfinite(before) & (flat[:, element] == before)
-                if stuck.any():
-                    raise ForeignDerivativeError(
-                        self.step_lost(name, labels[-1], float(before[stuck][0]))
-                    )
-                # The step actually taken, which rounding makes not quite the one asked for.
-                taken = np.full(count, np.nan)
-                np.subtract(flat[:, element], before, out=taken, where=np.isfinite(before))
-                widths.append(taken)
-                for other, batch in enumerate(batches):
-                    batch.append(moved if other == index else stacks[other])
+                bounds = self._bounds_of(name, stack.shape[1:], element)
+                for point in _stepped(before, steps[name], bounds, central):
+                    moved = stack.copy()
+                    moved.reshape(count, size)[:, element] = point
+                    stuck = scored & np.isfinite(before) & (point == before)
+                    if stuck.any():
+                        value = float(before[stuck][0])
+                        raise ForeignDerivativeError(
+                            self.step_lost(name, labels[-1], value, steps[name])
+                        )
+                    # The step actually taken, which rounding makes not quite the one asked for.
+                    taken = np.full(count, np.nan)
+                    np.subtract(point, before, out=taken, where=np.isfinite(before))
+                    widths.append(taken)
+                    for other, batch in enumerate(batches):
+                        batch.append(moved if other == index else stacks[other])
         if not widths:
             return [np.empty((count, *shape, *stacks[i].shape[1:])) for i in chosen]
         moved_rows = self._rows(
@@ -913,23 +1065,45 @@ class ForeignFunction:
         with np.errstate(over="ignore"):
             np.subtract(moved_rows, base[None], out=slopes, where=usable)
             np.divide(slopes, width, out=slopes, where=usable)
-        broken = (usable & ~np.isfinite(slopes)).reshape(len(widths), count, -1).any(axis=2)
         same = (moved_rows == base[None]) | (np.isnan(moved_rows) & np.isnan(base[None]))
-        still = scored & same.reshape(len(widths), count, -1).all(axis=2)
+        if central:
+            # The parabola through the value and both points, whichever sides they are on:
+            # the two one-sided slopes, each weighted by the other's step.
+            usable = usable[0::2] & usable[1::2]
+            near, far = width[0::2], width[1::2]
+            with np.errstate(over="ignore", invalid="ignore"):
+                slopes = (slopes[0::2] * far - slopes[1::2] * near) / (far - near)
+            slopes = np.where(usable, slopes, np.nan)
+            same = same[0::2] & same[1::2]
+        broken = (usable & ~np.isfinite(slopes)).reshape(len(labels), count, -1).any(axis=2)
+        still = scored & same.reshape(len(labels), count, -1).all(axis=2)
         found, start = [], 0
         for index, size in zip(chosen, sizes, strict=True):
             name, values = self.arguments[index], stacks[index].reshape(count, size)
             for element, column in enumerate(range(start, start + size)):
                 if broken[column].any():
                     value = float(values[broken[column], element][0])
-                    raise ForeignDerivativeError(self.not_finite(name, labels[column], value))
-                if still[column].any():
+                    raise ForeignDerivativeError(
+                        self.not_finite(name, labels[column], value, steps[name])
+                    )
+                if flat is not None:
+                    flat += [labels[column]] if still[column].any() else []
+                elif still[column].any():
                     value = float(values[still[column], element][0])
                     self._unresponsive(name, labels[column], value)
             part = np.moveaxis(slopes[start : start + size], 0, -1)
             found.append(part.reshape((count, *shape, *stacks[index].shape[1:])))
             start += size
         return found
+
+    def _bounds_of(
+        self, name: str, event: tuple[int, ...], element: int
+    ) -> tuple[float, float] | None:
+        """The low and high of one element of the argument *name*, where it has them."""
+        if name not in self._bounds:
+            return None
+        low, high = (np.broadcast_to(bound, event) for bound in self._bounds[name])
+        return float(low.reshape(-1)[element]), float(high.reshape(-1)[element])
 
     @staticmethod
     def _label(name: str, event: tuple[int, ...], element: int) -> str:
@@ -952,7 +1126,8 @@ class ForeignFunction:
             f"Either the routine truly does not depend on {label} there (a clipped or saturated "
             f"regime), or the step is below the routine's working precision (float32 internals, "
             f"tabulated or rounded outputs), and a gradient-based fit is being misled. If it is "
-            f"the second, pass a larger step=, or a callable jacobian=. This is said once per "
+            f"the second, pass a larger step=, or a callable jacobian=. ampere.core.check_jacobian "
+            f"compares two steps. This is said once per "
             f"parameter.",
             UserWarning,
             stacklevel=2,
@@ -1012,21 +1187,20 @@ class ForeignFunction:
 
     # -- the refusals, worded once ------------------------------------------
 
-    def step_lost(self, name: str, label: str, value: float) -> str:
+    def step_lost(self, name: str, label: str, value: float, step: float | RelativeStep) -> str:
         """Why a step that rounding removes altogether is refused."""
-        assert self.step is not None
+        floor = " (or a smallest= for the relative one)" if isinstance(step, RelativeStep) else ""
         return (
             f"ampere: {self!r} cannot be differenced in {label}: at {value!r} the step "
-            f"{self.step[name]!r} is below the value's own float64 rounding, so value + step is "
-            f"the value itself. Pass a larger step= for {name!r}, or a callable jacobian=."
+            f"{step!r} is below the value's own float64 rounding, so value + step is "
+            f"the value itself. Pass a larger step= for {name!r}{floor}, or a callable jacobian=."
         )
 
-    def not_finite(self, name: str, label: str, value: float) -> str:
+    def not_finite(self, name: str, label: str, value: float, step: float | RelativeStep) -> str:
         """Why a difference that is not finite, between outputs that are, is refused."""
-        assert self.step is not None
         return (
             f"ampere: the finite difference of {self!r} in {label} is not finite at {value!r} "
-            f"with the step {self.step[name]!r}, although the routine's output is finite on both "
+            f"with the step {step!r}, although the routine's output is finite on both "
             f"sides of it: the step is too small for a change of that size. Pass a larger step= "
             f"for {name!r}, or a callable jacobian=."
         )

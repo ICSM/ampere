@@ -9,8 +9,9 @@ from typing import Any
 import numpy as np
 import pytest
 
-from ampere.inference import EngineError, NUTSEngine
+from ampere.inference import ApproximateJacobianWarning, EngineError, NUTSEngine
 from examples.foreign_opacity import OpacityDust, grain_opacity
+from examples.foreign_opacity.surrogate import fit_surrogate
 from examples.foreign_opacity.fit import (
     GRID,
     TRUTH,
@@ -73,3 +74,19 @@ def test_nuts_through_the_routine(backend: str) -> None:
 def test_without_a_jacobian_nuts_names_the_model(backend: str) -> None:
     with pytest.raises(EngineError, match="OpacityDust"):
         NUTSEngine(build_problem(backend, jacobian=None))
+
+
+@native_backend
+def test_nuts_on_a_fitted_slope_agrees_with_emcee(backend: str) -> None:
+    """The slope is wrong by several per cent; the posterior is emcee's all the same (W8.21)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        reference = fit_emcee()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        warnings.simplefilter("error", ApproximateJacobianWarning)  # NUTS has nothing to say
+        run = fit_surrogate(backend)
+    for name in TRUTH:
+        ours, theirs = (np.asarray(tree["posterior"][f"model.{name}"]) for tree in (run, reference))
+        assert abs(ours.mean() - theirs.mean()) < 0.35 * theirs.std(), name
+        assert 0.7 < ours.std() / theirs.std() < 1.4, name

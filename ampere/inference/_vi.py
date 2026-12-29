@@ -193,6 +193,7 @@ from .engine import (
     _supplied_density,
     _non_differentiable_parts,
     _refuse_foreign_parts,
+    _warn_approximate_jacobian,
     unconstrained_jacobian_correction,
 )
 from .exceptions import EngineError
@@ -524,6 +525,7 @@ class VIEngine(Engine):
                 f"{self.NAME}'s learning rate must be positive, got {learning_rate!r}."
             )
         self.start()
+        _warn_approximate_jacobian(f"{self.NAME} (guide={str(guide)!r})", self.problem)
 
         start = self._start_positions(
             initial, 1, lambda given: self._checked_initial(given)[np.newaxis], spread=0.0

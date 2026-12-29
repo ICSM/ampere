@@ -291,10 +291,12 @@ from ._vi import VIEngine
 from ._zeus import ZeusEngine
 from .engine import DEFAULT_CACHE_SIZE, ENSEMBLE_SIZE_WARNING, Engine
 from .exceptions import (
+    ApproximateJacobianWarning,
     BoundSaturationWarning,
     DefaultStartWarning,
     EngineError,
     EnsembleSizeWarning,
+    HessianFallbackWarning,
     SampleBudgetWarning,
     SamplingFailureWarning,
 )
@@ -323,6 +325,7 @@ __all__ = [
     "SUMMARY_LAYOUT",
     "TMNRE_SAMPLERS",
     "WARM_START_GRID",
+    "ApproximateJacobianWarning",
     "BlackjaxEngine",
     "BoundSaturationWarning",
     "DefaultStartWarning",
@@ -331,6 +334,7 @@ __all__ = [
     "Engine",
     "EngineError",
     "EnsembleSizeWarning",
+    "HessianFallbackWarning",
     "NUTSEngine",
     "NautilusEngine",
     "NumpyroEngine",

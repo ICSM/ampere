@@ -126,6 +126,7 @@ from .engine import (
     _supplied_density,
     _non_differentiable_parts,
     _refuse_foreign_parts,
+    _warn_approximate_jacobian,
     unconstrained_jacobian_correction,
 )
 from .exceptions import EngineError
@@ -425,6 +426,7 @@ class BlackjaxEngine(Engine):
                 f"no un-tuned default step size to fall back on."
             )
         self.start()
+        _warn_approximate_jacobian(f"{self.NAME} (method={self.method!r})", self.problem)
 
         settings = _Settings(
             draws=int(draws),

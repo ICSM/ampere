@@ -15,10 +15,12 @@ from __future__ import annotations
 from ampere.core.exceptions import ContractError
 
 __all__ = [
+    "ApproximateJacobianWarning",
     "BoundSaturationWarning",
     "DefaultStartWarning",
     "EngineError",
     "EnsembleSizeWarning",
+    "HessianFallbackWarning",
     "SampleBudgetWarning",
     "SamplingFailureWarning",
 ]
@@ -82,6 +84,26 @@ class DefaultStartWarning(UserWarning):
     message names the reason, the bound and the remedies; ``initial="prior"``
     asks for the prior start outright and silences it. The run records the
     reason in ``ampere_start_fallback``.
+    """
+
+
+class ApproximateJacobianWarning(UserWarning):
+    """An engine with no accept step was given an approximate Jacobian (W8.21).
+
+    Issued once per run by :class:`~ampere.inference.VIEngine`,
+    :class:`~ampere.inference.BlackjaxEngine` and the gradient routes of
+    :func:`~ampere.inference.optimise`, naming every foreign function declared
+    ``approximate_jacobian=True``. They follow the slope wherever it leads, so
+    its error is in the answer. NUTS corrects for it and does not warn.
+    """
+
+
+class HessianFallbackWarning(UserWarning):
+    """The optimiser's covariance came from finite differences of the density (W8.21).
+
+    Issued once per ``optimise(method="map")`` where a foreign function, which
+    has a first derivative at most, stands in the way of the exact Hessian. The
+    mode is not affected. The message names the function.
     """
 
 

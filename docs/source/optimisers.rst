@@ -85,7 +85,9 @@ below).
 jax) as the fallback — a quasi-Newton step from a prior draw can leap into a
 saturated bijection, so the fallback walks into the bulk with Adam and
 finishes with the quasi-Newton method again. The covariance is an autodiff
-Hessian. It finds the same mode as the scipy route to ``1e-3`` in every
+Hessian, or, if the problem holds a foreign function, which has no second
+derivative, one from finite differences, and
+:class:`~ampere.inference.HessianFallbackWarning` says so. The route finds the same mode as the scipy route to ``1e-3`` in every
 unconstrained coordinate (a conformance row says so on every backend with a
 realisation), and on the reference backend it refuses by name:
 

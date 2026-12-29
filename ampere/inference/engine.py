@@ -116,6 +116,7 @@ from __future__ import annotations
 import abc
 import contextlib
 import math
+import os
 import random
 import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -125,7 +126,13 @@ import numpy as np
 
 from ampere.core.dataset import Evaluation, FittingProblem, part_name
 from ampere.core.exceptions import LoweringError
-from ampere.core.foreign import CallNotHeldError, HeldArguments, one_reference_evaluation
+from ampere.core.foreign import (
+    CallNotHeldError,
+    ForeignFunction,
+    HeldArguments,
+    one_reference_evaluation,
+)
+from ampere.core.foreign_model import ForeignModel
 from ampere.core.realisation import (
     log_likelihood_terms_of,
     realise,
@@ -137,6 +144,7 @@ from ampere.results.exceptions import ResultsError
 from ampere.results.optimum import aligned
 
 from .exceptions import (
+    ApproximateJacobianWarning,
     DefaultStartWarning,
     EngineError,
     EnsembleSizeWarning,
@@ -1179,6 +1187,47 @@ def _has_gradient(problem: FittingProblem) -> bool:
     return problem.differentiable and (
         problem.capabilities_given or not problem.underivable_functions
     )
+
+
+#: Where ampere's own files are, for a warning to look past.
+_PACKAGE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "")
+
+
+def _never_differentiated(model: object, function: ForeignFunction) -> bool:
+    """Whether *function* is that of a problem's own ``ForeignModel``, all parameters fixed.
+
+    Only of ampere's own classes, and not of one inside another piece: a subclass, or the
+    piece round it, may call the function with a value that varies.
+    """
+    return (
+        isinstance(model, ForeignModel)
+        and type(model).__module__.startswith("ampere.")
+        and any(held is function for held in model._foreign_held_fixed())
+    )
+
+
+def _warn_approximate_jacobian(engine: str, problem: FittingProblem) -> None:
+    """Say, once a run, that an engine with no accept step follows an approximate slope (W8.21)."""
+    named = [
+        f"{label}.{path} = {function!r}"
+        for label, functions in problem.foreign_functions.items()
+        for path, function in functions.items()
+        if function.approximate_jacobian
+        and not _never_differentiated(problem.models.get(label), function)
+    ]
+    if named:
+        warnings.warn(
+            f"ampere: {engine} follows the gradient with no accept step to correct it, and the "
+            f"Jacobian declared for {'; '.join(named)} is approximate "
+            f"(approximate_jacobian=True). The answer inherits that slope's error, and nothing "
+            f"in the run will show it. Use NUTSEngine, which accepts or refuses each step on the "
+            f"density itself, or a gradient-free engine; or declare an accurate jacobian= "
+            f"(ampere.core.check_jacobian compares one with a finite difference).",
+            ApproximateJacobianWarning,
+            # The user's own line, however many of ampere's frames are above it: Python's
+            # default filter says a warning once per line, and each fit is to say its own.
+            skip_file_prefixes=(_PACKAGE,),
+        )
 
 
 def _native_point(problem: FittingProblem, point: np.ndarray) -> Any:
