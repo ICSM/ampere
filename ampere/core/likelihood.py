@@ -777,6 +777,23 @@ class GPSolver(abc.ABC):
             f"table would score a different likelihood. Use DenseGP."
         )
 
+    def with_estimated_covariance(self, estimate: Any) -> GPSolver:
+        """This strategy beside a covariance estimated from realisations (**W8.28**).
+
+        *estimate* is a :class:`~ampere.core.fixed_covariance.EstimatedCovariance`:
+        a Student-t's scale matrix with its degrees of freedom. The default
+        refuses. The density needs the eigenvalues of the estimated matrix against
+        the whole of the rest, which only a solver that forms the full covariance
+        has; the dense solvers override it.
+        """
+        del estimate
+        raise LikelihoodError(
+            f"{self.NAME} cannot add an estimated covariance, "
+            f"FixedCovarianceNoise(family='student_t'), to its kernel: the density is an "
+            f"integral over the Student-t's scale that needs the eigendecomposition of the full "
+            f"covariance, which this strategy never forms. Use DenseGP."
+        )
+
     @abc.abstractmethod
     def log_marginal_likelihood(
         self,
@@ -908,6 +925,12 @@ class DenseGP(GPSolver):
     def with_fixed_covariance(self, matrix: np.ndarray) -> DenseGP:
         """A copy whose covariance is ``Σ + K + diag(variance)`` (**W8.16**)."""
         return attach_fixed_covariance(self, matrix)
+
+    def with_estimated_covariance(self, estimate: Any) -> GPSolver:
+        """The exact marginal beside an estimated covariance, by quadrature (**W8.28**)."""
+        from .fixed_covariance import EstimatedCovarianceGP  # it imports this module
+
+        return EstimatedCovarianceGP(self, estimate)
 
     def _factor(
         self,
@@ -2305,7 +2328,10 @@ class GaussianProcessNoise(NoiseModel):
                 f"this {type(self).__name__} already carries a FixedCovarianceNoise. Two known "
                 f"covariances over the same samples are one: add the matrices and declare the sum."
             )
-        self._solver.with_fixed_covariance(np.zeros((0, 0)))  # refuses by name, or does nothing
+        # Each refuses by name, or does nothing.
+        self._solver.with_fixed_covariance(np.zeros((0, 0)))
+        if component.family == "student_t":
+            self._solver.with_estimated_covariance(None)
         combined = copy.copy(self)
         combined._fixed_component = component
         for buffer in component.buffers:
@@ -2322,6 +2348,8 @@ class GaussianProcessNoise(NoiseModel):
         fixed = self.fixed_covariance
         if fixed is None:
             return self._solver
+        if fixed.family == "student_t":
+            return self._solver.with_estimated_covariance(fixed.estimate_for(observed, retain))
         return self._solver.with_fixed_covariance(fixed.retained_matrix(observed, retain))
 
     def sigma(
@@ -2358,6 +2386,9 @@ class GaussianProcessNoise(NoiseModel):
             super().check_compatible(family, observed)
         else:
             fixed.check_covers(family, observed)
+            retain = np.asarray(observed.valid).ravel()
+            if fixed.family == "student_t" and np.any(retain):
+                self.solver_for(observed, retain)  # refuses too few realisations by name
         self._check_circular_solver(family, observed)
         self._check_closure_phase_solver(observed)
         self._solver.check_compatible(self._kernel, observed)

@@ -685,33 +685,97 @@ of `p` retained samples and `ν = N − p`:
 p(r) = Γ(N/2) / ( [π(N−1)]^{p/2} Γ(ν/2) ) · |Σ_P|^{−1/2} · [1 + rᵀ Σ_P⁻¹ r / (N−1)]^{−N/2}
 ```
 
-a multivariate t with `ν` degrees of freedom and scale `T = Σ_P (N−1)/ν`.
-Independent errors `G = diag(σ²)` beside it have no closed form; they enter by
-the moment matching of Heavens, Whiteway and Sellentin (2026,
-arXiv:2604.19463, eqs. 11 to 14), which keeps the sum's covariance and its
-multivariate kurtosis and needs `ν > 4`:
+a multivariate t with `ν` degrees of freedom and scale `T = Σ_P (N−1)/ν`. It
+assumes that the realisations are Gaussian and that their mean was estimated
+from them (a mean known in advance would leave one more degree of freedom).
+
+**Anything added to it enters exactly** (*Amended W8.28: the moment-matched form
+of W8.16 is replaced, and the sum with a GP, refused until then, is admitted*).
+A Student-t is a normal whose covariance is divided by a Gamma variable `λ`, so
+with `A` the covariance of everything else, `diag(σ²)`, `K(θ)` or both, the
+marginal over the true covariance is one integral over one variable:
 
 ```
-V  = G + ν/(ν−2) T,        M = V⁻¹ T
-κ  = 2ν² / ((ν−2)² (ν−4)) · [ (tr M)² + 2 tr M² ]
-ν* = 4 + 2p(p+2)/κ,        T* = (ν*−2)/ν* · V
+p(r | θ) = ∫₀^∞ Gamma(λ; ν/2, ν/2) · N(r; 0, A(θ) + T/λ) dλ
 ```
 
-It is the exact form at `G = 0` and a normal as `G` dominates. In between it is
-good where the data are and not in the tail: for three samples, 24
-realisations and comparable errors it was measured within about 0.06 of the
-exact log-density to a Mahalanobis distance of 3 in every direction (0.03 in
-most), and up to about 2 either way at 6. Draws are made from the exact sum, not
-from the matched t.
+exactly, provided that the process and the errors are independent of the true
+covariance and the realisations contained neither. `λ` scales the matrix alone:
+scaling the whole sum would be a Student-t *process*, a different model, which
+ampere does not have. With `R Rᵀ = A + T`, `R⁻¹ T R⁻ᵀ = V diag(e) Vᵀ` and
+`z = Vᵀ R⁻¹ r`, the normal at every `λ` is a sum over `N` numbers,
 
-*The matched form's level is not its shape.* At small `ν` the level is off: for
-`p = 3`, `N = 8` (`ν = 5`) and `σ = 0.1` it gives a log-density of 0.017 where
-the exact convolution gives 0.203, an error of about 0.2 nats, and up to about
-0.35 of either sign was measured within a distance of 3. Its 68 and 95 per
-cent regions nevertheless hold 0.66 to 0.69 and 0.95 to 0.96 of the exact sum's
-draws for `ν` from 5 to 50. Parameter inference is therefore safe; the level of
-the log-likelihood should not be used for an evidence or a model comparison at
-small `ν`.
+```
+log N(r; 0, A + T/λ) = −(N/2) log 2π − log|R| − ½ Σᵢ [ log mᵢ + zᵢ²/mᵢ ],
+mᵢ = 1 − eᵢ + eᵢ/λ
+```
+
+so one evaluation is one Cholesky and one symmetric eigendecomposition, O(N³),
+and O(N) per node. Beside uncertainties alone the decomposition is a constant
+and is made once per block.
+
+*The quadrature* is the trapezoid rule in `log λ`. Its error is bounded by a
+proof, not by an experiment: in the strip `|Im log λ| < π/2` the integrand is at
+most `cos(y)^{−(ν+N)/2}` times its value at a shifted real point, whatever `A`,
+`T`, `r` and the kernel are, and the relative error of a lattice of spacing `h`
+is therefore at most
+
+```
+B(h) = min_{0<y<π/2}  2 cos(y)^{−(ν+N)/2} / (e^{2πy/h} − 1).
+```
+
+The spacing is **derived** as the largest with `B(h) = 10⁻¹²`. The extent of the
+lattice is derived too, from `ν`, `N` and the residual, since an outlier moves
+the integrand to small `λ`: the number of nodes follows (78 for one sample at
+`ν = 5`, 166 for 50, 391 for 300, and about 1400 at `ν = 1`, `N = 300`; more for
+an outlier). `quadrature_step=h` overrides the spacing, and with it the
+guarantee. It is the spacing and not a number of nodes because the extent moves
+with the residual: a fixed number would move every node with the parameters. A
+spacing whose bound guarantees no digit, or that would need more than 16384
+nodes, is refused. A given spacing can change the density, so it is recorded in
+the likelihood's description and enters the problem's hash with it; `None` adds
+nothing to either.
+
+*What 10⁻¹² is not.* It is the error of the **quadrature**, relative to the
+density. The computed log-density also carries the rounding of the
+decomposition, which is usually as small, but not when `T` is tiny beside `A` in
+some direction **and** the residual there is an outlier. An `eᵢ` below about
+`N × 2·10⁻¹⁶` is numerically zero, and the outlier then meets a Gaussian's tail
+instead of a Student-t's: at `ν = 1` and `T = 10⁻¹⁸ A` the log-density is too low
+by 6.9 nats at 8σ and by 173 at 20σ. An `eᵢ` above it is known to that absolute
+accuracy only: 8·10⁻⁴ nats at 15σ along a direction at `10⁻¹³` of the rest. The
+numpy path estimates this loss at every evaluation and gives a `UserWarning`
+naming the cause and the remedies, once per noise model, when the estimate, an
+upper one, passes `10⁻⁵` nats. The compiled densities of torch and jax cannot
+warn; the engines that sample them evaluate the numpy path too, at the start and
+for each draw's pointwise terms, but a point only the compiled path visited is
+not covered.
+A lattice cut at 16384 nodes (many degrees of freedom and a residual of millions
+of σ) gives a lower bound on the density, and warns likewise.
+
+*Its limits.* At `A = 0` it is the closed form above, which is what is evaluated.
+As `ν → ∞` it is the Gaussian of covariance `A + Σ_P`, approached as `1/ν`: the
+prior of `λ` is evaluated without cancellation, so nothing switches over and no
+`ν` is too large. Where `T = 0` it is the Gaussian of `A` alone.
+
+*Derivatives.* The gradient and the Hessian with respect to `A` and `r` are
+written out, not found by differentiating the decomposition, whose derivatives
+divide by differences of eigenvalues that may be equal. A third derivative is
+refused by name (`CapabilityError`); on torch so is forward mode, by torch.
+
+*Reading its regions.* The density is calibrated for a true covariance drawn
+from *its* posterior given the matrix: 68 and 95 per cent regions of `r` held
+0.681 and 0.951 of such draws, and those of a kernel's fitted amplitude 0.70 and
+0.92 (±0.04 and 0.02; 30 samples, `ν = 5`). For a true covariance held *fixed*
+while matrices are drawn around it, neither holds when `N` is close to `p` and
+other noise is present. The regions of `r` **over-cover** (0.833 and 0.991 at
+`p = 10`, `N = 20`). A kernel's hyperparameters may **under-cover**: with 35
+realisations of 30 samples, and a matrix larger than the process, the amplitude
+came out too large by a factor 1.5 on average, with coverages 0.44 and 0.66. Such
+a matrix is far too small in some directions, and the process takes up what it
+misses. With 60 realisations they were 0.70 and 0.91. That is a property of the
+marginalisation's prior, not an error of the computation; the remedy is more
+realisations, or fewer, wider bins.
 
 *Blocks are separate estimates*, each with its own `ν_b = N − p_b`. One dense
 matrix that happens to be block-diagonal is a different likelihood under
@@ -747,20 +811,30 @@ the fit does not use is more often a mistake than not, so the reader zeroes
 that row and column to say it is meant); a singular matrix with nothing added
 to it; a container that sorted its samples, unless `order=` matches; a container
 reordered to the model's labels (a matrix has no names to
-follow); an estimated covariance with `N ≤ p`; an estimated covariance **with a
-GP** (below); a GP solver other than `DenseGP`; `IndependentNoise` as an
+follow); an estimated covariance with `N ≤ p`; an estimated covariance in
+**several blocks with a GP** (below); a GP solver other than `DenseGP`; `IndependentNoise` as an
 addend, whose `σ` is already in the sum; two fixed covariances, which are one.
 Uncertainties equal to the matrix's own diagonal are scored, with a warning
 that the variance is counted twice.
 
-**Why `student_t` plus a GP is refused.** The density exists: a t is a normal
-whose scale is divided by a Gamma variable `τ`, so the sum's density is
-`∫ Gamma(τ; ν/2, ν/2) N(r; 0, K(θ) + G + T/τ) dτ`. It has no closed form. The
-moment-matched stand-in was derived for a *fixed* Gaussian part; with `K(θ)` in
-it, `ν*` and the error of the approximation both move with the
-hyperparameters, which biases the very parameters being fitted by an amount
-nobody has measured. Integrating over `τ` numerically would be exact, at one
-factorisation per node.
+**`student_t` beside a GP takes one matrix and `DenseGP`.** With several blocks
+each has its own `λ_b`, and a process that couples the blocks leaves an integral
+of one dimension per block that does not factorise: refused by name, the ways
+out being one matrix, if the covariance between the blocks was estimated too, or
+no GP. (Beside uncertainties the blocks stay independent, and any number of
+them is exact.) Every other solver exists because it never forms the matrix that
+has to be decomposed here, and refuses: `QuasisepGP`, `HilbertSpaceGP`,
+`EquispacedFourierGP` and `VecchiaGP`, through
+`GPSolver.with_estimated_covariance`, the hook a solver implements to admit it. So does
+a dense solver in less than float64. `conditional` returns the mean and variance
+of the mixture, the leave-one-out terms are ratios of two such marginals
+(losing a sample leaves `ν` unchanged), and the draws are a Student-t plus a
+normal.
+
+*The degrees of freedom under a mask.* A masked sample whose row and column were
+struck to zero is excised, and `ν = N − p` counts the samples *retained*. A
+row struck for a sample that is **not** masked stays in `p`, so its block keeps
+the smaller `ν`.
 
 ## 6. Kernels: declared neutrally, hyperparameters are ordinary parameters
 
@@ -2938,7 +3012,8 @@ Each is a decision, not an oversight. Each has an extension point.
    (§5): a GP's kernel is a function of coordinates, and `σ` is a diagonal.
    What remains: beside a GP it needs `DenseGP`, since an arbitrary matrix has
    no quasiseparable or reduced-rank form; the Student-t for an estimated
-   matrix is refused with a GP and on complex data; it does not enter a
+   matrix is refused with a GP when it comes in several blocks, and on complex
+   data (*amended W8.28*); it does not enter a
    `JointGaussianProcessNoise`; and it follows row order, not names.
 
 ## 16. What this contract hands to the specs downstream
