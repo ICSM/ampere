@@ -1102,6 +1102,51 @@ A callable may be wrapped that way when all of the following hold:
    callable returns itself is the same thing said without raising. In a finite
    difference the same rule makes the gradient NaN, while the density stays
    finite.
+7. **Its calls may be shared out, and nothing else changes** (*added W8.22*).
+   `executor=`, an `ampere.core.Executor`, maps the rows of one crossing (the points
+   of a finite difference, the parameter sets of a batched density, a user's
+   Jacobian for each) over a pool; without it they are a loop. Off by default.
+   **A callable that is not thread-safe gives wrong numbers under threads, and no
+   error**: `ctypes` releases the interpreter lock, so `COMMON`, `SAVE` or static data
+   is shared between calls that run at once. Processes are the recommendation where
+   it is not known.
+   - **Values and slopes are bit-identical to the loop's.** The rows are put together
+     by number, not by arrival, and a worker computes under the caller's floating-point
+     state: numpy's error handling, and the processor's mode, because XLA flushes
+     subnormal numbers to zero on the thread that calls back. The mode is read and set where
+     the C library provides it (`fegetenv`, on POSIX); elsewhere the promise does not cover
+     subnormal numbers, and a process pool under jax warns once. A thread or a forked
+     process that a pool of the user's own *creates* during a compiled call is born in XLA's
+     mode and keeps it for its other work; ampere's two executors leave none behind.
+   - **A row that does not come back is an error**, `ForeignCallLostError` with the
+     function's name, the row and its arguments, never a NaN and not covered by
+     `failures=`. What the callable raises is treated as in the loop.
+   - **The hold on fixed arguments (below) is above the pool.** The mark and the
+     record are taken on the thread that dispatches the calls, so a function with an
+     executor is held and refused exactly as without one.
+   - **A function to be held that the callable itself calls is refused by name.** It would
+     run on a worker, which has no mark, and each worker process would have a first
+     call of its own. So where a function with an executor calls, from inside its own body,
+     another that has no derivative, the gradient engines refuse the problem when they are
+     built, or at the call if the reference evaluation did not make it; one declared
+     `fixed_arguments=True` is refused at any call, a gradient wanted or not. The rule is the
+     same for threads and processes, for one row and several, and for a value that does
+     not in fact vary, which is stricter than the loop. A gradient-free fit and
+     `capabilities=` are not concerned by the first half. The ways out are to drop the
+     executor, or to call the inner routine unwrapped and pass what varies in it as a
+     differentiated argument of the outer. **Without an executor, under jax's `jit`, such a
+     nested call is not held at all** (since W8.20): the callback runs on a thread
+     that has no mark, so a value cut from the graph loses its slope there and nothing says so.
+   - **A single row is called directly**, and so has no timeout: every unbatched
+     evaluation, and a forward difference in one scalar argument.
+   - **An executor belongs to one process.** A pickle, `copy.copy` or
+     `copy.deepcopy` leaves it behind, and a forked child does not touch it, because the
+     threads that would answer are not copied: all call in series, and warn once.
+   - **It is recorded and never hashed.** The function's record in
+     `ampere_foreign_callables` gains the executor's class (`results.md` §9), from
+     `describe_executor()`; `describe()`, which the fingerprints hash, does not have it.
+   - It is refused with `vectorised=True`, and, for a process pool, where the callable
+     does not pickle.
 
 **The flag is the piece's** (*amended W8.20*). A foreign function with no
 derivative anywhere in a piece makes that piece non-differentiable, and so the

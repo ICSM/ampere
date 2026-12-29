@@ -277,6 +277,7 @@ from .simulate import (
 from .foreign import ForeignDerivativeError, ForeignFunction, RelativeStep
 from .foreign_check import JacobianCheck, SlopeCheck, check_jacobian
 from .foreign_model import ForeignModel, ForeignOutput
+from .foreign_pool import ForeignCallLostError
 from .transform import (
     COORDINATE_RTOL,
     AxisRequirement,
@@ -373,6 +374,7 @@ __all__ = [
     "FailureReason",
     "FittingProblem",
     "FixedCovarianceNoise",
+    "ForeignCallLostError",
     "ForeignDerivativeError",
     "ForeignFunction",
     "ForeignModel",

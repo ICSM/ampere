@@ -1219,8 +1219,13 @@ def provenance_attrs(
     # W8.0, conditional for the same reason: the host callables the problem runs,
     # readable here as well as hashed into model_hash above. Since W8.20 those on
     # steps, in likelihoods and in the objects any piece holds, by where they are.
+    # W8.22: and the executor of one that has one, which is merged in here and not in
+    # describe(), because that is what the fingerprints hash and a pool changes no identity.
     callables = {
-        label: {path: held.describe() for path, held in functions.items()}
+        label: {
+            path: {**held.describe(), **held.describe_executor()}
+            for path, held in functions.items()
+        }
         for label, functions in problem.foreign_functions.items()
     }
     if callables:
