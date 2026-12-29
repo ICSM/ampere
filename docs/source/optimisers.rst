@@ -86,8 +86,8 @@ jax) as the fallback — a quasi-Newton step from a prior draw can leap into a
 saturated bijection, so the fallback walks into the bulk with Adam and
 finishes with the quasi-Newton method again. The covariance is an autodiff
 Hessian, except where a piece of the density has a first derivative and no
-second (see "When the covariance comes from differences" below). It finds the same mode as the scipy route to ``1e-3`` in every
-unconstrained coordinate (a conformance row says so on every backend with a
+second (see "When the covariance comes from differences" below). It finds the
+same mode as the scipy route to ``1e-3`` in every unconstrained coordinate (a conformance row says so on every backend with a
 realisation), and on the reference backend it refuses by name:
 
 .. code-block:: pycon
@@ -248,7 +248,7 @@ a posterior of ten to fifty curved, often multimodal parameters does not
 supply; an expensive simulator is the SBI layer's case first.
 
 When the covariance comes from differences
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 :class:`~ampere.core.QuasisepGP` on torch, and on jax with its default provider
 on a CPU, runs celerite2's compiled recursions, which have an exact gradient and
