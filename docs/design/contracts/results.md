@@ -696,6 +696,25 @@ posterior far too wide in one parameter usually passes (`diagnostics.md` §11).
 that case without a verdict, to be compared with
 `ampere_predictive_free_parameters`.)*
 
+*(**Added W8.25**: `predictive_excess_tail` over `predictive_dataset`, the
+fraction of simulated exact Gaussian posteriors, with a flat prior and the same
+numbers of free parameters and draws, whose excess is at least the observed one.
+It is given for `total`, and for a dataset's entry when it is the only one; NaN
+otherwise. Attributes: `ampere_predictive_excess_expected` (the mean of that
+reference), `ampere_predictive_effective_draws` (what the draws used are worth
+for a mean, from the whole run's stored discrepancies) and
+`ampere_predictive_excess_note`, empty or up to three parts joined by `; `:
+`inapplicable: ...` naming the latent Gaussian process, population or hierarchical
+prior that makes the count of free parameters the wrong one, with the tail and the
+expected value then NaN; `withheld: ...` for fewer than 100 usable draws or 20
+effective ones, with the tail NaN; and `caution: ...` for free noise parameters, a
+prior less than 10 times as wide as the posterior, or correlated draws, with the
+tail given. Not a verdict, and
+`predictive_verdict` does not depend on it: an informative prior, free
+noise parameters or a non-Gaussian posterior can make the tail small as well (`diagnostics.md` §11 has the
+measured rates). The reference is simulated from a fixed seed and touches none of
+the problem's streams. No schema bump: the variable list is open.)*
+
 *(**Added W3.4**, 2026-09-09: a fifth reserved group, `marginals`, and it is
 the one that does **not** follow the rule above — a TMNRE run stores it by
 default. The reason is that the three groups here, and `calibration`, are

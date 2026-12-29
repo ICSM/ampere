@@ -463,14 +463,36 @@ because few draws are then near the best fit in all of them.
 ``check.excess["total"]`` is a second number to look at for that case. It is the
 mean of :math:`D` over the draws less its minimum, and for a roughly Gaussian
 posterior as narrow as the data allow it is about the number of free parameters
-(``check.n_free``), whatever the number of data points. Far above that, the
-posterior is broader than the likelihood: 23 times too wide in one parameter
-gives about 530 instead of 1. It does not respond to misspecification, and no
-verdict is drawn from it. It is unreliable for strongly non-Gaussian posteriors
-and for latent Gaussian processes and populations, whose effective number of
-parameters is not the count of free ones. The minimum is only over the draws, so
-the excess reads low with many parameters or few draws (for an exact posterior
-and 500 draws, 12 for 16 parameters and 25 for 50) and is noisy with few draws.
+(``check.n_free``), less an amount that depends on the number of draws.
+``check.excess_expected`` is what an exact Gaussian posterior under a flat prior
+averages with your own numbers of parameters and draws (with 500 draws, 12 for 16
+parameters and 25 for 50): compare the two. An excess many times larger means a
+posterior broader than the likelihood: 23 times too wide in one parameter gives
+about 530 instead of 1. It does not respond to misspecification, and no verdict is
+drawn from it.
+
+``check.excess_tail["total"]`` is the fraction of such posteriors (exact, Gaussian,
+under a flat prior) whose excess is at least yours. **A small value alone is not a
+finding.** It is below 0.01 for every posterior 6 or more times too wide in one
+parameter that was tried, but also for many exact ones: for 21 % when the prior is
+only three times as wide as the likelihood, and for 98 % with a free noise scale and
+ten data points (both with 2000 draws), where the excess is 2.2 and 2.0 is expected.
+In an ordinary fit of a slope and a Gaussian process with free amplitude and length
+scale to 20 points it is below 0.01 for 69 % of exact posteriors with 500 draws.
+That is why it is a number and not a verdict. Nor is ``ok`` beside a small tail
+always the better guide: a network trained on 3000 simulations, whose posterior is
+1.17 and 1.80 times too wide along its two principal directions, has ``ok`` and the
+smallest possible tail, and the tail is right. An under-trained network differs from
+it in degree (880 and 1140 times too wide), not in kind. A posterior displaced from
+the best fit raises the excess as well; if it is far off, p is near 0 too. For a
+latent Gaussian process or a population the count of free parameters is not the
+effective number, and there is no tail; nor is there with fewer than 100 usable
+draws, or when a stuck chain leaves fewer than 20 effective ones.
+``check.excess_note`` says so. It also cautions, with the tail given, when the noise
+model has free parameters, when a prior is less than 10 times as wide as the
+posterior, and when the draws are a Markov chain's (the tail is then below 0.01 for
+up to about 6 % of exact posteriors). It cannot know that a posterior is curved, so
+an empty note is no guarantee.
 
 The exact posterior of a 16-parameter linear model over 32 points (first), and
 the same posterior with nine times the covariance (second); the dashed line is
