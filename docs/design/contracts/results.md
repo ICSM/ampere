@@ -758,6 +758,28 @@ called. The rules a reader can rely on:
   `ampere_approximation == "none"`. `savage_dickey(run, problem, narrow)` needs
   `posterior`, the same two conditions, and a narrower problem over the same data
   whose likelihood and prior match the wider one's at the fixed values.
+- *(**Added W8.24**, 2026-12-29)* **A fixed value on the edge of its prior's
+  support** (or within four representable numbers of it) is accepted by
+  `savage_dickey` only under these further conditions, and each failure is refused
+  by name:
+  - the prior's density at the edge is finite and positive, and equals its limit
+    from inside. A density that is zero, unbounded or different at the edge itself
+    is refused;
+  - the wider model's likelihood is continuous at the edge. This is tested at up to
+    eight stored draws, one very small step inside (`1e-8` of the draws' width, or a
+    few representable numbers if that is larger), and a jump of more than `1e-3`
+    nats is refused; a jump further in is not seen;
+  - no draw lies on the edge, and at least `MIN_DRAWS_NEAR_POINT` (40) effective
+    draws lie within the kernel's reach of it;
+  - it is the only value fixed. An edge together with any other fixed value, on an
+    edge or not, is refused.
+
+  The density at the edge is then a one-sided, corrected log-linear estimate. Its
+  stated error combines the sampling error with the size of the correction, which
+  estimates the smoothing bias and does not bound it. `docs/source/compare.rst` gives
+  the measured limits: a prior steep at its edge, a likelihood small but not zero
+  there, a sharp feature close to it, and the roughly 1000 effective draws that the
+  warnings of a sharp feature need.
 - `average_predictives(table, runs)` returns a tree of its own, not a run: one
   chain of `posterior_predictive` or `predictions` in that group's usual layout,
   with a `model` coordinate along `draw` naming each draw's model, beside
