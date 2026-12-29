@@ -46,9 +46,11 @@ from .derived import (
     COMPONENTS,
     POSTERIOR_PREDICTIVE_GROUP,
     PREDICTIONS_GROUP,
+    UNCOMPONENTED_ATTR,
     _require_same_problem,
     _stored_thetas,
     component_variable,
+    uncomponented_datasets,
 )
 from .diagnostics import _resolve_seed, require_scored
 from .emission import (
@@ -1437,6 +1439,7 @@ def average_predictives(
         )
     pools: dict[str, tuple[Any, np.ndarray]] = {}
     variables: list[str] | None = None
+    layout: tuple[Any, ...] | None = None
     for name in names:
         run = runs[name]
         if _identity(run, f"run {name!r}")["problem_hash"] != table.evidences[name].problem_hash:
@@ -1456,6 +1459,17 @@ def average_predictives(
                 f"the runs' {group!r} groups hold different variables ({variables} in run "
                 f"{names[0]!r}, {held} in run {name!r}). Compute each with the same datasets= "
                 f"and component=."
+            )
+        # A name alone does not say what it holds: ``vis_abs`` may be a view of
+        # ``vis`` in one run and a real dataset in another.
+        held_as = (uncomponented_datasets(stored), tuple(stored[v].dims for v in held))
+        if layout is None:
+            layout = held_as
+        if held_as != layout:
+            raise ResultsError(
+                f"the runs' {group!r} groups hold {held} differently in run {names[0]!r} and "
+                f"run {name!r} (other dimensions, or other datasets stored beside component "
+                f"views). Compute each with the same datasets= and component=."
             )
         flat = stored.stack(_pool=(CHAIN_DIM, DRAW_DIM)).transpose("_pool", ...)
         usable = np.zeros(flat.sizes["_pool"], dtype=bool)
@@ -1516,7 +1530,10 @@ def average_predictives(
             "model": (DRAW_DIM, np.repeat(np.asarray(names), counts)),
         }
     )
-    averaged.attrs = {}
+    # The one attribute the readers need: which names are not component views.
+    averaged.attrs = {
+        key: value for key, value in template.attrs.items() if key == UNCOMPONENTED_ATTR
+    }
 
     source = runs[names[0]]
     groups = {group: averaged}

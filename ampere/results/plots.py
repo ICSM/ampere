@@ -70,7 +70,9 @@ from .derived import (
     RESIDUALS_GROUP,
     _component_of,
     base_label,
+    component_of_label,
     component_variable,
+    uncomponented_datasets,
 )
 from .diagnostics import residual_whiteness
 from .provenance import ATTR_PREFIX
@@ -852,14 +854,16 @@ def plot_posterior_predictive(
         remedy="emit the run with observed=True (the default), which stores each dataset's "
         "observations; a predictive check has nothing to check against without them.",
     )
-    available = [base_label(str(name), component) for name in group.data_vars]
+    real = uncomponented_datasets(group)
+    available = [base_label(str(name), component, real=real) for name in group.data_vars]
     labels = _p.select_datasets(available, datasets, what=POSTERIOR_PREDICTIVE_GROUP)
     measure = _standardised_sum_of_squares if statistic is None else statistic
     figure, axes = _p.grid_axes(len(labels), 2, size=(6.0, 2.6))
     lower, upper = 50.0 * (1.0 - band), 50.0 * (1.0 + band)
     for index, label in enumerate(labels):
-        observations = _observed_values(observed_group, label, component)
-        variable = component_variable(label, component)
+        view = component_of_label(label, component, real)
+        observations = _observed_values(observed_group, label, view)
+        variable = component_variable(label, view)
         axis_name, coordinates = _p.coordinate_of(
             group, variable, coordinate=coordinate, group=POSTERIOR_PREDICTIVE_GROUP
         )
@@ -1143,14 +1147,19 @@ def plot_residuals(
         "signed standardised residuals from the stored draws and the problem "
         "(results.md §7).",
     )
-    available = [base_label(str(name), component) for name in group.data_vars]
+    real = uncomponented_datasets(group)
+    available = [base_label(str(name), component, real=real) for name in group.data_vars]
     labels = _p.select_datasets(available, datasets, what=RESIDUALS_GROUP)
     # A gridded dataset is refused below, and so is the plot the warning points to.
     fitted_with_gp = [
         label
         for label in labels
         if label in _p.gp_datasets(tree)
-        and len(set(group[component_variable(label, component)].dims) - {"chain", "draw"}) == 1
+        and len(
+            set(group[component_variable(label, component_of_label(label, component, real))].dims)
+            - {"chain", "draw"}
+        )
+        == 1
     ]
     if fitted_with_gp:
         warnings.warn(
@@ -1167,7 +1176,7 @@ def plot_residuals(
     panels = 2 if whiteness else 1
     figure, axes = _p.new_axes(nrows=panels * len(labels))
     for index, label in enumerate(labels):
-        variable = component_variable(label, component)
+        variable = component_variable(label, component_of_label(label, component, real))
         axis_name, coordinates = _p.coordinate_of(
             group, variable, coordinate=coordinate, group=RESIDUALS_GROUP
         )
@@ -1295,14 +1304,15 @@ def plot_gp_localisation(
         remedy="call ampere.results.gp_localisation(tree, problem) first, which evaluates "
         "Likelihood.conditional across the stored draws (results.md §7).",
     )
+    real = uncomponented_datasets(group)
     available = sorted(
-        {base_label(str(name).rsplit("_", 1)[0], component) for name in group.data_vars}
+        {base_label(str(name).rsplit("_", 1)[0], component, real=real) for name in group.data_vars}
     )
     labels = _p.select_datasets(available, datasets, what=GP_LOCALISATION_GROUP)
     figure, axes = _p.new_axes(nrows=len(labels))
     z = float(st.norm.ppf(0.5 + band / 2.0))
     for index, label in enumerate(labels):
-        stored = component_variable(label, component)
+        stored = component_variable(label, component_of_label(label, component, real))
         axis_name, coordinates = _p.coordinate_of(
             group, f"{stored}_mean", coordinate=coordinate, group=GP_LOCALISATION_GROUP
         )

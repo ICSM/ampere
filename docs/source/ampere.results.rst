@@ -171,7 +171,10 @@ case the argument is unnecessary. The same three, and
 :func:`~ampere.results.add_residuals` and
 :func:`~ampere.results.gp_localisation`, gain ``component=`` — one of
 :data:`~ampere.results.derived.COMPONENTS` — for a complex-valued dataset,
-stored and read back as ``<label>_<component>``.
+stored and read back as ``<label>_<component>``. A real-valued dataset in the
+same call is stored under its own label and read with the same ``component=``,
+so one call covers a joint fit. To plot such a group, name the datasets with
+``datasets=``.
 :func:`~ampere.results.plot_anomaly_score` needs neither: the
 :class:`~ampere.core.AnomalyScore` it draws has already been reduced to one
 real coordinate by :func:`~ampere.results.gp_localisation_score`, using the
