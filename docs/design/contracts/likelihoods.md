@@ -728,18 +728,40 @@ The spacing is **derived** as the largest with `B(h) = 10⁻¹²`. The extent of
 lattice is derived too, from `ν`, `N` and the residual, since an outlier moves
 the integrand to small `λ`: the number of nodes follows (78 for one sample at
 `ν = 5`, 166 for 50, 391 for 300, and about 1400 at `ν = 1`, `N = 300`; more for
-an outlier). `quadrature_step=h` overrides the spacing, and with it the
-guarantee. It is the spacing and not a number of nodes because the extent moves
-with the residual: a fixed number would move every node with the parameters. A
-spacing **coarser than the derived one warns**, once, with the value of its
-bound; one whose bound **exceeds 10⁻⁶ is refused**, at construction, because the
-bound depends on `ν + N`, the number of realisations, whatever the mask. A
-millionth of a nat is invisible in any posterior or evidence, and past it the
-error grows by orders of magnitude for a few tenths of the spacing (0.19 nats at
-a bound of 0.55) with nothing else to show it. A spacing so fine that more than
-4096 nodes would cover the prior of `λ` alone is refused too. A given spacing can change the density, so it is recorded in
-the likelihood's description and enters the problem's hash with it; `None` adds
-nothing to either.
+an outlier).
+
+Two keywords override it, one of them at a time: giving both is a
+`LikelihoodError`, because they set the same thing (*ruled by Peter, 2026-12-29*).
+
+- **`quadrature_tolerance=ε`**, in nats, is the one offered first. It is the most the
+  quadrature may move the log-likelihood. A relative error of the density of at
+  most `B` moves its logarithm by at most `−log(1 − B)`, and the errors of `b`
+  independent blocks add, so the spacing is the largest with
+  `B(h) = 1 − e^{−ε/b}`. It must be finite, above zero and **at most 10⁻⁶**. The
+  proof would support any `B < 1`; the ceiling is a choice. A millionth of a nat is
+  invisible in any posterior or evidence, and past it a wider spacing saves
+  little time while the error grows by orders of magnitude for a few tenths of
+  the spacing (0.19 nats at a bound of 0.55), with nothing else to show it.
+- **`quadrature_step=h`** gives the spacing itself. One **coarser than the derived
+  one warns**, once, with its bound; one whose bound for a block **exceeds 10⁻⁶ is
+  refused**, at construction, because the bound depends on `ν + N`, the number of
+  realisations, whatever the mask. A tolerance does not warn: it is the user's
+  statement of the error accepted.
+
+Neither is a number of nodes, because the extent moves with the residual: a fixed
+number would move every node with the parameters. A setting so fine that more than
+4096 nodes would cover the prior of `λ` alone is refused.
+
+What was resolved is read from `quadrature_spacing`, `quadrature_nodes` (over all
+blocks, for a residual of zero and no mask) and `quadrature_bound` (nats, over all
+blocks), is in the `repr`, and is logged once at construction, at `INFO` on
+`"ampere.core"`, for the default as for either keyword.
+
+A spacing can change the density, so one **that is not the derived one** is recorded in
+the likelihood's description, as `quadrature_step`, and enters the problem's hash
+with it. Which keyword set it is not recorded: a tolerance and the spacing it
+resolves to are one problem, and so are the default and the derived spacing given
+by hand.
 
 *What 10⁻¹² is not.* It is the error of the **quadrature**, relative to the
 density. The computed log-density also carries the rounding of the
@@ -854,9 +876,18 @@ has to be decomposed here, and refuses: `QuasisepGP`, `HilbertSpaceGP`,
 `EquispacedFourierGP` and `VecchiaGP`, through
 `GPSolver.with_estimated_covariance`, the hook a solver implements to admit it. So does
 a dense solver in less than float64, and on torch a `FixedCovarianceNoise` in
-less than float64 beside uncertainties: float32 resolves the `eᵢ` to some 10⁻⁷ of
-the largest, and where the matrix is a million times fainter in one direction
-than in another a 20σ residual there costs 0.2 nats, at 10⁸ times 7. A sum takes one
+less than float64 beside uncertainties. *Refusing float32 only for a matrix it
+cannot resolve was tried and is not possible before the density is evaluated.*
+Beside a GP the `eᵢ` belong to `T` against `A(θ) = K(θ) + diag(σ²)`, so they move
+with the hyperparameters, and their spread does not decide the error by itself.
+Measured with a 20σ residual in the faintest direction (the largest of twelve
+random bases, against the exact decomposition): with `T` as large as `σ²`, 10
+samples and 15 realisations, the error is 4·10⁻⁶ nats when that direction is as
+bright as the rest, 2·10⁻⁴ at a ratio of 10⁻², 0.01 at 10⁻⁴, 2 at 10⁻⁶; at the one
+ratio of 0.1 it is 2·10⁻⁵ nats for `T = σ²` and 2 for `T = 10⁶σ²` (30 with 100
+samples). Beside uncertainties alone nothing would be gained: the decomposition is
+made once in float64, and a lowered torch problem scores in float64 whatever the
+`dtype` of its noise model. A sum takes one
 process: a second one, or a joint group's, is refused by name. `conditional` returns the mean and variance
 of the mixture, the leave-one-out terms are ratios of two such marginals
 (losing a sample leaves `ν` unchanged), and the draws are a Student-t plus a

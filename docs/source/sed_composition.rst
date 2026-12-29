@@ -338,7 +338,9 @@ evaluation takes 0.1 to 2 ms.
 (give one matrix, or leave the process out: beside uncertainties alone, blocks
 are fine); any solver but
 :class:`~ampere.core.DenseGP`; complex data; no more realisations than
-samples; and single precision.
+samples; and single precision. float32 can be wrong by tens of nats here, and how
+wrong depends on the parameters, so it cannot be checked before a fit; use float64,
+which is the default.
 
 **A warning you may see.** If, relative to the other noise, one matrix is some
 fifteen orders of magnitude smaller for some samples than for others,
@@ -352,14 +354,123 @@ nothing.) A second warning says that a residual of ten thousand standard
 deviations or more made the integral too long to finish; start the fit nearer the
 data.
 
-**Overriding the quadrature.** ``quadrature_step=`` sets the spacing of the
-integral's nodes, in the logarithm of the Student-t's scale, in place of the
-derived one. A wider spacing is faster and gives up the guarantee: at 1.4 times
-the derived one the bound on the error rises to as much as 1e-6. ampere warns with
-the bound's value when the spacing is wider than the derived one, and refuses one
-whose bound is above 1e-6. A finer one takes more time and memory for the same
-answer. It is part of the run's
-hash when given. There is rarely a reason to use it.
+.. _estimated-covariance-quadrature:
+
+Controlling the integral's accuracy and time
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**You can leave this alone.** The default computes the integral to the last digits
+float64 has, and the tables below show that a looser setting saves little time.
+What there is to control is the *spacing* of the integral's nodes, in the logarithm
+of the Student-t's scale: a wider spacing means fewer nodes, less time and a larger
+error. Two keywords set it, and passing both is an error, because they set the same
+thing:
+
+* ``quadrature_tolerance=`` says how much the integral may move the log-likelihood,
+  in nats, and ampere finds the widest spacing that guarantees it. This is the one
+  to use. It accepts anything above zero and up to 1e-6.
+* ``quadrature_step=`` gives the spacing itself, for reproducing a run or for
+  studying the method. ampere warns when it is wider than the default, and refuses
+  one whose guaranteed relative error is above 1e-6.
+
+With neither, the spacing is the widest that guarantees 1e-12, which is below
+float64's rounding for most log-likelihoods. Whatever was set, the noise model shows
+what came of it::
+
+    >>> noise = FixedCovarianceNoise(
+    ...     matrix * u.Jy**2, family="student_t", n_realisations=35,
+    ...     quadrature_tolerance=1e-8,
+    ... )
+    >>> noise
+    FixedCovarianceNoise(30x30, student_t from 35, quadrature_spacing=0.2106,
+                         quadrature_nodes=98, quadrature_bound=1e-08 nats)
+
+The three are attributes too: ``noise.quadrature_spacing``,
+``noise.quadrature_nodes`` (for a residual of zero; an outlier adds some) and
+``noise.quadrature_bound``. The same numbers are logged once, when the noise model
+is made, whichever keyword was used or none. To see them, turn on the ``INFO`` level
+of Python's logging, for example with ``logging.basicConfig(level=logging.INFO)``.
+A spacing other than the default is part of the run's hash; a tolerance and the
+spacing it leads to give the same hash.
+
+**The tolerance is a bound, and the actual error is usually much smaller.** The bound
+is proved for every matrix, kernel and residual, so it has to allow for the worst of
+them. In the tables below, the error at the loosest setting is at least twenty thousand
+times smaller than the bound.
+
+The tables time one evaluation of the log-likelihood, without its gradient, at
+settings ampere accepts. "Actual error" is the difference from the same likelihood at a
+quarter of the default spacing, on the reference backend; "below 1e-13" means that only
+rounding is left. "Relative" is the time over the default's on the same backend. First, 30
+samples with a covariance from 35 realisations, beside uncertainties and a Gaussian
+process:
+
+.. csv-table::
+   :file: plots/quadrature_small.csv
+   :header-rows: 1
+
+The same with 400 samples and 450 realisations:
+
+.. csv-table::
+   :file: plots/quadrature_large.csv
+   :header-rows: 1
+
+And 400 samples beside uncertainties alone, with no process:
+
+.. csv-table::
+   :file: plots/quadrature_errors.csv
+   :header-rows: 1
+
+These are medians of 40 timings, taken on an AMD Ryzen 9 6900HS restricted to two CPUs
+(Linux under WSL2, no accelerator), with two threads for OpenMP, OpenBLAS and MKL.
+Differences of a few per cent are noise. Yours will differ, but the pattern should not.
+Beside a process, the time goes into factorising the covariance, once per evaluation
+whatever the spacing, and the tolerance makes no difference worth having. Beside
+uncertainties alone that is done in advance and the nodes are most of the work: the
+loosest tolerance saves 10 to 20 per cent of an evaluation that takes under a millisecond.
+
+.. plot:: plots/quadrature_runtime.py
+   :alt: Three panels of the time of one evaluation relative to the default, against
+      the spacing, for the reference, torch and jax backends. With 30 samples and
+      with 400 samples beside a process the lines are flat at about 1. With 400
+      samples beside uncertainties alone they fall from 1 at the default spacing to
+      between 0.8 and 0.9 at the widest spacing accepted.
+
+   The times of the three tables. The dotted line is the default spacing.
+
+The next two figures go beyond what ampere accepts (the shaded range), to show where a
+coarse spacing would begin to matter. The error of the log-likelihood grows very fast
+with the spacing: at twice the default it is still a few millionths of a nat at
+most, at three times it is 1e-4 to 1e-2.
+
+.. plot:: plots/quadrature_error.py
+   :alt: Two panels, for 30 and 400 samples, of the error of the log-likelihood in
+      nats on a logarithmic scale against the spacing. The proved bound rises from
+      1e-12 at the default spacing through 1e-6, where the shaded refused range
+      begins, to a few tenths. The actual error stays below it throughout, by four to
+      six orders of magnitude where the refused range begins and by one or two at the
+      widest spacings.
+
+   The proved bound and the actual error. Errors below 1e-13 are rounding and are
+   not drawn.
+
+The effect on a result is smaller still. For the same two problems, this is how far
+the mean of the posterior of the process's amplitude moves (its logarithm, with a flat
+prior and the length scale held), in units of its own standard deviation. Within the
+accepted range it moves by less than 1e-10 of the error bar. It takes a spacing about
+four times the default to move it by a hundredth.
+
+.. plot:: plots/quadrature_outcome.py
+   :alt: Two panels, for 30 and 400 samples, of the shift of a fitted amplitude in
+      posterior standard deviations, on a logarithmic scale, against the spacing. It
+      is about 1e-12 where the shaded refused range begins and reaches a dashed line
+      at one hundredth of the error bar at about four times the default spacing.
+
+   The effect of the spacing on a fitted parameter. The dashed line is a hundredth of
+   its error bar.
+
+A setting much finer than the default only costs time and memory. One that would need
+more than 4096 nodes for an ordinary residual is refused.
 
 See also
 ---------
