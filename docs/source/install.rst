@@ -62,7 +62,8 @@ installed:
     $ pixi install -e dev
 
 That is the daily-use environment: Python 3.13, ampere as an editable
-install, the developer tooling, and the ``zeus`` and ``extinction`` extras.
+install, the developer tooling, and the ``zeus``, ``extinction`` and
+``specutils`` extras.
 Then run anything through ``pixi run``:
 
 .. code-block:: console

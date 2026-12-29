@@ -512,7 +512,11 @@ radial-velocity step, and let the model meet each one where it was measured.
 ampere ships no radial-velocity step yet, so that shift is a
 :class:`~ampere.core.Transformation` of your own (or part of your model). Data
 that only exist already resampled should carry their covariance, through
-:class:`~ampere.core.FixedCovarianceNoise` (:doc:`sed_composition`). An SDSS
+:class:`~ampere.core.FixedCovarianceNoise` (:doc:`sed_composition`). Its matrix
+is *added* to the container's own error bars, so a spectrum fitted with its
+whole covariance must not carry the diagonal errors as well: build the
+``Spectrum`` without uncertainties, or keep only a further independent error on
+it. An SDSS
 ``spec`` file is such a product, a coadd on a common logarithmic grid, and it
 publishes per-pixel inverse variances only.
 

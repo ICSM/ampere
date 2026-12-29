@@ -92,10 +92,15 @@ def test_import_of_the_door_does_not_import_specutils() -> None:
         [
             sys.executable,
             "-c",
-            ("import sys\nimport ampere.spectroscopy\nprint('specutils' in sys.modules)\n"),
+            (
+                "import sys\n"
+                "import ampere.spectroscopy\n"
+                "extra = ('specutils', 'asdf', 'gwcs', 'ndcube')\n"
+                "print([name for name in extra if name in sys.modules])\n"
+            ),
         ],
         capture_output=True,
         text=True,
         check=True,
     )
-    assert probe.stdout.strip() == "False"
+    assert probe.stdout.strip() == "[]"

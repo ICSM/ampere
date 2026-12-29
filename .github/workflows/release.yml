@@ -172,6 +172,7 @@ jobs:
           - {extra: nautilus, probe: "nautilus"}
           - {extra: ultranest, probe: "ultranest"}
           - {extra: blackjax, probe: "blackjax"}
+          - {extra: specutils, probe: "specutils"}
           - {extra: all, probe: "ampere.backends.torch, ampere.backends.jax"}
     steps:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7

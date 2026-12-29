@@ -16,7 +16,6 @@ from typing import Any
 
 import astropy.units as u
 import numpy as np
-from astropy.nddata import InverseVariance, StdDevUncertainty, VarianceUncertainty
 
 from ampere.core import OptionalDependencyError, Spectrum
 from ampere.core.results_schema import record_sort_order
@@ -41,14 +40,17 @@ def from_specutils(spectrum: Any, *, require_uncertainty: bool = False) -> Spect
 
         spectrum = from_specutils(Spectrum.read("spec-0266-51602-0001.fits"))
 
-    **The spectral axis** is converted to micron from whatever it is in: a
+    **The spectral axis** is taken as given and converted to micron from whatever it is in: a
     wavelength, a frequency, a wavenumber or a photon energy. A velocity axis
     is converted with the spectrum's own ``rest_value`` and
     ``velocity_convention``, and refused without both. Nothing is shifted for a
-    redshift or radial velocity the spectrum carries, and vacuum and air
+    redshift or radial velocity the spectrum carries (a non-zero one is recorded
+    in ``meta``, so that a spectrum already shifted to rest with it can be told
+    from an observed one, where specutils kept it), and vacuum and air
     wavelengths are not converted.
 
-    **The flux** keeps its unit; none is assumed or converted. ampere's models
+    **The flux** keeps its unit; none is assumed or converted. A logarithmic
+    unit (a magnitude, dex or decibel) and a complex flux are refused. ampere's models
     emit Jy, and a problem whose data are in another unit is refused when it is
     composed, so convert first where needed. For a flux per unit wavelength (an
     SDSS spectrum) that is specutils' own
@@ -62,7 +64,9 @@ def from_specutils(spectrum: Any, *, require_uncertainty: bool = False) -> Spect
     **The mask.** ``True`` (or non-zero) in the specutils mask excludes a sample.
     A sample is also masked when its value or uncertainty is not finite, or its
     uncertainty, variance or inverse variance is not positive (so an SDSS
-    ``ivar = 0`` pixel is masked, not given an infinite error). A masked sample's
+    ``ivar = 0`` pixel is masked, not given an infinite error), or the standard
+    deviation that comes of it is not finite and positive (an infinite inverse
+    variance, say). A spectrum with no unmasked sample is refused. A masked sample's
     value and uncertainty are replaced by the placeholders ``0`` and ``1``.
 
     **The axis order.** A ``Spectrum``'s axis is strictly increasing. A
@@ -74,7 +78,8 @@ def from_specutils(spectrum: Any, *, require_uncertainty: bool = False) -> Spect
 
     ``meta`` records ``spectral_axis_unit`` (as given), ``uncertainty_type``,
     ``reordered`` (``None``, ``"reversed"`` or ``"sorted"``), for a velocity axis
-    ``rest_value`` and ``velocity_convention``, and the counts ``n_rows``,
+    ``rest_value`` and ``velocity_convention``, a non-zero ``redshift`` and
+    ``radial_velocity`` of the input, and the counts ``n_rows``,
     ``n_nonfinite_wavelength``, ``n_duplicate``, and over the samples returned
     ``n_flagged`` (by the input mask), ``n_nonfinite``,
     ``n_nonpositive_error`` and ``n_masked``. The input's own ``meta`` (a FITS
@@ -100,11 +105,12 @@ def from_specutils(spectrum: Any, *, require_uncertainty: bool = False) -> Spect
         When the argument is not a specutils spectrum, holds more than one
         spectrum, has a velocity axis without a rest value and convention or an
         axis that is not spectral or not positive, has an uncertainty of an
-        unknown type or of another shape than the flux, has no uncertainty under
-        ``require_uncertainty=True``, or has no sample with a finite wavelength.
+        unknown type, shape or unit, has a logarithmic or complex flux, has no
+        uncertainty under ``require_uncertainty=True``, or has no sample with a
+        finite wavelength or none left unmasked.
     """
     try:
-        import specutils
+        import specutils  # pyrefly: ignore[missing-import]
     except ImportError as error:
         raise OptionalDependencyError(
             "specutils",
@@ -119,6 +125,15 @@ def from_specutils(spectrum: Any, *, require_uncertainty: bool = False) -> Spect
             f"{type(spectrum).__name__}. From a SpectrumList or SpectrumCollection, pass one "
             f"of its spectra at a time."
         )
+    # Asked of ``spectrum.unit``: ``spectrum.flux`` itself fails on a logarithmic one.
+    unit = spectrum.unit
+    if isinstance(unit, u.FunctionUnitBase) or any(
+        base in (u.mag, u.dex, u.dB) for base in unit.bases
+    ):
+        raise SpecutilsError(
+            f"from_specutils: the flux is in {str(unit)!r}, a logarithmic unit; a Spectrum "
+            f"holds linear fluxes. Convert it to a linear unit first."
+        )
     if spectrum.flux.ndim != 1:
         raise SpecutilsError(
             f"from_specutils: the flux has shape {spectrum.flux.shape}, so it holds more than "
@@ -126,9 +141,10 @@ def from_specutils(spectrum: Any, *, require_uncertainty: bool = False) -> Spect
             f"and pass one spectrum at a time."
         )
 
+    if np.iscomplexobj(spectrum.flux.value):
+        raise SpecutilsError("from_specutils: the flux is complex; a Spectrum's is real.")
     wavelength, axis_meta = _wavelength(spectrum)
     values = np.array(spectrum.flux.value, dtype=np.float64)
-    unit = spectrum.flux.unit
     errors, nonpositive, uncertainty_type = _uncertainty(spectrum, unit, require_uncertainty)
     flagged = np.zeros(values.shape, dtype=bool)
     if spectrum.mask is not None:
@@ -143,6 +159,11 @@ def from_specutils(spectrum: Any, *, require_uncertainty: bool = False) -> Spect
         raise SpecutilsError(
             "from_specutils: the spectrum holds no sample with a finite wavelength."
         )
+    if mask[rows].all():
+        raise SpecutilsError(
+            "from_specutils: every sample is masked (by the input mask, or a value or "
+            "uncertainty that is not usable), so the spectrum holds no data."
+        )
     order = np.argsort(wavelength[rows], kind="stable")
     if np.all(order == np.arange(rows.size)):
         reordered = None
@@ -155,6 +176,7 @@ def from_specutils(spectrum: Any, *, require_uncertainty: bool = False) -> Spect
 
     meta: dict[str, Any] = dict(
         axis_meta,
+        **_shift(spectrum),
         uncertainty_type=uncertainty_type,
         reordered=reordered,
         n_rows=int(values.size),
@@ -210,10 +232,26 @@ def _wavelength(spectrum: Any) -> tuple[np.ndarray, dict[str, Any]]:
     return wavelength, meta
 
 
+def _shift(spectrum: Any) -> dict[str, Any]:
+    """The input's non-zero redshift and radial velocity, for ``meta``."""
+    meta: dict[str, Any] = {}
+    redshift = getattr(spectrum, "redshift", None)
+    if redshift is not None and np.any(u.Quantity(redshift).value != 0.0):
+        meta["redshift"] = float(u.Quantity(redshift).value)
+    velocity = getattr(spectrum, "radial_velocity", None)
+    if velocity is not None and np.any(u.Quantity(velocity).value != 0.0):
+        meta["radial_velocity"] = str(velocity)
+    return meta
+
+
 def _uncertainty(
     spectrum: Any, unit: u.UnitBase, required: bool
 ) -> tuple[np.ndarray | None, np.ndarray, str | None]:
     """The standard deviation in *unit*, where it is not positive, and the input's type."""
+    # Here and not at module level: astropy.nddata imports astropy.table, which
+    # imports asdf when it is installed, and the front door should not.
+    from astropy.nddata import InverseVariance, StdDevUncertainty, VarianceUncertainty
+
     given = spectrum.uncertainty
     nonpositive = np.zeros(spectrum.flux.shape, dtype=bool)
     if given is None or given.array is None:
@@ -240,11 +278,19 @@ def _uncertainty(
         )
     declared = unit**power if given.unit is None else given.unit
     # sigma = array ** (1 / power), in the unit declared ** (1 / power). astropy
-    # refuses a unit that does not match the flux's when it is attached.
-    factor = (declared ** (1.0 / power)).to(unit)
-    nonpositive = np.isfinite(array) & (array <= 0.0)
+    # refuses a unit that does not match the flux's when it is attached, but not
+    # one changed afterwards.
+    try:
+        factor = (declared ** (1.0 / power)).to(unit)
+    except u.UnitConversionError as error:
+        raise SpecutilsError(
+            f"from_specutils: the {type(given).__name__} is in {str(declared)!r}, which does "
+            f"not match a flux in {str(unit)!r}. ({error})"
+        ) from error
     with np.errstate(divide="ignore", invalid="ignore"):
         errors = factor * array ** (1.0 / power)
+    # Judged on the result too: an infinite inverse variance gives sigma = 0.
+    nonpositive = (np.isfinite(array) & (array <= 0.0)) | (errors <= 0.0)
     return errors, nonpositive, type(given).__name__
 
 

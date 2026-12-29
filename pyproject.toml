@@ -797,8 +797,9 @@ torch = { version = "*", index = "https://download.pytorch.org/whl/cpu" }
 ampere-astro = { path = ".", editable = true, extras = ["extinction"] }
 
 # W8.11: the specutils adapter's rows (tests/spectroscopy/test_specutils.py).
-# In `dev` and `default` only, which is where CI runs tests/spectroscopy (the
-# dev `core` cell); elsewhere those rows skip by name.
+# In `dev` and `default` only, so CI runs these rows in its dev `core` cell.
+# The torch, jax, sbi and nested `core` cells run tests/spectroscopy too, and
+# skip them by name.
 [tool.pixi.feature.specutils.pypi-dependencies]
 ampere-astro = { path = ".", editable = true, extras = ["specutils"] }
 

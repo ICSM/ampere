@@ -214,6 +214,43 @@ class TestTheUncertaintyAndMask:
         assert spectrum.meta["n_nonpositive_error"] == 2
         assert spectrum.meta["n_nonfinite"] == 2
 
+    def test_an_infinite_inverse_variance_is_masked_not_a_zero_error(self) -> None:
+        spectrum = from_specutils(make(uncertainty=InverseVariance([1.0, 1.0, 1.0, 1.0, np.inf])))
+        np.testing.assert_array_equal(spectrum.mask, [False] * 4 + [True])
+        np.testing.assert_array_equal(spectrum.uncertainty, np.ones(5))
+        assert spectrum.meta["n_nonpositive_error"] == spectrum.meta["n_masked"] == 1
+
+    def test_an_inverse_variance_that_overflows_float32_is_masked(self) -> None:
+        sigma = np.array([1e-21, 1e-19, 1e-19, 1e-19, 1e-19], dtype=np.float32)
+        with np.errstate(over="ignore"):
+            ivar = sigma**-2
+        assert np.isinf(ivar[0]) and np.isfinite(ivar[1:]).all()
+        spectrum = from_specutils(make(uncertainty=InverseVariance(ivar)))
+        np.testing.assert_array_equal(spectrum.mask, [True] + [False] * 4)
+        assert np.all(spectrum.uncertainty > 0.0)
+
+    @pytest.mark.parametrize(
+        "kwargs, expected",
+        [
+            ({}, {}),
+            ({"redshift": 0.5}, {"redshift": 0.5}),
+            ({"radial_velocity": 30.0 * u.km / u.s}, {"radial_velocity": "30.0 km / s"}),
+        ],
+        ids=["none", "redshift", "radial_velocity"],
+    )
+    def test_a_redshift_is_recorded_and_the_axis_not_shifted(
+        self, kwargs: dict[str, Any], expected: dict[str, Any]
+    ) -> None:
+        spectrum = from_specutils(make(**kwargs))
+        np.testing.assert_allclose(spectrum.spectral_axis.values, WAVELENGTH, rtol=1e-12)
+        if not expected:
+            assert "redshift" not in spectrum.meta and "radial_velocity" not in spectrum.meta
+        for key, value in expected.items():
+            if key == "redshift":
+                assert spectrum.meta[key] == pytest.approx(value)
+            else:
+                assert u.Quantity(spectrum.meta[key]).to_value(u.km / u.s) == pytest.approx(30.0)
+
     def test_an_integer_mask_and_no_uncertainty(self) -> None:
         flux = np.array([1.0, 2.0, np.inf, 4.0, 5.0]) * u.Jy
         spectrum = from_specutils(make(flux=flux, mask=np.array([0, 4, 0, 0, 0])))
@@ -233,6 +270,34 @@ class TestTheRefusals:
     def test_an_unknown_uncertainty_type(self) -> None:
         with pytest.raises(SpecutilsError, match="UnknownUncertainty"):
             from_specutils(make(uncertainty=UnknownUncertainty(np.ones(5))))
+
+    @pytest.mark.parametrize("unit", [u.ABmag, u.STmag, u.mag, u.dex(u.Jy), u.dB(u.Jy)], ids=str)
+    def test_a_logarithmic_flux(self, unit: Any) -> None:
+        with pytest.raises(SpecutilsError, match="logarithmic"):
+            from_specutils(make(flux=u.Quantity(np.ones(5), unit, subok=True)))
+
+    def test_a_complex_flux(self) -> None:
+        with pytest.raises(SpecutilsError, match="complex"):
+            from_specutils(make(flux=np.ones(5) * (1 + 1j) * u.Jy))
+
+    def test_an_uncertainty_unit_that_cannot_convert(self) -> None:
+        # astropy refuses one at attachment, so it has to be changed afterwards.
+        spectrum = make(uncertainty=StdDevUncertainty(np.ones(5)))
+        spectrum.uncertainty._unit = u.K
+        with pytest.raises(SpecutilsError, match="does not match a flux"):
+            from_specutils(spectrum)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"mask": np.ones(5, dtype=bool)},
+            {"uncertainty": InverseVariance(np.zeros(5))},
+        ],
+        ids=["mask", "ivar-0"],
+    )
+    def test_no_usable_sample(self, kwargs: dict[str, Any]) -> None:
+        with pytest.raises(SpecutilsError, match="every sample is masked"):
+            from_specutils(make(**kwargs))
 
     def test_two_spectra_in_one_object(self) -> None:
         # From specutils 2 the spectral axis of a 2-D flux has to be named.
