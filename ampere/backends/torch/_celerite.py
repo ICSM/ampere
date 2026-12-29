@@ -166,7 +166,7 @@ class _FirstDerivativeOnly(torch.autograd.Function):
             f"celerite2's compiled kernels, and the reverse pass of {ctx.operation!r} cannot "
             f"itself be differentiated. Where an exact Hessian is needed, use DenseGP (or the "
             f"approximate HilbertSpaceGP and EquispacedFourierGP); otherwise take finite "
-            f"differences of the gradient, which is exact."
+            f"differences of the gradient, which is exact to rounding."
         )
 
 

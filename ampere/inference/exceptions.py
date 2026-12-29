@@ -92,7 +92,8 @@ class HessianFallbackWarning(UserWarning):
     Issued once per ``optimise(method="map")`` where a piece of the density has a
     first derivative and no second, as :class:`QuasisepGP` has on torch and, with
     its default provider, on jax. The mode is not affected. The message names
-    the piece, and says what was differenced.
+    the piece, what was differenced and how well two estimates of the covariance
+    from the same differences agree.
     """
 
 

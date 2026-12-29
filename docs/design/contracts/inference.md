@@ -1730,8 +1730,8 @@ of the same point. The `Optimum` records the density in both conventions,
 each named for what it is. The covariance is the inverse Hessian of the
 negated objective in the unconstrained coordinates — central differences on
 the scipy route, autodiff on the native ones (*Amended W8.38*: central
-differences of the exact gradient, with a `HessianFallbackWarning`, where a
-piece has a first derivative and no second) — or `None` with a
+differences of the gradient, with a `HessianFallbackWarning` that states how
+well they agree, where a piece has a first derivative and no second) — or `None` with a
 `covariance_refusal` naming the reason when the Hessian is not positive
 definite; it is never silently regularised.
 

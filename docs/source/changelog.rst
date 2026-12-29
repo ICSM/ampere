@@ -11,16 +11,17 @@ Unreleased
   ``optimise(method="map")`` with ``QuasisepGP``. On torch the Hessian lacked
   every second-derivative term through the solver, silently and at every
   signal-to-noise ratio: the covariance was refused as "a saddle" where there was
-  none, or could be returned wrong. On jax, with the default provider, the call
-  raised ``NotImplementedError`` after the fit. Discard any such covariance, and
+  none, or could be returned wrong. On jax, with ``QuasisepGP`` as it comes on a
+  CPU, the call raised ``NotImplementedError`` after the fit. Discard any such covariance, and
   an ensemble start drawn from it. The modes were right, and values and gradients
   are unchanged, so fits with NUTS or an ensemble sampler, and VI with any guide
   but ``"laplace"``, are unaffected. The covariance now comes from differences of
-  the exact gradient, with one :class:`~ampere.inference.HessianFallbackWarning`
-  per fit (:doc:`optimisers`). A second derivative through the torch solver now
+  the gradient, with one :class:`~ampere.inference.HessianFallbackWarning` per fit
+  that says how well they agree (:doc:`optimisers`). A second derivative through the torch solver now
   raises an error naming it, so ``VIEngine(guide="laplace")`` and
-  ``optimise(method="vi")``, which had the same fault, refuse
-  ``QuasisepGP`` on torch; on jax they raise as before.
+  ``optimise(method="vi")``, which had the same fault, refuse ``QuasisepGP`` on
+  torch; on jax, where they raised already, the error now names the solver and
+  the alternatives.
 * **The PHOENIX example's emulator was retrained and its flux constant
   corrected.** ``examples/phoenix_star`` and ``examples/star_disc`` now give
   :math:`F_\nu` ten times fainter than before (the old conversion constant was
