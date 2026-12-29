@@ -82,8 +82,7 @@ returns its covariance are all this case. Adding it to a
 :class:`~ampere.core.GaussianProcessNoise` with ``+`` keeps the flexible
 likelihood as well, and a covariance *estimated* from a finite number of
 realisations says so with ``family="student_t", n_realisations=N``, which widens
-the likelihood accordingly (with few realisations *and* uncertainties on the
-container, trust it for parameters but not for model comparison).
+the likelihood accordingly; see :ref:`estimated-covariance` below.
 
 **One fitting problem.** :class:`~ampere.core.dataset.FittingProblem` binds
 the model and the :class:`~ampere.core.DatasetCollection`, and does
@@ -294,6 +293,63 @@ are backend-neutral, so none of that code changes at all — only
 ``examples.sed_composition.sed_composition.build_model`` and
 ``examples.sed_composition.sed_composition.build_instruments``, which
 this example already routes through one backend-name flag.
+
+.. _estimated-covariance:
+
+A covariance estimated from realisations
+----------------------------------------
+
+A covariance measured from ``N`` simulations, or from ``N`` repeats, is itself
+uncertain, and a Gaussian likelihood that takes it as exact is over-confident.
+Say where it came from::
+
+    noise = FixedCovarianceNoise(
+        matrix * u.Jy**2, family="student_t", n_realisations=N
+    )
+    noise = noise + GaussianProcessNoise(kernel)  # optional
+
+and the likelihood is averaged over the true covariance. Alone it is a
+Student-t with ``N - p`` degrees of freedom for ``p`` samples. With uncertainties
+on the container, a Gaussian process, or both, the sum is no longer a Student-t;
+its density is a one-dimensional integral, which ampere computes to a proved
+relative error of 1e-12. It works on every backend, with gradients and Hessians.
+
+**When to use it.** Whenever ``N`` is known and is not many times ``p``. In 150
+synthetic data sets of 30 samples with 35 realisations, treating the matrix as
+known gave 68 per cent intervals on a kernel's amplitude that held the truth in 8
+to 58 per cent of cases. The Student-t cannot repair a matrix from barely
+enough realisations, however: when the true covariance is thought of as fixed,
+intervals on the *data* are then too wide, and a kernel's amplitude can come out
+too large (by a factor 1.5 on average in the worst case measured, with ``N - p``
+of 5; close to nominal coverage at 30). Prefer more realisations or fewer bins.
+
+**What it costs.** Beside a Gaussian process, one eigendecomposition per
+evaluation: about 4 to 14 times the Gaussian likelihood's value and 2 to 4 times
+its value and gradient, for 50 to 400 samples (on two CPU threads, about 1 ms at 50
+samples and 15 to 50 ms at 400). Beside uncertainties alone the decomposition is done once and an
+evaluation takes 0.1 to 2 ms.
+
+**What it refuses.** A Gaussian process beside a matrix given in several blocks
+(give one matrix, or leave the process out: beside uncertainties alone, blocks
+are fine); any solver but
+:class:`~ampere.core.DenseGP`; complex data; and no more realisations than
+samples.
+
+**A warning you may see.** If the matrix is smaller than the other noise by some
+fifteen orders of magnitude in some direction, and the residual there is an
+outlier, floating-point arithmetic loses the Student-t's heavy tail, and the
+log-likelihood can be too low by many units. ampere says so once per noise model.
+Check the matrix's unit first, then the upper end of the kernel's amplitude
+prior; if both are right, mask the outlier, or drop the matrix, which adds
+nothing measurable there. A second warning says that a residual of millions of
+standard deviations made the integral too long to finish; start the fit nearer
+the data.
+
+**Overriding the quadrature.** ``quadrature_step=`` sets the spacing of the
+integral's nodes, in the logarithm of the Student-t's scale, in place of the
+derived one. A wider spacing is faster and gives up the guarantee: at 1.4 times
+the derived one the bound on the error rises to as much as 1e-6. It is part of the run's
+hash when given. There is rarely a reason to use it.
 
 See also
 ---------
