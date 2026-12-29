@@ -99,11 +99,17 @@ class ApproximateJacobianWarning(UserWarning):
 
 
 class HessianFallbackWarning(UserWarning):
-    """The optimiser's covariance came from finite differences of the density (W8.21).
+    """The optimiser's covariance came from finite differences, not an exact Hessian (W8.21, W8.38).
 
-    Issued once per ``optimise(method="map")`` where a foreign function, which
-    has a first derivative at most, stands in the way of the exact Hessian. The
-    mode is not affected. The message names the function.
+    Issued once per ``optimise(method="map")`` where a piece of the density has a
+    first derivative and no second. Two cases raise it. A foreign function, which
+    has a first derivative at most (W8.21): the differences are of the density,
+    and the message names the function. And a piece of ampere's own with a
+    gradient rule and no second, as :class:`QuasisepGP` has on torch and, with
+    its default provider, on jax (W8.38): the differences are central ones of the
+    gradient, and the message names the piece, what was differenced and how well
+    two estimates of the covariance from the same differences agree. The mode is
+    not affected in either.
     """
 
 

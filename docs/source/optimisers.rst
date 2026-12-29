@@ -85,11 +85,14 @@ below).
 jax) as the fallback — a quasi-Newton step from a prior draw can leap into a
 saturated bijection, so the fallback walks into the bulk with Adam and
 finishes with the quasi-Newton method again. The covariance is an autodiff
-Hessian, or, if the problem holds a foreign function, which has no second
-derivative, one from finite differences, and
-:class:`~ampere.inference.HessianFallbackWarning` says so. The route finds the same mode as the scipy route to ``1e-3`` in every
-unconstrained coordinate (a conformance row says so on every backend with a
-realisation), and on the reference backend it refuses by name:
+Hessian, with two exceptions that :class:`~ampere.inference.HessianFallbackWarning`
+announces: a problem that holds a foreign function, which has no second
+derivative, takes finite differences of the density; and where a piece of the
+density has a first derivative and no second, central differences of the
+gradient (see "When the covariance comes from differences" below). The route
+finds the same mode as the scipy route to ``1e-3`` in every unconstrained
+coordinate (a conformance row says so on every backend with a realisation), and
+on the reference backend it refuses by name:
 
 .. code-block:: pycon
 
@@ -247,3 +250,56 @@ Bayesian optimisation is deliberately not offered. Its surrogate assumes a
 high-dimensional standard-normal latent and a locally linear objective, which
 a posterior of ten to fifty curved, often multimodal parameters does not
 supply; an expensive simulator is the SBI layer's case first.
+
+When the covariance comes from differences
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:class:`~ampere.core.QuasisepGP` on torch, and on jax with its default provider
+on a CPU, runs celerite2's compiled recursions, which have a gradient exact to
+rounding and no second derivative. ``method="map"`` then takes the Hessian by
+central differences of that gradient and issues one
+:class:`~ampere.inference.HessianFallbackWarning` per fit. The mode is not
+affected. Python shows the same message once per line of your code, so fits in a
+loop whose messages agree show the first only.
+
+It costs at least two gradient calls per free parameter. That doubles where the
+gradient's rounding shows, as in long spectra at a high signal-to-noise ratio,
+and is twelve per parameter at the very most. ``Optimum.evaluations`` counts them.
+
+At the same point, the standard deviations (relative) and the correlations agreed
+with :class:`~ampere.core.DenseGP`'s exact ones to ``2e-5`` or better in every case
+tried: 50 and 300 points with 2, 5 and 12 parameters on both backends, and
+3000 points with 2 and 5 parameters on torch, each at signal-to-noise ratios of 1,
+100, 1000 and 10 000. The error grows with the number of points and with the
+signal-to-noise ratio, so the warning says how well two estimates from the same
+differences agree. Where they disagree by more than ``1e-3`` it says plainly that
+the covariance is approximate. Their agreement shows the rounding, and is not a
+bound on the error. The result's ``message`` records the same in one clause (the
+differences, the gradient calls, the agreement), so a saved result still says it.
+
+For an exact Hessian use ``DenseGP``, or ``QuasisepGP(provider="scan")`` on jax.
+``VIEngine(guide="laplace")`` and ``optimise(method="vi")`` need one, take no
+differences, and refuse ``QuasisepGP`` by name on torch and on jax's default
+provider. With a :class:`~ampere.core.ForeignFunction` in the problem the
+density is differenced and not its gradient, as it was before.
+
+**A piece of your own.** ampere takes this fall-back when a backend says that a
+second derivative is missing. A ``torch.autograd.Function`` that computes its
+``backward`` outside torch, with or without ``once_differentiable``, does not say
+so: torch returns a Hessian without that piece's second derivatives, silently, and
+ampere cannot tell. Check such a covariance against ``method="scipy"``.
+
+Known issues in the betas
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* **1.0.0b1 and 1.0.0b2: do not use the covariance of** ``optimise(method="map")``
+  **with** ``QuasisepGP`` **on torch.** The Hessian lacked every second-derivative
+  term that passes through the solver, at every signal-to-noise ratio and
+  without an error. In the cases tried the covariance was refused as "a saddle", a
+  false diagnosis; a wrong covariance could also be returned. On jax, with
+  ``QuasisepGP`` as it comes on a CPU, the same call raised ``NotImplementedError``
+  after the fit.
+  The mode, the density and its gradient are right, so NUTS and the ensemble
+  samplers are unaffected. ``VIEngine(guide="laplace")`` and
+  ``optimise(method="vi")``, which take the same Hessian, are affected in the
+  same way; the other guides are not. Upgrade, or use ``DenseGP``.

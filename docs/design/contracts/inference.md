@@ -1754,9 +1754,12 @@ samples, so it is offered as the alternative start, not as a third estimate
 of the same point. The `Optimum` records the density in both conventions,
 each named for what it is. The covariance is the inverse Hessian of the
 negated objective in the unconstrained coordinates — central differences on
-the scipy route, autodiff on the native ones, except that a problem holding a
-foreign function has no autodiff Hessian and takes the differences there too,
-with a `HessianFallbackWarning` *(amended W8.21)* — or `None` with a
+the scipy route, autodiff on the native ones, with two exceptions, each with a
+`HessianFallbackWarning`: a problem holding a foreign function has no autodiff
+Hessian and takes the differences of the density there too *(amended W8.21)*;
+and where a piece has a first derivative and no second, central differences of
+the gradient, the warning stating how well they agree and the `Optimum`'s
+`message` recording it too *(amended W8.38)* — or `None` with a
 `covariance_refusal` naming the reason when the Hessian is not positive
 definite; it is never silently regularised.
 

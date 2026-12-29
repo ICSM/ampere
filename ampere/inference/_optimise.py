@@ -63,7 +63,10 @@ The routes
     torch and jax: a gradient MAP through :func:`ampere.core.realise` —
     ``torch.optim.LBFGS`` (Adam as the fallback) or
     ``jax.scipy.optimize.minimize(method="BFGS")`` (``optax.adam`` as the
-    fallback) — with an autodiff Hessian.
+    fallback) — with an autodiff Hessian, or, where a piece has a first
+    derivative and no second (``QuasisepGP`` on torch and, by default, on jax),
+    central differences of the gradient and a
+    :class:`~ampere.inference.HessianFallbackWarning` (W8.38).
 ``"vi"``
     torch and jax: :class:`~ampere.inference.VIEngine`'s fitted ``laplace``
     guide, its mean as the point and its covariance as the covariance.
@@ -85,13 +88,15 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import warnings
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
 from ampere.core.dataset import LIKELIHOOD_COMPONENT, FittingProblem
+from ampere.core.exceptions import CapabilityError
 from ampere.core.foreign import ForeignDerivativeError
 from ampere.results import Optimum, StartSummary, hash_of, provenance_attrs
 
@@ -111,6 +116,7 @@ __all__ = [
     "constrained_objective",
     "covariance_from_hessian",
     "finite_difference_hessian",
+    "gradient_difference_hessian",
     "optimise",
     "saturated_bounds",
     "warm_start_gp",
@@ -177,6 +183,40 @@ CONSTRAINED, UNCONSTRAINED = "constrained", "unconstrained"
 #: indistinguishable from zero at finite-difference precision, and a
 #: covariance built from it would be a confident ball around a flat direction.
 _EIGENVALUE_FLOOR = 1e-8
+
+#: The steps of :func:`gradient_difference_hessian`, chosen by measurement and not
+#: by theory (W8.38). A step is this times ``max(1, |u_i|)``. The textbook
+#: ``eps^(1/3)`` assumes a gradient exact to the machine precision, which
+#: ``QuasisepGP``'s is not at high signal-to-noise. Against ``DenseGP``'s Hessian,
+#: from 50 to 3000 points and signal-to-noise 1 to 10^4, ``1e-4`` was best or close
+#: to it except in the hardest cells, where ``1e-3`` was.
+_GRADIENT_STEP = 1e-4
+
+#: The scaled asymmetry of the rows above which they are taken once more, ten
+#: times wider: a Hessian is symmetric, so what is left over is rounding.
+_ASYMMETRY_REDONE = 1e-6
+
+#: How wide that second step may be, as a fraction of ``max(1, |u_i|)`` and of the
+#: coordinate's curvature scale ``1/sqrt(|H_ii|)``. The first matters where the
+#: curvature is nearly nothing: at a mode against a bound the scale is hundreds
+#: of units of ``u``, over which the density is anything but quadratic.
+_WIDEST_STEP = (1e-3, 0.05)
+
+#: The same for a gradient computed in float32, whose rounding asks for more.
+_WIDEST_STEP_SINGLE = (1e-2, 0.3)
+
+#: A step over the first fraction of the curvature scale is taken again at the
+#: second, at most :data:`_STEP_ROUNDS` times.
+_STEP_TOO_WIDE = 1e-2
+_STEP_NARROWED = 1e-3
+_STEP_ROUNDS = 4
+
+#: The disagreement between the two halves of a differenced covariance above
+#: which the warning calls it approximate.
+_APPROXIMATE = 1e-3
+
+#: Where ampere's own files are, for a warning to look past.
+_PACKAGE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "")
 
 
 # ---------------------------------------------------------------------------
@@ -507,6 +547,133 @@ def finite_difference_hessian(
             ) / (4.0 * step[i] * step[j])
             hessian[i, j] = hessian[j, i] = value
     return hessian
+
+
+class DifferencedHessian(NamedTuple):
+    """What :func:`gradient_difference_hessian` returns."""
+
+    #: The symmetrised Hessian.
+    hessian: np.ndarray
+    #: Two estimates that would be equal without rounding: the lower and the
+    #: upper triangle, each mirrored (for one parameter, the two steps').
+    halves: tuple[np.ndarray, np.ndarray]
+    #: ``max |R_ij - R_ji| / sqrt(|H_ii H_jj|)`` over the rows ``R`` as differenced;
+    #: infinite where a coordinate's scale was not found.
+    asymmetry: float
+    #: Calls of the gradient.
+    calls: int
+
+
+def _asymmetry(one: np.ndarray, other: np.ndarray) -> float:
+    """The largest ``|one - other|``, scaled by the diagonal; infinite if not finite."""
+    if not (np.all(np.isfinite(one)) and np.all(np.isfinite(other))):
+        return math.inf
+    scale = np.sqrt(np.abs(np.diag(one)))
+    difference = np.abs(one - other)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        scaled = np.where(difference > 0, difference / np.outer(scale, scale), 0.0)
+    return float(np.max(scaled))
+
+
+def gradient_difference_hessian(
+    gradient: Callable[[np.ndarray], np.ndarray], point: np.ndarray
+) -> DifferencedHessian:
+    """The Hessian at *point*, by central differences of *gradient*.
+
+    For a density with a gradient and no second derivative (W8.38). Each row is
+    ``(g(u + h e_i) - g(u - h e_i)) / 2h`` with ``h = 1e-4 max(1, |u_i|)``:
+    ``2 k`` calls for ``k`` parameters. Two things ask for more.
+
+    * **A coordinate narrower than a hundred steps** (by its curvature scale
+      ``1/sqrt(|H_ii|)``) is taken again at a thousandth of that scale, up to four
+      times.
+    * **Rows that disagree**, by a scaled asymmetry above ``1e-6``, are all taken
+      once more ten times wider, within :data:`_WIDEST_STEP`, and the more
+      symmetric set is kept. One parameter has no asymmetry, so it always takes
+      both steps and compares them.
+
+    So ``4 k`` calls are usual at high signal-to-noise and ``12 k`` the most. A step
+    is never widened for being small beside the curvature scale, only to escape
+    rounding. A gradient whose every value is a float32 is taken to have been
+    computed in float32, and gets the wider limits.
+    """
+    x = np.asarray(point, dtype=float).reshape(-1)
+    n = x.size
+    size = np.maximum(1.0, np.abs(x))
+    calls = 0
+    single = True
+
+    def difference(rows: np.ndarray, step: np.ndarray, wanted: np.ndarray) -> None:
+        nonlocal calls, single
+        for i in np.flatnonzero(wanted):
+            up, down = x.copy(), x.copy()
+            up[i] += step[i]
+            down[i] -= step[i]
+            above, below = (np.asarray(gradient(at), dtype=float) for at in (up, down))
+            with np.errstate(over="ignore", invalid="ignore"):
+                single = single and all(
+                    np.array_equal(g, g.astype(np.float32)) for g in (above, below)
+                )
+            rows[i] = (above - below) / (up[i] - down[i])
+            calls += 2
+
+    def scale_of(rows: np.ndarray) -> np.ndarray:
+        curvature = np.abs(np.diag(rows))
+        usable = np.isfinite(curvature) & (curvature > 0)
+        return np.where(usable, 1.0 / np.sqrt(np.where(usable, curvature, 1.0)), math.inf)
+
+    step = _GRADIENT_STEP * size
+    rows = np.empty((n, n))
+    difference(rows, step, np.ones(n, dtype=bool))
+    for _ in range(_STEP_ROUNDS):
+        scale = scale_of(rows)
+        # A step below the coordinate's own rounding would difference nothing.
+        narrowed = np.maximum(_STEP_NARROWED * scale, 1e3 * np.spacing(np.abs(x)))
+        wanted = (step > _STEP_TOO_WIDE * scale) & (narrowed < step)
+        if not wanted.any():
+            break
+        step = np.where(wanted, narrowed, step)
+        difference(rows, step, wanted)
+    scale = scale_of(rows)
+    settled = not np.any(step > _STEP_TOO_WIDE * scale)
+
+    asymmetry = _asymmetry(rows, rows.T)
+    halves = (np.tril(rows) + np.tril(rows, -1).T, np.triu(rows) + np.triu(rows, 1).T)
+    if n == 1 or asymmetry > _ASYMMETRY_REDONE:
+        of_size, of_scale = _WIDEST_STEP_SINGLE if single else _WIDEST_STEP
+        factor = of_size / _GRADIENT_STEP
+        wider = np.minimum(factor * step, np.minimum(of_size * size, of_scale * scale))
+        wanted = wider > step
+        if wanted.any():
+            again = rows.copy()
+            difference(again, np.where(wanted, wider, step), wanted)
+            if n == 1:
+                halves, asymmetry = (rows, again), _asymmetry(rows, again)
+                rows = again if asymmetry > _ASYMMETRY_REDONE else rows
+            elif _asymmetry(again, again.T) < asymmetry:
+                rows, asymmetry = again, _asymmetry(again, again.T)
+                halves = (np.tril(rows) + np.tril(rows, -1).T, np.triu(rows) + np.triu(rows, 1).T)
+    return DifferencedHessian(
+        0.5 * (rows + rows.T), halves, asymmetry if settled else math.inf, calls
+    )
+
+
+def _covariance_spread(halves: tuple[np.ndarray, np.ndarray], offset: np.ndarray) -> float:
+    """How far apart the covariances of two estimates of a density's Hessian are.
+
+    The larger of the greatest relative difference of their standard deviations
+    and the greatest difference of their correlations, *offset* being the
+    Jacobian term's Hessian. Infinite where either is not a covariance.
+    """
+    found: list[tuple[np.ndarray, np.ndarray]] = []
+    for half in halves:
+        covariance, _ = covariance_from_hessian(offset - half)
+        if covariance is None:
+            return math.inf
+        widths = np.sqrt(np.diag(covariance))
+        found.append((widths, covariance / np.outer(widths, widths)))
+    (one, first), (other, second) = found
+    return float(max(np.max(np.abs(one / other - 1.0)), np.max(np.abs(first - second))))
 
 
 def covariance_from_hessian(hessian: Any) -> tuple[np.ndarray | None, str | None]:
@@ -860,9 +1027,9 @@ def _map_route(problem: FittingProblem, positions: np.ndarray, options: dict[str
     _warn_approximate_jacobian("optimise('map')", problem)
     realised = realise(problem)
     if problem.backend == "torch":
-        fit, hessian = _torch_fit, _torch_hessian
+        fit, hessian, gradient = _torch_fit, _torch_hessian, _torch_gradient
     elif problem.backend == "jax":
-        fit, hessian = _jax_fit, _jax_hessian
+        fit, hessian, gradient = _jax_fit, _jax_hessian, _jax_gradient
     else:  # a third registered realisation: the scipy route is the honest answer
         raise EngineError(
             f"optimise('map') knows how to drive the torch and jax realisations; this problem's "
@@ -890,6 +1057,8 @@ def _map_route(problem: FittingProblem, positions: np.ndarray, options: dict[str
     # The negated objective's Hessian: -(H[log_prob_unconstrained] - H[J]),
     # the first by the backend's autodiff, the second by finite differences
     # of the numpy-path term (module docstring: the term is cheap and smooth).
+    differenced: DifferencedHessian | None = None
+    cause = ""
     try:
         density_curvature = hessian(realised, mode)
     except ForeignDerivativeError as error:
@@ -908,10 +1077,24 @@ def _map_route(problem: FittingProblem, positions: np.ndarray, options: dict[str
         density_curvature = finite_difference_hessian(
             lambda u: float(problem.log_prob_unconstrained(u)), mode
         )
-    curvature = -(
-        density_curvature - finite_difference_hessian(lambda u: jacobian_term(problem, u), mode)
-    )
+    except Exception as error:
+        if not _lacks_second_derivative(error):
+            raise
+        differenced = gradient_difference_hessian(gradient(realised), mode)
+        density_curvature = differenced.hessian
+        evaluations += differenced.calls
+        cause = _where_raised(error)
+    jacobian_curvature = finite_difference_hessian(lambda u: jacobian_term(problem, u), mode)
+    curvature = -(density_curvature - jacobian_curvature)
     covariance, refusal = covariance_from_hessian(curvature)
+    if differenced is not None:
+        spread = (
+            None
+            if covariance is None
+            else _covariance_spread(differenced.halves, jacobian_curvature)
+        )
+        _warn_differenced(differenced, spread, cause)
+        message = f"{message}; {_differenced_clause(differenced, spread)}"
     return build_optimum(
         problem,
         route="map",
@@ -922,6 +1105,81 @@ def _map_route(problem: FittingProblem, positions: np.ndarray, options: dict[str
         message=message,
         evaluations=evaluations,
         starts=tuple(summaries),
+    )
+
+
+def _lacks_second_derivative(error: Exception) -> bool:
+    """Whether *error* says that a density with a gradient has no autodiff Hessian.
+
+    By what the backends raise, not by a list of solvers: ampere's own
+    :class:`~ampere.core.exceptions.CapabilityError` and both backends' missing
+    rules are ``NotImplementedError``, and jax refuses a ``custom_vjp`` under
+    forward mode with a ``TypeError``. **What raises nothing is not found**: torch
+    returns a wrong Hessian, silently, through a user's own function marked
+    ``once_differentiable``, because it never visits that decorator's refusal.
+    """
+    return isinstance(error, NotImplementedError) or (
+        isinstance(error, TypeError) and "custom_vjp" in str(error)
+    )
+
+
+def _where_raised(error: Exception) -> str:
+    """*error* with its type and the function it came from, so that a bug shows as one."""
+    origin = error.__cause__ or error
+    trace = origin.__traceback__
+    where = ""
+    while trace is not None:
+        frame = trace.tb_frame
+        where = f", raised in {frame.f_globals.get('__name__', '?')}.{frame.f_code.co_name}"
+        trace = trace.tb_next
+    return f"{type(origin).__name__}{where}: {error}"
+
+
+def _is_approximate(differenced: DifferencedHessian, spread: float) -> bool:
+    """Whether a covariance of that *spread* is to be called approximate."""
+    return spread > _APPROXIMATE or not math.isfinite(differenced.asymmetry)
+
+
+def _differenced_clause(differenced: DifferencedHessian, spread: float | None) -> str:
+    """What :attr:`Optimum.message` keeps of :func:`_warn_differenced`'s warning, same figures."""
+    source = f"central differences of the gradient ({differenced.calls} gradient calls)"
+    if spread is None:
+        return f"covariance refused, from {source}, scaled asymmetry {differenced.asymmetry:.0e}"
+    if _is_approximate(differenced, spread):
+        return f"approximate covariance from {source}, two estimates disagree by up to {spread:.0e}"
+    return f"covariance from {source}, two estimates agree to {spread:.0e}"
+
+
+def _warn_differenced(differenced: DifferencedHessian, spread: float | None, cause: str) -> None:
+    """Say, once a fit, that the covariance came from differences, and how good it is (W8.38).
+
+    *spread* is :func:`_covariance_spread`'s, or ``None`` for a refused covariance.
+    """
+    if spread is None:
+        accuracy = (
+            f"The covariance is refused, for the reason in covariance_refusal; the scaled "
+            f"asymmetry of the differences is {differenced.asymmetry:.0e}."
+        )
+    elif _is_approximate(differenced, spread):
+        accuracy = (
+            f"The covariance is approximate: two estimates of it from those differences disagree "
+            f"by up to {spread:.0e} in the standard deviations (relative) and correlations, and "
+            f"it is no better than that. Take the widths from a sampler if they matter."
+        )
+    else:
+        accuracy = (
+            f"Two estimates of the covariance from those differences agree to {spread:.0e} in the "
+            f"standard deviations (relative) and correlations."
+        )
+    warnings.warn(
+        f"ampere: optimise('map') has no exact Hessian for its covariance, and took central "
+        f"differences of the gradient ({differenced.calls} gradient calls) instead. The mode is "
+        f"not affected. {accuracy} The cause: {cause}",
+        HessianFallbackWarning,
+        # The user's own line. Python's default filter shows equal messages from
+        # one line once, so a line of ampere's would silence later fits; equal
+        # messages from fits on one line of the user's are still shown once.
+        skip_file_prefixes=(_PACKAGE,),
     )
 
 
@@ -1058,6 +1316,18 @@ def _torch_hessian(realised: Any, mode: np.ndarray) -> np.ndarray:
     return np.asarray(hessian.detach().cpu().numpy(), dtype=float)
 
 
+def _torch_gradient(realised: Any) -> Callable[[np.ndarray], np.ndarray]:
+    """The realised density's reverse-mode gradient, numpy in and out."""
+    import torch  # pyrefly: ignore[missing-import]
+
+    def gradient(u: np.ndarray) -> np.ndarray:
+        point = torch.tensor(u, dtype=torch.float64, requires_grad=True)
+        (slope,) = torch.autograd.grad(realised.log_prob_unconstrained(point), point)
+        return np.asarray(slope.detach().cpu().numpy(), dtype=float)
+
+    return gradient
+
+
 def _jax_objective(problem: FittingProblem, realised: Any) -> Callable[[Any], Any]:
     """The negated objective as a jax function, the Jacobian term by callback.
 
@@ -1155,7 +1425,24 @@ def _jax_hessian(realised: Any, mode: np.ndarray) -> np.ndarray:
     import jax.numpy as jnp  # pyrefly: ignore[missing-import]
 
     point = jnp.asarray(np.asarray(mode, dtype=float), dtype=jnp.float64)
-    return np.asarray(jax.hessian(realised.log_prob_unconstrained)(point), dtype=float)
+    try:
+        return np.asarray(jax.hessian(realised.log_prob_unconstrained)(point), dtype=float)
+    except NotImplementedError as error:
+        if "celerite2" not in str(error):
+            raise
+        raise CapabilityError(
+            f"QuasisepGP's celerite2 provider on jax (the default on a CPU) has a first derivative "
+            f"and no second ({error}). QuasisepGP(provider='scan') has an exact Hessian."
+        ) from error
+
+
+def _jax_gradient(realised: Any) -> Callable[[np.ndarray], np.ndarray]:
+    """The realised density's reverse-mode gradient, compiled once, numpy in and out."""
+    import jax  # pyrefly: ignore[missing-import]
+    import jax.numpy as jnp  # pyrefly: ignore[missing-import]
+
+    slope = jax.jit(jax.grad(realised.log_prob_unconstrained))
+    return lambda u: np.asarray(slope(jnp.asarray(u, dtype=jnp.float64)), dtype=float)
 
 
 #: The ``"vi"`` route's options and their defaults (``VIEngine.run``'s own).

@@ -178,7 +178,7 @@ from typing import Any, ClassVar
 import numpy as np
 
 from ampere.core.dataset import FittingProblem
-from ampere.core.exceptions import LoweringError
+from ampere.core.exceptions import CapabilityError, LoweringError
 from ampere.core.realisation import (
     Realisation,
     log_likelihood_terms_of,
@@ -727,7 +727,15 @@ class VIEngine(Engine):
             # parameter extraction below need no further special case. It
             # must run outside `no_grad` (it differentiates twice) and inside
             # the param-store scope (it reads the fitted `loc`).
-            fitted = guide.laplace_approximation() if settings.guide == "laplace" else guide
+            if settings.guide == "laplace":
+                try:
+                    fitted = guide.laplace_approximation()
+                except CapabilityError as error:
+                    if "QuasisepGP" not in str(error):
+                        raise
+                    raise _no_laplace_hessian("torch", "QuasisepGP") from error
+            else:
+                fitted = guide
             self.guide = fitted
             self.sampler = svi
             with torch.no_grad():
@@ -1029,7 +1037,14 @@ class VIEngine(Engine):
         the rest of this driver expects, with no change-of-variables term to
         add.
         """
-        posterior = guide.get_posterior(params)
+        try:
+            posterior = guide.get_posterior(params)
+        except NotImplementedError as error:
+            if "celerite2" not in str(error):
+                raise
+            raise _no_laplace_hessian(
+                "jax", "QuasisepGP's celerite2 provider", "QuasisepGP(provider='scan'), "
+            ) from error
         sample = posterior.sample(key, (settings.draws,))
         drawn = np.asarray(sample, dtype=float)
         log_q = np.asarray(posterior.log_prob(sample), dtype=float)
@@ -1072,6 +1087,16 @@ class VIEngine(Engine):
                 f"{positions.size}."
             )
         return positions
+
+
+def _no_laplace_hessian(backend: str, piece: str, instead: str = "") -> CapabilityError:
+    """The refusal of a Laplace guide on a density with no second derivative (W8.38)."""
+    return CapabilityError(
+        f"guide='laplace' needs the Hessian of the density, and {piece} on {backend} has a first "
+        f"derivative and no second. For a mode and a covariance use optimise(method='map'), which "
+        f"takes differences of the gradient; for this guide use {instead}DenseGP or "
+        f"HilbertSpaceGP; or use guide='multivariate', which needs a first derivative only."
+    )
 
 
 def _thinned(values: list[float]) -> list[float]:
