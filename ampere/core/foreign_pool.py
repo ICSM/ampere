@@ -32,7 +32,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from .exceptions import TransformationError
-from .simulate import ExecutionFailure, Executor, ProcessExecutor
+from .simulate import ExecutionFailure, Executor, ProcessExecutor, ThreadExecutor
 
 __all__ = [
     "PROCESS_POOLS",
@@ -41,6 +41,7 @@ __all__ = [
     "RoutineCall",
     "Unheld",
     "checked_executor",
+    "executor_record",
     "left_behind",
     "map_rows",
     "owner_of",
@@ -306,6 +307,18 @@ class RoutineCall:
             raise TransformationError(
                 f"the foreign Jacobian's entry for {key!r} is not made of numbers: {error}."
             ) from None
+
+
+def executor_record(executor: Executor) -> dict[str, Any]:
+    """The class of *executor*, and its number of workers if it is ampere's and was given one.
+
+    A pool of another library is asked nothing: what it would say is in its private attributes.
+    """
+    kind = type(executor)
+    record: dict[str, Any] = {"executor": f"{kind.__module__}.{kind.__qualname__}"}
+    if isinstance(executor, (ThreadExecutor, ProcessExecutor)) and executor.max_workers:
+        record["executor_workers"] = int(executor.max_workers)
+    return record
 
 
 def _travels(thing: Any) -> bool:

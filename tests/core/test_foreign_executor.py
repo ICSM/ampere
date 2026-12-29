@@ -10,6 +10,7 @@ import concurrent.futures
 import copy
 import ctypes
 import functools
+import json
 import multiprocessing
 import os
 import pathlib
@@ -44,6 +45,8 @@ from ampere.core import (
     TransformationError,
     check_jacobian,
 )
+from ampere.inference import EmceeEngine
+from ampere.results import from_netcdf, summary, to_netcdf
 from ampere.results.provenance import provenance_attrs, spec_hashes
 
 GRID = np.linspace(0.7, 9.0, 7)
@@ -471,6 +474,10 @@ def problem(executor: Any = None) -> FittingProblem:
     return FittingProblem(model, [Dataset(data, likelihood=likelihood)], seed=1)
 
 
+def recorded(attrs: Any) -> dict[str, Any]:
+    return json.loads(attrs["ampere_foreign_callables"])["model"]["foreign"]
+
+
 def child(call: ForeignFunction, answers: Any) -> None:
     """What a forked worker of somebody else's pool does with a function it inherited."""
     with warnings.catch_warnings(record=True) as caught:
@@ -547,7 +554,7 @@ class TestAnotherProcess:
 
 
 class TestTheRecord:
-    def test_the_executor_is_not_in_it(self, executor: Any) -> None:
+    def test_the_executor_is_not_in_what_is_hashed(self, executor: Any) -> None:
         plain, pooled = problem(), problem(executor)
         assert pooled.models["model"].foreign.describe() == plain.models["model"].foreign.describe()
         assert spec_hashes(pooled) == spec_hashes(plain)
@@ -561,7 +568,58 @@ class TestTheRecord:
             target = problem(pool)
             before = provenance_attrs(target)
             target.simulate_many(2, executor=pool)
-            assert provenance_attrs(target) == before == provenance_attrs(problem())
+            assert provenance_attrs(target) == before
+
+    def test_a_run_says_which_pool_it_had_and_no_hash_does(self, executor: Any) -> None:
+        plain, pooled = (provenance_attrs(problem(pool)) for pool in (None, executor))
+        serial, record = recorded(plain), recorded(pooled)
+        wanted = {
+            ThreadExecutor: {
+                "executor": "ampere.core.simulate.ThreadExecutor",
+                "executor_workers": 2,
+            },
+            ProcessExecutor: {
+                "executor": "ampere.core.simulate.ProcessExecutor",
+                "executor_workers": 2,
+            },
+            concurrent.futures.ThreadPoolExecutor: {
+                "executor": "concurrent.futures.thread.ThreadPoolExecutor"
+            },
+        }[type(executor)]
+        assert record == {**serial, **wanted}
+        assert not {"executor", "executor_workers"} & serial.keys()
+        differs = {key for key in plain if plain[key] != pooled[key]}
+        assert plain.keys() == pooled.keys()
+        assert differs == {"ampere_foreign_callables"}  # the hashes among the rest
+
+    def test_a_number_of_workers_that_nobody_gave_is_not_made_up(self) -> None:
+        found = recorded(provenance_attrs(problem(ThreadExecutor())))
+        assert found["executor"].endswith(".ThreadExecutor")
+        assert "executor_workers" not in found
+
+    def test_what_a_pickle_left_behind_is_not_recorded(self, executor: Any) -> None:
+        target = problem(executor)
+        with pytest.warns(UserWarning, match="stays in the process"):
+            sent = pickle.loads(pickle.dumps(target))
+        assert provenance_attrs(sent) == provenance_attrs(problem())
+        assert "executor" in recorded(provenance_attrs(target))
+
+    def test_it_is_that_of_the_time_and_survives_a_file(self, tmp_path: pathlib.Path) -> None:
+        """A run without the field, which is what was written before it, reads the same way."""
+        runs = {}
+        target = problem(ThreadExecutor(2))
+        for name, pool in (("pooled", target.models["model"].foreign.executor), ("old", None)):
+            target.models["model"].foreign.executor = pool
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                run = EmceeEngine(target, walkers=8).run(3, initial="prior")
+            to_netcdf(run, tmp_path / f"{name}.nc")
+            runs[name] = from_netcdf(tmp_path / f"{name}.nc")
+            assert len(summary(runs[name])) > 0
+        assert recorded(runs["pooled"].attrs)["executor"].endswith(".ThreadExecutor")
+        assert "executor" not in recorded(runs["old"].attrs)
+        for key in ("ampere_problem_hash", "ampere_model_hash", "ampere_spec_hash"):
+            assert runs["pooled"].attrs[key] == runs["old"].attrs[key]
 
     def test_a_serial_executor_is_one_too(self) -> None:
         compare(SerialExecutor(), *stack(3), jacobian=KINDS[0], step=STEPS)

@@ -11,6 +11,7 @@ from __future__ import annotations
 import concurrent.futures
 import importlib
 import importlib.util
+import json
 import random
 import threading
 import time
@@ -304,6 +305,15 @@ def test_a_fit_is_the_serial_fit(native: str, executor: Any, engine: Any) -> Non
             runs.append(engine(fitted(native, pool)).run(**SHORT[engine]))
     one, other = (run["posterior"].to_dataset() for run in runs)
     assert one.equals(other)
+    # Only the record of the routine says that there was a pool.
+    pooled, serial = (
+        list(json.loads(run.attrs["ampere_foreign_callables"])["model"].values()) for run in runs
+    )
+    name = f"{type(executor).__module__}.{type(executor).__name__}"
+    assert [one["executor"] for one in pooled] == [name]
+    assert ["executor" in one for one in serial] == [False]
+    for key in ("ampere_problem_hash", "ampere_model_hash", "ampere_spec_hash"):
+        assert runs[0].attrs[key] == runs[1].attrs[key]
 
 
 def cut(native: str, value: Any) -> Any:

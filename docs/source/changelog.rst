@@ -55,7 +55,8 @@ Unreleased
 * **Your own routine's calls side by side.** ``executor=`` on ``ForeignModel`` and
   ``ForeignFunction`` makes the calls of a finite difference, and the parameter
   sets of a batched density, on a pool of processes or threads, with the same
-  numbers to the last bit (under jax, on POSIX). It is off by default. **A Fortran or C routine that is
+  numbers to the last bit (under jax, on POSIX). It is off by default, and a run
+  records the executor's class, which is in no hash. **A Fortran or C routine that is
   not thread-safe gives wrong numbers and no error under threads**, so use
   :class:`~ampere.core.ProcessExecutor` unless you know that yours is. A worker
   that dies or runs out of time stops the run

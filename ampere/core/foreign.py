@@ -59,6 +59,7 @@ from .foreign_pool import (
     RoutineCall,
     Unheld,
     checked_executor,
+    executor_record,
     left_behind,
     map_rows,
     owner_of,
@@ -621,7 +622,8 @@ class ForeignFunction:
         is called directly, without the pool and so without its timeout. The executor
         belongs to the process it was given in: a pickle, a ``copy.copy`` or
         ``copy.deepcopy`` of the function, or a forked child, calls in series, and warns. It
-        is no part of the function's identity, so no hash depends on it. Not with
+        is no part of the function's identity, so no hash depends on it; a run records its
+        class (:meth:`describe_executor`). Not with
         ``vectorised=True``, which has nothing to share out.
 
         **If fn itself calls another foreign function** that has no derivative, or that is
@@ -727,7 +729,7 @@ class ForeignFunction:
     def executor(self) -> Executor | None:
         """Where the calls are made, or ``None`` for one after another.
 
-        Not in :meth:`describe`, because it changes no number.
+        Not in :meth:`describe`, which is hashed: see :meth:`describe_executor`.
         """
         return None if self._pool is None else self._pool[0]
 
@@ -816,6 +818,21 @@ class ForeignFunction:
             "failures": [f"{kind.__module__}.{kind.__qualname__}" for kind in self.failures],
             **declared,
         }
+
+    def describe_executor(self) -> dict[str, Any]:
+        """Where the calls are made, for a run's record and never for a hash.
+
+        ``{"executor": class}`` with the class by its module and name, and
+        ``"executor_workers"`` where the executor is one of ampere's and was given
+        ``max_workers=``. Empty where the calls are made one after another: with no
+        executor, or in a process that it does not belong to. Apart from
+        :meth:`describe` because that is part of the model's hash, and a pool is not: it is
+        worth recording because a routine that is not thread-safe gives wrong numbers
+        under threads, and no error.
+        """
+        if self._pool is None or os.getpid() != self._pool[1].process:
+            return {}
+        return executor_record(self._pool[0])
 
     def __repr__(self) -> str:
         return (

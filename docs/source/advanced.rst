@@ -345,7 +345,7 @@ It pays for a routine that takes tens of milliseconds or more, because handing a
 * **The executor stays in its own process.** If you also give ``simulate_many`` a :class:`~ampere.core.ProcessExecutor`, or fork, or copy the wrapped routine with ``pickle``, ``copy.copy`` or ``copy.deepcopy``, the copies make their calls one after another, and AMPERE warns once.
 * **Interrupting a run** with Ctrl-C does not stop the calls that are under way. With processes you get the prompt back at once, but the workers finish those calls and the next gradient waits behind them; with threads the interrupt arrives only when they end.
 * **A pool of your own** from :mod:`concurrent.futures` works too. On jax, start its workers before the fit: one that starts during a compiled call goes on treating numbers below 1e-308 as zero in whatever else it does. AMPERE's own executors leave no such worker behind.
-* **It is not part of the run's identity.** Adding or changing an executor moves no hash, and nothing cached is lost.
+* **It is recorded, and is not part of the run's identity.** A run says which class of executor each routine had (``executor``, and ``executor_workers`` where you gave AMPERE's own a ``max_workers=``, beside the routine in ``ampere_foreign_callables``; a routine without one has neither), so you can tell later which results were made under threads. No hash includes it: runs with and without a pool compare equal, and nothing cached is lost.
 * ``vectorised=True`` and ``executor=`` together are refused, since a vectorised routine is given all the rows in one call.
 
 **When it fails.** List the exceptions that mean "this point cannot be computed" in ``failures=``: they score as ``-inf``. Any other exception stops the run, because it is probably a bug.

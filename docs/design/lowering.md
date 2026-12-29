@@ -1142,7 +1142,9 @@ A callable may be wrapped that way when all of the following hold:
    - **An executor belongs to one process.** A pickle, `copy.copy` or
      `copy.deepcopy` leaves it behind, and a forked child does not touch it, because the
      threads that would answer are not copied: all call in series, and warn once.
-   - **It is not recorded**: no spec, hash or provenance attribute depends on it.
+   - **It is recorded and never hashed.** The function's record in
+     `ampere_foreign_callables` gains the executor's class (`results.md` §9), from
+     `describe_executor()`; `describe()`, which the fingerprints hash, does not have it.
    - It is refused with `vectorised=True`, and, for a process pool, where the callable
      does not pickle.
 

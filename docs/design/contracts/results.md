@@ -1193,6 +1193,19 @@ write differently: such a problem has one hash on 3.12 and another on 3.13 and
 3.14, and an artefact cached under the one is not found under the other. This is so
 since W8.0. A Python function round the handle, with a `version=`, does not have it.
 
+*(Amended W8.22, 2026-12-29; decision-log row "A foreign function's calls over a
+pool")* A function that had an `executor=` when the record was taken, which an engine does
+as its run ends, has two more keys in this attribute **and in no fingerprint**:
+`"executor"`, the executor's class as `module.qualname`, and `"executor_workers"`, the
+`max_workers=` of one of ampere's own where it was given. The
+fingerprints hash `ForeignFunction.describe()`, and these come from
+`describe_executor()`, merged in where the attribute is written; so no hash depends on
+the pool. As with `fixed_arguments`, they are absent where there is nothing to say: a function
+called one row after another, a pickled copy included, is recorded as it was before,
+and a reader takes absence to mean no executor or a run from before W8.22. The constant
+stays 12. It says which pool the function had, not that a call reached it: a
+single row is called directly.
+
 **The start's kind, and the constant is now 11** *(Amended W7.12,
 2026-10-07; decision-log row "The ensembles' default start")*. Since W7.12
 `EmceeEngine` and `ZeusEngine` start from the optimiser's mode by default
