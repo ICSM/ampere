@@ -5202,6 +5202,35 @@ line; gates dev, torch and jax.
 ### W8.23 — The `harmonic` extra: the learnt harmonic mean in `compare` [S; Sonnet] (drafted 2026-12-25 from Peter's ruling of 2026-12-24 on PR #101; a filler; D8)
 **Ruled 2026-12-28 (Peter), after the dependency report (`harmonic` 1.3.1: GPL-3 with a second file, `LICENSE_EXT.txt`, a "Non-Commercial Use License Condition" limiting the grant to academic, research and similar non-commercial uses; Python `>=3.11,<3.14`; exact run-time pins `setuptools==68.0.0` and `wheel==0.41.0`; jax, flax, distrax, jupyter and ipython as run-time requirements):** `harmonic` is to be accessible to users — the learnt harmonic mean is more stable under multimodality and needs no further likelihood evaluations — and ampere is for research use, so the non-commercial condition constrains few of its users. **Two stages. Stage 1: a documented recipe** (`compare.rst`): how a user who has installed `harmonic` themselves passes a run's draws and log-densities to it, with the licence difference stated; no dependency, no lock change. It stays in the docs whatever follows. **Stage 2: the `harmonic` extra, in an environment of its own, with an explicit warning about the licence difference** (in `install.rst`, in `compare.rst`, and in the `OptionalDependencyError`'s text), and the estimator as specified below; if the dependency cannot be made to sit beside ampere's (the pins, Python 3.14), stage 2 falls back to the recipe alone and says so. Stage 2 changes `pixi.lock`.
 
+**Stage 2 ruled again 2026-12-29 (Peter), after stage 1 (PR #127) and its
+review: the middle option, and the recipe page kept. This replaces the extra
+described above and below.** `ampere.results.harmonic_evidence` is shipped in
+ampere and imports `harmonic` lazily; the install lines are documented; there
+is **no extra, no lock change and no CI leg** (its tests run locally at a
+release and are skipped in CI). It carries the licence warning, the
+containment and convergence guards, the refusal of a run whose problem hash
+is not the problem's, and a minimum number of chains (PR #127's review found
+that a one-chain run fails unhelpfully). The default model is the spline flow
+at 50 epochs, with the Gaussian mixture as an option, **to be confirmed by
+measurement**. The evidence table marks a `harmonic` result as it marks
+approximate ones (asterisk and note), because the stated error can be too
+small: on exact draws from two modes 12 apart the spline flow's pooled rms
+pull was 2.64 over 42 seeds, where the mixture's was 0.93, although the
+mixture failed badly on short emcee chains. On the reason for wanting it: "no
+further likelihood evaluations" holds; "more stable under multimodality" was
+supported only for well-mixed draws. **Open:** the minimum number of chains
+and the guards' thresholds; how the tests skip where `harmonic` is absent and
+who runs them at a release. **Accept for stage 2**, in place of the parts of
+the line below that speak of an extra: the conjugate line, the M2 pair and
+the 40-seed pulls as written there, for the flow and the mixture; each guard
+tested, among them a run from another problem, a one-chain run and chains
+that have not mixed; without `harmonic`, `OptionalDependencyError` giving the
+documented install command (W8.34, PR #115) and `import ampere` unaffected;
+the licence warning tested; the table's mark tested; `git diff` empty for
+`pixi.lock`, and no extra in `pyproject.toml`; `results.md` amended with its
+decision-log row; gates dev, and the local run in an environment that holds
+`harmonic`.
+
 W8.6 was accepted without its fifth estimator: `harmonic_evidence` always
 refuses, saying it is later work for a `compare` extra. This item adds the
 extra and the estimator — the evidence of a run from its posterior draws
@@ -5637,6 +5666,19 @@ changelog and the decision-log table are touched by most of them, so expect
 small conflicts there and keep both sides. Which of them `1.0.0b3` waits for
 is W8.15's **Depends**: Peter's to say.
 
+**The second batch, W8.39–W8.59** (drafted 2026-12-29). First **the merge
+chain** of the open pull requests, on Peter's word. Then **W8.39**, the
+typecheck gate, before any new item starts and with nothing else in flight.
+Then **W8.40** and **W8.41**, in that order (both move hashes in
+`provenance.py`). **All three are required before `1.0.0b3`**, in addition to
+the follow-ups listed below. The rest of the ruled items are fillers:
+**W8.42**, **W8.43**, **W8.44**, W8.23's stage 2 and W8.36's first pass, with
+**W8.45** last (low priority). **W8.46–W8.59** are faults that Peter has not
+ruled on; none starts until he orders them. Items that share a file run one
+after another: **W8.42** and **W8.46** (the optimiser), **W8.43** and
+**W8.51** (`predictive.py`), **W8.44** and W8.23's stage 2 (`compare.py`),
+**W8.45**, **W8.47** and **W8.48** (the backends' solvers).
+
 ### W8.35 — The duplicate row of a `padwithflags` export [S; Sonnet] (drafted 2026-12-27 from Peter's ruling C of 2026-12-27 on PR #98)
 CASA's `exportuvfits(padwithflags=True)` writes a row for every baseline
 at every integration, the missing ones flagged, and the CASA check of
@@ -5672,6 +5714,45 @@ W8.12 (PR #98). **Accept:** the item proposes the datasets and the
 comparison to Peter before fitting; then each fit's posterior agrees with
 the reference within its stated uncertainty, and every reader fault found
 on the way is fixed or filed.
+
+**Shaped 2026-12-29 by a survey of public data** (read-only, no fits; its
+figures are the surveying agent's and have not been checked by the
+orchestrator). **The first pass is ALMA and VLTI only: the orchestrator's
+recommendation, on which Peter has not ruled.** The SMA, NOEMA and the PdBI,
+for which the survey established no dataset, would be a second pass.
+
+*VLTI, agreed (Peter, "Sounds good", 2026-12-29).* First **KW Hya**, the
+clean check of the reader: a detached eclipsing binary observed with PIONIER,
+ESO archive files under CC BY 4.0 that `read_oifits` reads, the `Binary`
+model, which exists, and Gallenne et al. 2019 as the reference. The published
+parameters, evaluated once against the data with a standalone formula, give χ²
+per point of 0.61 (squared visibility) and 1.66 (closure phase); a mirrored
+companion gives 4075, so the reader's sign and orientation look right. Then
+**R Scl**, the realistic case: its PIONIER files are read, but the star is
+spotted and variable.
+
+*Proposed, not ruled.* VLTI fallback NN Del (PIONIER; 0.74 and 1.05). ALMA:
+**Mira A+B**, Band 3 science verification (Vlemmings et al. 2015; a 25 GB
+calibrated download; needs CASA and a small example-level model, an ellipse
+plus an offset Gaussian), with R Dor Band 6 as the fallback (`UniformDisc`,
+but 39.5 GB raw, a calibration request to ESO and self-calibration). A debris
+disc that could serve the flagship too: HD 145560 from ARKS (CC0 text
+visibility tables, layout unverified; needs W8.2's radial profiles). Licences:
+ESO CC BY 4.0, so its files may sit in `tests/data`; JMMC OiDB CC BY-NC-SA,
+kept out; ALMA, no sentence on redistribution found, so derived files stay
+local until its helpdesk is asked; ARKS CC0.
+
+**The survey's seven questions, open except where noted:** (1) whether
+targets outside Peter's list are acceptable (KW Hya is; NN Del, R Dor and HD
+145560 are not answered); (2) whether KW Hya's two files (167 kB) go into
+`tests/data`; (3) Mira or R Dor first; (4) where CASA runs, with 53 GB free on
+the development machine; (5) what becomes of the derived ALMA file; (6)
+whether the ellipse model is an example or part of the package; (7) which
+debris disc. **Also open:** what independent result R Scl is compared with.
+**Accept for the VLTI part:** KW Hya's separation, position angle and flux
+ratio agreeing with Gallenne et al. 2019 within the combined uncertainties, on
+each backend, and a mirrored companion rejected; R Scl's comparison put to
+Peter before it is fitted.
 
 ### W8.37 — A non-uniform FFT path for `EquispacedFourierGP`, and the solver table's GPU column [M; Opus] (drafted 2026-12-28 from Peter's ruling of 2026-12-28 on PR #113)
 **Ruled 2026-12-28 (Peter): #113 merges when ready, and this item is
@@ -5820,6 +5901,13 @@ word** (2026-12-25):
   simulations. Peter ruled the report's repairs be tried: a branch
   (`sbi-fragile-rows`) is in progress, and its rows are re-measured before
   anything merges.
+- **(D) To bring back to Peter later** (2026-12-29; questions he put off, not
+  items). (i) The Laplace guide with `QuasisepGP`, refused by name in PR #126:
+  "perhaps we should revisit this again later"; the alternative is
+  differencing the gradient inside `VIEngine`. (ii) W8.37's GPU questions
+  (where `cufinufft` is declared, what jax users on a GPU are told) and its
+  cluster run, not made: "We can look again at this soon". (iii) The SMA, NOEMA
+  and PdBI pass of W8.36.
 
 **Decisions for Peter (D1–D12).** Each with a recommendation; the
 reasoning is the horizon memo's §11 and the user-journeys memo's §5–§6.
@@ -5986,6 +6074,469 @@ function in the backends whose `backward` is not twice differentiable,
 reported (fixed only if it is the same two lines); the changelog entry
 naming the affected releases, and a known-issues line; gates dev, torch
 and jax.
+
+### W8.39 — The typecheck gate on pyrefly's `default` preset [L; Opus] (drafted 2026-12-29 from Peter's ruling of 2026-12-29 on the typecheck gate; FIRST after the merge chain; required before `1.0.0b3`)
+pyrefly has no configuration here (no `pyrefly.toml`, no `[tool.pyrefly]`
+table), so it runs its `basic` preset, "minimal checking for unconfigured
+projects", and says so in its output. In a scratch file `x: int = "x"`, a
+function annotated `-> str` returning an `int` and an unknown attribute all
+pass; only an undefined name is reported (verified by the orchestrator,
+2026-12-28). So "typecheck clean" in the reports has meant that preset only.
+Run directly over the same directories on master in the dev environment,
+pyrefly gives 25 errors under `basic` (import resolution in that direct call;
+the pixi task reports 0), **188 under `default`** (76 missing-attribute, 33
+bad-argument-type, 12 bad-return, and others) and 397 under `strict`.
+
+**Ruled:** the `default` preset, written explicitly into `pyproject.toml`; one
+item, straight after the merge chain and before any new item starts; no
+baseline file. Every finding is fixed, or suppressed with a stated reason;
+each behavioural bug found gets its own test. The torch and jax environments
+are counted under `default` first, because only dev has been. The item
+touches many files, so it runs when no other item is in flight; if one must
+be, the orchestrator settles beforehand which files each may edit.
+
+**Questions the record does not settle:** the counts in torch and jax, and in
+the sbi and nested environments, whose CI jobs run the backend typecheck
+too; whether pyrefly is pinned more tightly (the lock holds 1.2.0 to 1.3.2,
+and a new release can add findings to a gate); what is done if a fix would
+change a §4 contract or a public signature (proposed: suppress it with the
+reason, and report it). **Not in scope:** `strict`; typing `ampere/legacy`.
+**Depends:** the merge chain, complete. **Accept:** the preset in
+`pyproject.toml`, and the run no longer reporting `basic`; the three faults
+above, planted in a file of a checked package, each reported by the pixi task
+(shown in the report, not committed); 0 errors from the typecheck task in
+dev, torch and jax and in every CI job that runs it; a table of findings by
+category and environment, before and after, divided into fixed and
+suppressed; every suppression naming its error code and its reason on the
+line; each behavioural bug listed, with a test that fails without its fix;
+spec, problem, model and data hashes unchanged on a stated set of problems on
+the three backends; a changelog line for each behaviour a user can see; gates
+dev, torch and jax.
+
+### W8.40 — Foreign functions III: a stated promise for the walk and the hold, and a solver that holds one [M; Opus] (drafted 2026-12-29 from Peter's rulings of 2026-12-29 on PR #108 and PR #111; required before `1.0.0b3`)
+W8.20's walk finds a `ForeignFunction` wherever a piece holds one, and its
+hold keeps an all-fixed function constant under a gradient. Several rounds of
+review each found further holes, and its author concluded that the walk cannot
+be made sound in any number of rounds, because Python lets objects hide what
+they hold. The third review found 20 of 64 holdings silent on at least one
+root, 7 of them in no table. Two facts make this the time to narrow it: the
+gradient no longer depends on the walk (a function it cannot see is still
+refused at run time), so a gap costs only a hash; and no release has written
+a hash with a foreign function in it.
+
+**Ruled:** (1) **a guaranteed set** — direct attributes, standard containers,
+closures, partials and bound methods, to a stated depth; (2) **everything
+else is declared by the author** through a hook such as
+`foreign_functions()`; (3) **the present walk stays as a detector that
+warns** when it finds a function outside the set that is not declared. The
+hashes of holdings outside the guaranteed set move, which is cheapest before
+a release records any. (4) **The hold is stated as narrowly**, its documented
+jax gap with it: held when called directly on the evaluating thread,
+otherwise refused where ampere can tell, and the silent cases listed. The
+known one is a constant direct call plus a stored or module-level `lax.cond`
+branch not taken at the reference evaluation, whose gradient is silently
+wrong.
+
+(5) **Folded in from PR #111:** a user's own solver dataclass with a
+`ForeignFunction` in a field makes `provenance_attrs` raise `ResultsError`
+("cannot record an object of type ForeignFunction"), for a dataset's solver
+on #108 and for a joint group's with #111. **The first check: does it fire
+before the fit or after it?** After it, a finished run is lost. Then the
+field is recorded as a marker, for datasets and joint groups alike; the walk
+already records the function itself.
+
+**Questions the record does not settle:** the hook's spelling, and which
+classes may carry it; the depth; whether an undeclared function that the
+detector finds still enters the hash (the third review's variant, under which
+no hash moves) or only draws the warning (under which those holdings' hashes
+move, as the ruling expects); whether the `lax.cond` case can be closed (the
+fix agent says it needs a check while the fit runs) or stays documented; what
+the marker says. **Not in scope:** the spellings `fixed_arguments=True` and
+`realise(problem, *, gradient=True)`, both ruled kept. **Depends:** W8.20 (PR
+#108) and W8.27 (PR #111), and W8.21 and W8.22 (PRs #121 and #122), which
+edit the same file; after W8.39. **Accept:** the first check's answer
+reported with a real fit; a battery over every form in the guaranteed set, at
+the stated depth and on the three backends, showing that swapping the
+function moves the problem and model hashes and that the non-differentiable
+flag is seen; a holding outside the set and undeclared warned about once,
+naming the function, where it is held and the hook, and the same holding
+declared recorded with no warning; hashes byte-identical for problems with no
+foreign function and for those inside the guaranteed set, and every one that
+moves listed; a run with such a solver field, on a dataset and in a group,
+written to a file and read back with the marker; one test per stated silent
+case of the hold; `lowering.md` §8.1 and `results.md` §9 amended with a
+decision-log row; a changelog line; gates dev, torch and jax.
+
+### W8.41 — Hashing a joint noise group's contents [M; Opus] (drafted 2026-12-29 from Peter's ruling of 2026-12-29 on PR #111; required before `1.0.0b3`)
+Nothing inside a `JointGaussianProcessNoise` group reaches a hash except its
+parameters (and, since W8.20, its foreign functions): not the kernel family
+(a `Sum` against a `Product` included), the solver or its settings, the
+coupling class, the datasets spanned or their channel order. PR #111's review
+showed every hash equal across those changes while the log-likelihood ran
+from −19 to −1011; `train_or_load` served a `Matern32` and `DenseGP` network
+to a `Matern52` and `HilbertSpaceGP` problem as a cache hit; and
+`evidence_table` called two models differing only in the group's kernel the
+same problem. W8.27 records the contents (`ampere_joint_noise`) and compares
+the record where a run meets a problem, but the artefact cache goes by hashes
+alone.
+
+**Ruled:** the contents are hashed. **What moves:** the problem hash, the
+model hash and the artefact key, of problems with a joint group only. **What
+does not:** the spec and data hashes (so `fit_population` is unaffected), and
+every hash of a problem with no group. `solver_config` (device, dtype) stays
+out. The key must be conditional: a bump of `PROVENANCE_SCHEMA_VERSION` would
+move every problem hash. **What happens to stored work:** a joint run already
+saved is refused by the evidence and `add_*` functions until it is refitted;
+a joint training set refuses an append; a cached joint network is trained
+again. **Taken out when this lands:** the known-issue warnings that PR #111
+puts in `sbi.rst` (under "Caching a trained posterior"), the changelog and
+`results.md` §9.
+
+**Questions the record does not settle:** whether the refusal of an older
+joint run says that the hashing changed (proposed: yes, where the run's
+version or attributes show it, since "a different problem" would mislead);
+whether W8.27's record-against-record comparison stays once the hashes do the
+work (proposed: yes, because it names what differs); how a user's own joint
+model, recorded with `"described": false`, is hashed. **Depends:** W8.27 (PR
+#111), and W8.20 (PR #108) below it; after W8.40, since both move hashes in
+`provenance.py`. **Accept:** on the three backends, one test per change
+listed above showing that the three hashes move and the spec and data hashes
+do not; a change of device or dtype moving none; **the identity check**:
+every hash and artefact key of problems with no group byte-identical before
+and after, over a set at least as large as PR #111's review used (146
+problems in dev, 214 each in torch and jax); `train_or_load` missing the
+cache in the case above; `evidence_table` telling the two models apart; an
+older joint run, training set and cached network each tested to do as stated;
+the three warnings gone; `results.md` §9 amended with a decision-log row; a
+changelog entry saying who must refit or retrain; gates dev, torch and jax.
+
+### W8.42 — A random-direction cross-check of autodiff Hessians in `optimise("map")` [S; Opus] (drafted 2026-12-29 from Peter's ruling of 2026-12-29 on PR #126)
+Torch `QuasisepGP` returned a wrong Hessian silently in two releases (W8.38).
+That solver is repaired in PR #126, but ampere cannot detect a user's own
+torch piece marked `once_differentiable`: its Hessian is still silently wrong.
+The item checks every autodiff Hessian that `optimise(method="map")` takes:
+its action on a random direction against a central difference of the gradient
+along that direction, at two gradient calls each, with a loud package-named
+warning where they disagree (W5.32 (j)'s rule).
+
+**Questions the record does not settle:** the number of directions (the
+ruling was put as one, two gradient calls per fit; "a few" costs two calls
+each); the step and the tolerance, both to be measured (PR #126's own work
+found that a mode pinned on a prior bound and an ill-conditioned problem each
+need care with the step); whether a disagreement also withholds the
+covariance or is recorded in `Optimum.message` (proposed: warned about and
+recorded, the covariance still returned); whether the Laplace guide, which
+takes the same Hessian, is checked too. **Not in scope:** Hessians that
+already come from differences. **Depends:** W8.38 (PR #126); W8.21 (PR #121),
+which edits the same function. **Accept:** the original fault put back and a
+user's `once_differentiable` torch piece both caught on every one of 20 seeds
+(the count is proposed); no warning over a stated set of right Hessians —
+every solver with an exact one, S/N 1 to 10⁴, 2 to 12 parameters, modes
+pinned on a bound included — on torch and jax; the table of measured
+disagreement behind the tolerance; the cost in gradient calls and seconds;
+the direction drawn from a stream of its own, so that no other draw changes;
+mode and covariance bit-identical to before; `inference.md` and
+`optimisers.rst` amended, with a decision-log row if the contract's text
+changes; a changelog line; gates dev, torch and jax.
+
+### W8.43 — The predictive check's excess verdict, measured properly [M; Opus] (drafted 2026-12-29 from Peter's ruling of 2026-12-29 on PR #124)
+W8.25 gives the excess a reference and a position in it, and leaves the
+verdict built but switched off (`_EXCESS_VERDICT = False`), because that
+reference flags exact posteriors far above its level (a slope with a free
+`Matern32` on 20 data: 40.5, 68.5 and 77.5 per cent at 100, 500 and 2000 draws).
+The review of PR #124 measured another rule: a reference at 2 × the number of
+free parameters, applied to BOTH the excess of `D_obs` and that of −2 log
+posterior. It gave **0 false alarms in 24,600 exact posteriors over 63
+cells**, and found one direction 6 times too wide in **82 to 100 per cent**,
+for a flat or mildly informative prior and up to 50 parameters. It misses 2
+times too wide from 5 parameters up, and 6 times too wide where the prior
+dominates many parameters (0 to 6 per cent). It fails on posteriors that are
+not log-concave: a bimodal one was flagged in 10, 42 and 100 per cent, and a
+single Cauchy datum in 80 to 100 per cent. It has not been tried on real
+engine output.
+
+**Ruled:** "this needs to be measured properly" before any verdict ships: on
+real ampere fits (emcee, NUTS, dynesty, the SBI rows) and on multimodal and
+heavy-tailed posteriors, with tables of detection and of false alarms. The
+item measures; it switches nothing on.
+
+**Questions the record does not settle:** whether a posterior that is not
+log-concave can be recognised from the draws and the verdict withheld there;
+what false-alarm rate is acceptable, and for which class of posterior; the
+verdict's word (W8.25 suggested `diffuse`, `too_broad` and
+`underconstrained`); whether both excesses are reported to the user.
+**Depends:** W8.25 (PR #124). **Accept:** the rule, its level and the cells
+fixed in writing before any table is made; the review's cells reproduced;
+then false alarms on fits known to be right and detection on fits made too
+wide by 2, 6 and 23, for each engine named above, the marginal-GP likelihood
+with free hyperparameters among the models, and for bimodal, multimodal and
+heavy-tailed posteriors at several separations and scales; at least 200 runs
+per cheap cell, binomial errors on every rate, and any cell too dear for that
+marked (the numbers are proposed); a recommendation to Peter that may be "not
+supported"; `_EXCESS_VERDICT` still `False` and every stored number
+unchanged at the end of the item; the tables in `diagnostics.md` §11 with a
+decision-log row; gates dev and sbi.
+
+### W8.44 — Savage–Dickey at an edge: the prior's CDF coordinate where the prior is steep [M; Opus] (drafted 2026-12-29 from Peter's ruling of 2026-12-29 on PR #123, option B)
+W8.24's estimate at a prior's edge is biased where the prior is steep on the
+kernel's scale: `loguniform(0.01, 10)` with uninformative data has rms pulls
+of 5.6 to 8.8, in favour of the wider model. It warns when the prior's log
+density changes by more than 1 across the kernel. Estimating in the prior's
+CDF instead was built and measured on the same draws (63 cases by 6 chain
+settings). It brings the log-uniform rows to 1.02, the
+Poisson-over-background rows from 1.54 to 0.95 and the half-Cauchy from 1.34
+to 0.98. Used everywhere, though, it enlarges the stated error on smooth
+cases (0.101 to 0.155 for a peak 1σ inside a half-normal, 2.7 times at worst)
+and refuses a peak 2σ inside a `halfnorm(0, 1)` at 4000 draws in every run.
+
+**Ruled:** the CDF coordinate **only where the steepness check fires**, the
+shipped estimator elsewhere; and the check measures departure from a
+**straight line** in log density, not total change, because it now fires on
+some short Poisson runs under a unit exponential prior, which the fit follows
+exactly. The combination has not been built or measured.
+
+**Questions the record does not settle:** whether the new check fires on the
+Poisson and half-Cauchy rows at all — if it does not, they keep the shipped
+estimator and its bias, and that must be said; the check's threshold; what a
+prior with no `cdf` does (proposed: the shipped estimator with today's
+warning); whether the change of coordinate is reported to the user.
+**Depends:** W8.24 (PR #123). **Accept:** the full pull table of 378 rows
+re-measured on the same draws with the shipped estimator, the CDF everywhere
+and the combination side by side; under the combination the log-uniform rows
+between 0.7 and 1.4 rms (W8.24's own band), the Poisson-over-background rows
+reported and either in that band or documented as they are, and the smooth
+rows bit-identical to the shipped estimator's wherever the check does not
+fire; no case refused that is answered today; the check silent under an
+exponential prior; interior values bit-identical; W8.24's M2 row unchanged
+within its error; `compare.rst` and `results.md` §7 amended with a
+decision-log row; a changelog line; gates dev.
+
+### W8.45 — `EquispacedFourierGP` at very high signal-to-noise [M; Opus] (drafted 2026-12-29 from Peter's ruling of 2026-12-29 on PR #120; LOW priority)
+Two faults measured and documented during W8.37. **(1) The shared
+cancellation.** The quadratic form is computed as `rᵀD⁻¹r − bᵀM⁻¹b`, whose
+two terms nearly cancel at high S/N, whichever way the sums are made. Against
+a 45-digit truth at N = 12,000 the error in log-density at S/N 10⁴, 10⁵ and
+10⁶ is 1e-3, 0.02 to 0.04 and 7 to 36 nats with direct sums, and 1e-3, 0.12
+to 0.15 and 5 to 7 with the transform: neither is good to 0.01 nats from 10⁵
+up. **(2) Torch forward mode** (`torch.func.jacfwd`, `torch.func.hessian`)
+through the solver loses 9 to 61 per cent at S/N 10⁴, as jax did before PR
+#120 repaired it with implicit derivative rules. ampere itself takes only
+reverse mode on torch, so this reaches a user's own code; a strict xfail pins
+it.
+
+**Questions the record does not settle:** whether a form without the
+cancellation exists at the same cost; if not, whether the solver warns past a
+measured S/N or refuses. **Depends:** W8.37 (PR #120). **Accept:** either the
+error at N = 12,000 below 0.01 nats at S/N 10⁵ on both assemblies and three
+backends, with the figure at 10⁶ stated, or a loud warning that fires where
+the error passes 0.01 nats and names `DenseGP` or another way out, with its
+false-alarm rate at ordinary S/N shown to be nil (the threshold is
+proposed); the values at S/N 10³ and below unchanged to 1e-9 relative
+(proposed); torch forward mode within the tolerance the reverse mode meets
+in the same test, the xfail removed; the cost before and after; no hash
+moved; `likelihoods.md` §7 and `solvers.rst` amended with a decision-log row;
+an adversarial review (GP mathematics under a contract); a changelog line;
+gates dev, torch and jax.
+
+**W8.46 to W8.59: faults found in reviews and by item agents, 2026-12-27 to
+2026-12-29. None is ruled: Peter orders them, or drops them.** Each was
+reported and left alone by the work named in its heading. Thresholds in their
+Accept lines are the drafter's proposals.
+
+### W8.46 — `optimise(method="vi")` with a differentiated foreign function [S; Sonnet] (drafted 2026-12-29; found by W8.21's agent, PR #121; not ruled: for Peter to order)
+`optimise(method="vi")` fails on any problem with a differentiated foreign
+function, on torch and jax, with a raw `ForeignDerivativeError` that does not
+mention `method="map"`, which works. **Questions the record does not
+settle:** whether it is refused by name (as PR #126 does for the Laplace
+guide with `QuasisepGP`) or falls back to differences of the gradient; the
+second is the question Peter put off for that guide (list (D) above), so the
+two are best answered together. **Depends:** W8.21 (PR #121), W8.38 (PR
+#126). **Accept:** on both backends, a refusal before the fit that names the
+function and `method="map"`, or a covariance agreeing with `"map"`'s to a
+stated tolerance with one `HessianFallbackWarning`; the same for
+`VIEngine(guide="laplace")`; problems with no foreign function unchanged; a
+changelog line; gates dev, torch and jax.
+
+### W8.47 — Copies of a solver that lose its device, dtype or provider [S; Sonnet] (drafted 2026-12-29; found on PRs #114 and #120, and at W7.10; not ruled: for Peter to order)
+Confirmed on master. **torch:** `configured(device=…)` then
+`configured(dtype=…)` returns the solver to the CPU, and the reverse order
+loses the dtype, on `DenseGP` and `HilbertSpaceGP`. **jax:**
+`dataclasses.replace(solver, jitter=…)` turns a float32 solver into a float64
+one and resets its device; on `QuasisepGP` it drops `provider` as well (they
+are init-only fields). All of it is silent. **Questions the record does not
+settle:** whether torch's `QuasisepGP` and `EquispacedFourierGP` are affected;
+whether jax's settings become ordinary fields, which could enter the spec and
+move hashes, or are carried over another way. **Depends:** W8.37 (PR #120),
+which edits the same files. **Accept:** for every solver on both backends,
+both orders of `configured` and a `replace` of each public field keep every
+other setting; no hash moved; a changelog line; gates dev, torch and jax.
+
+### W8.48 — `HilbertSpaceGP`: NaN gradients, and float32 far from the origin [S; Opus] (drafted 2026-12-29; found by the review of PR #113; not ruled: for Peter to order)
+Two faults on master. **(1)** Once the spectral density underflows, the value
+is finite and the gradient NaN: on jax from a length scale of 2 (the data's
+half-extent) at a basis of 64, well inside ordinary priors. **(2)** On torch,
+`precision="float32"` is silently wrong far from the origin: 15.6 nats at
+Julian dates. PR #113 cured the same fault in `EquispacedFourierGP` by
+centring the coordinates in float64 (56 nats to 2.6e-4). **Questions the
+record does not settle:** whether (1) occurs on torch; whether jax's float32
+has (2). **Depends:** nothing. **Accept:** gradients finite, and agreeing
+with finite differences to 1e-6 relative, over length scales from 0.1 to 10
+half-extents and bases to 256 on both backends; the Julian-date case within
+1e-2 nats of float64; float64 values unchanged to 1e-12 relative; no hash
+moved; a changelog line; gates dev, torch and jax.
+
+### W8.49 — jax: the Student-t tails' second derivative at zero residual [S; Opus] (drafted 2026-12-29; found by W8.38's agent, PR #126; not ruled: for Peter to order)
+The second derivatives of `_student_t_logcdf` and `_student_t_logsf`
+(`ampere/backends/jax/families.py`) are NaN at a residual of exactly 0.
+**Questions the record does not settle:** which fits meet it (these are the
+tail functions, so a censored datum under a Student-t family in
+`optimise("map")` is the case to try first); whether torch is right there.
+**Depends:** nothing. **Accept:** second derivatives at and near 0 agreeing
+with a high-precision reference to 1e-8 relative for ν from 1 to 100; values
+and first derivatives bit-identical; the first case above run before and
+after; a changelog line if a fit could meet it; gates dev and jax.
+
+### W8.50 — jax `QuasisepGP(provider="scan")`: the value alone is not linear on the CPU [S; Opus] (drafted 2026-12-29; found by W8.7's agent and the review of PR #113; not ruled: for Peter to order)
+On the CPU the scan provider's value alone scales between N^1.5 and N²: 74 s
+at 10⁶ points against 2 s for the value with its gradient. Engines that take
+no gradient evaluate exactly that. **Questions the record does not settle:**
+the cause; whether the accelerator shows it. **Depends:** nothing.
+**Accept:** the cause stated; the value alone no slower than the value with
+its gradient from 10⁴ to 10⁶, and a fitted exponent of at most 1.1; values
+agreeing to 1e-12 relative and gradients unchanged; a row in `tests/scaling`;
+if the cause is in jax itself, a line in `solvers.rst` instead; gates dev and
+jax.
+
+### W8.51 — `predictive_check` with every parameter fixed [XS; Sonnet] (drafted 2026-12-29; found by the review of PR #124; not ruled: for Peter to order)
+On master too, it raises a bare `KeyError('chain')`. **Questions the record
+does not settle:** whether the check has a meaning there (the replicated data
+are still drawn at one θ) or is refused by name. **Depends:** W8.25 (PR
+#124), same file. **Accept:** the right p-value on a case known in closed
+form, or a `ResultsError` naming the cause; `plot_predictive_check` the same;
+other runs unchanged; gates dev.
+
+### W8.52 — Plots on joint runs and on visibilities [S; Sonnet] (drafted 2026-12-29; found by the review of PR #111 and by W8.33's agent, PR #119; not ruled: for Peter to order)
+**(1)** `plot_residuals` gives no GP warning for a joint run and titles its
+members "structure detected", because `gp_datasets` reads only
+`ampere_likelihoods`; its whiteness test so treats members the group
+correlates as uncorrelated. **(2)** The plots fail on visibilities with the
+default `datasets=None`, because the raw axes (`vis_u` and the rest) are
+listed as datasets; so a group mixing real and complex data is drawn only
+with `datasets=[...]`. **Questions the record does not settle:** what
+`plot_residuals` shows for a member of a group (proposed: the warning a
+dataset with its own GP gets). **Depends:** W8.27 (PR #111) for the recorded
+group; W8.33 (PR #119). **Accept:** a joint run warned about as a dataset
+with its own GP is; every plot that takes `datasets=` run with `None` on
+visibilities, closure phases and a mixed group; other plots' drawn numbers
+unchanged; a changelog line; gates dev.
+
+### W8.53 — `gp_localisation(at=…)` off a spectrum, and `arviz.loo` with masks [S; Sonnet] (drafted 2026-12-29; found on PR #116; not ruled: for Peter to order)
+**(1)** `gp_localisation(at=…)` raises a raw xarray error on images and
+visibilities. **(2)** `arviz.loo` on the pointwise group returns NaN as soon
+as one sample is masked, spectra included, and its warning does not name the
+mask. **Questions the record does not settle:** for (1), whether `at=` is
+supported on two axes or refused by name; for (2), whether masked samples are
+left out of the group, which changes its shape for whoever reads it, or a
+helper prepares it for `arviz`. **Depends:** W8.32 (PR #116). **Accept:** (1)
+a result agreeing with the solver's own `condition`, or a refusal naming the
+modality; (2) `loo` on a masked dataset equal to `loo` on the same dataset
+with those samples removed, by the documented route; groups with no mask
+byte-identical; `results.md` amended with a decision-log row if a stored
+group changes; a changelog line; gates dev.
+
+### W8.54 — Two things a problem does not see: a joint group's capabilities and a step's settings [S; Opus] (drafted 2026-12-29; found by W8.20's agent, PR #108; not ruled: for Peter to order)
+**(1)** `FittingProblem._labelled_capability_parts` lists the models and each
+dataset's parts but no joint noise group, so a group's own capabilities are
+not asked about. **(2)** An instrument step is fingerprinted by its class
+name, label and buffers only, so a setting kept anywhere else moves no hash;
+the model form of `SquaredAmplitude` was the case known at W7.4, judged
+harmless there. **Questions the record does not settle:** for (1), whether
+any problem is wrongly accepted today; for (2), which shipped steps have such
+a setting. **The item reports (2) and stops**: a fix moves the hashes of
+problems that use those steps, which is Peter's to rule. **Depends:** W8.20
+(PR #108); best beside W8.41. **Accept:** (1) a group whose parts are not
+differentiable or not batchable flagged on every backend, named by the
+group's label, and problems with no group unchanged; (2) a table of every
+shipped step and the settings that reach no hash, with a pair of problems
+that share a hash and differ in log-density if one exists; gates dev, torch
+and jax.
+
+### W8.55 — `LSFConvolution`'s bare `TypeError` [XS; Sonnet] (drafted 2026-12-29; found on PR #114; not ruled: for Peter to order)
+A list, an array or a function given as `resolving_power` is refused with a
+bare `TypeError`. The step takes one number for the whole spectrum (a
+constant R or a constant FWHM), and a user with a resolution curve is not
+told so. **Questions the record does not settle:** none for the message; a
+varying R is a feature, not asked for here. **Depends:** W8.13 (PR #114).
+**Accept:** on the three backends, an ampere error naming the argument, what
+it takes and the constant-FWHM form; valid values unchanged; gates dev, torch
+and jax.
+
+### W8.56 — A radial-velocity step [S; Opus] (drafted 2026-12-29; found by W8.11's agent, PR #125; not ruled: for Peter to order)
+W8.11's text assumes a dataset can carry "its own `Resample` and
+radial-velocity step", and ampere ships no such step. `from_specutils` does
+not apply a redshift or convert air wavelengths, as ruled, so a user has no
+declared place to put a velocity. **Questions the record does not settle:**
+whether it is wanted now, or W8.11's documentation is reworded; the
+convention (relativistic or not; velocity or redshift); where it stands
+relative to `Resample` and the line-spread function; how a free velocity
+widens the wavelength range asked of the model. **Depends:** W8.11 (PR #125).
+**Accept:** on the three backends, a line shifted to the closed-form
+wavelength; a free velocity recovered within its error from a synthetic
+spectrum; the gradient against finite differences; the requested range wide
+enough at the prior's extremes; the step in the conformance suite and in
+`photometry_spectra.rst`; a decision-log row if a contract names the steps;
+a changelog line; gates dev, torch and jax.
+
+### W8.57 — ν under masking in `FixedCovarianceNoise` [S; Opus] (drafted 2026-12-29; found by the review of W8.28's derivation; not ruled: for Peter to order)
+With `family="student_t"` the degrees of freedom depend on how a sample is
+left out: a row struck by the mask keeps ν = n − p_full, while an excised
+sample gives n − p_retained. So one retained data set has two likelihoods.
+This is W8.16's behaviour; W8.28's stage 2 documents it as it is.
+**Questions the record does not settle:** which is right (a derivation, not a
+preference); how far the two differ in a real fit; whether both are kept and
+explained. **Depends:** W8.28's stage 2, which rewrites the same density.
+**Accept:** the derivation written into `likelihoods.md`; the difference in
+log-density and in a posterior measured at n close to p and well above it;
+then either one rule on the three backends, with a decision-log row and the
+values that move stated, or the documented difference with an example; a
+changelog line if values move; gates dev, and torch and jax if they do.
+
+### W8.58 — Test-suite housekeeping from the Phase 8 reviews [S; Sonnet] (drafted 2026-12-29; found on PRs #113, #120, #121 and #126; not ruled: for Peter to order)
+**(1)** `test_nuts_from_the_map_adapts_faster_than_from_the_prior[torch]`
+takes about 10 minutes and is not marked `heavy`. **(2)** `tests/scaling` and
+`tests/gpu` each hold a `test_solver_table.py`; one is renamed. **(3)** No
+row runs NUTS with `EquispacedFourierGP`: it was run once by hand on each
+backend and passed (5.5 and 10 minutes on a loaded machine). **(4)**
+`EquispacedFourierGP`'s last bits depend on the thread count, on master too,
+so a bit-identity check must hold it fixed; `solvers.rst` says so in a
+sentence, after a check of whether PR #120's one-thread default changes it.
+**Questions the record does not settle:** for (1), whether CI still runs the
+row where it matters once marked; for (3), whether a shortened row pins
+anything. **Depends:** W8.37 (PR #120). **Accept:** `test-fast` without (1)
+and a named CI job with it; both files collected in one process, and every
+script that names the renamed one updated; (3) a `heavy` row on torch and jax
+pinning recovery and an ESS ratio, not a divergence count; (4) the sentence
+with the measured difference; gates dev, torch and jax.
+
+### W8.59 — `Fatal Python error: gilstate_tss_set` when a torch process exits [S; Opus] (drafted 2026-12-29; found on PRs #121 and #122; not ruled: for Peter to order)
+A torch process that runs emcee, NUTS, VI and `optimise("map")` in turn ends
+with this error at interpreter exit (code 134), after every result is
+printed; seen twice, with and without an executor, and caused by no open PR.
+Nothing is lost, but a script or a batch job sees a failure. **Questions the
+record does not settle:** which library causes it; whether every machine and
+Python version shows it. **Depends:** nothing. **Accept:** the smallest
+script that shows it, and how often over 20 runs; the cause named, or what
+was ruled out; if it is ampere's, a fix and a subprocess test asserting exit
+code 0; if it is another package's, a known-issues line with a way round it,
+and a report drafted for Peter and not posted; gates torch.
+
+**Named, evidence not found.** Two faults on the drafting list are not items,
+because the handoff has no record that supports them. **"The ensembles'
+default start can miss a mode":** no entry says so; the nearest is W8.23's
+review, where emcee's walkers never crossed between two modes 12 apart, with
+no word on the start. **"`.npz` duplicates":** no entry reports duplicate
+rows in an `.npz`; W8.35's four `.npz` and text gaps are closed in PR #117.
+Whoever remembers either should add what was seen.
 
 ## Status
 
@@ -6156,3 +6707,5 @@ and jax.
 | W8.35, W8.36 | **drafted 2026-12-27** from the rulings on PR #98; neither started |
 | W8.37 | **drafted 2026-12-28** from Peter's ruling on PR #113 (a non-uniform FFT path for `EquispacedFourierGP`, chosen automatically for large N; the solver table's GPU column measured with it); not started |
 | W8.38 | **drafted 2026-12-28** from Peter's rulings (torch `QuasisepGP`'s Hessian wrong under `optimise("map")`, jax's default provider raising; a loud finite-difference fall-back; in `1.0.0b1` and `1.0.0b2`); dispatched the same day |
+| W8.39–W8.45 | **drafted 2026-12-29** from Peter's rulings of that day; none started. W8.39 (the typecheck gate) is first after the merge chain; W8.39, W8.40 and W8.41 are required before `1.0.0b3`. The same draft amends W8.23 (stage 2) and W8.36 (the first pass) |
+| W8.46–W8.59 | **drafted 2026-12-29** from faults found in reviews; **not ruled**, for Peter to order; none started |
