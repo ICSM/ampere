@@ -82,8 +82,11 @@ Unreleased
 * **"Is this component needed?" from one run.**
   :func:`~ampere.results.savage_dickey` now takes a value on the edge of its
   prior, such as an amplitude of zero under a half-normal, where it used to refuse.
-  It refuses a prior whose density at the edge is zero or unbounded. It remains a
-  check on the two evidences; see :ref:`compare-savage-dickey-edge`.
+  It refuses a prior whose density at the edge is zero or unbounded. A bounded
+  parameter given a bijection that is finite at the edge (``Identity``) was not
+  refused before: it got an answer about 0.8 too low in ln BF, with a warning, and is
+  now right. It remains a check on the two evidences; see
+  :ref:`compare-savage-dickey-edge`.
 
 * **A covariance you already have.** ``FixedCovarianceNoise(matrix)`` takes a
   given covariance over a dataset's samples, full or block-diagonal, as its

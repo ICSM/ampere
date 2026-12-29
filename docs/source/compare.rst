@@ -198,8 +198,13 @@ failure of any is refused by name:
   exponential's or a uniform's is. A log-normal's is zero there, and a gamma's
   with a shape below one is unbounded.
 * **The narrower model is the wider one's limit.** Their likelihoods must agree at
-  the edge, as everywhere, and the wider model's must not jump just inside it.
+  the edge, as everywhere, and the wider model's must not jump just inside it. The
+  second is looked for one very small step from the edge (a hundred-millionth of the
+  posterior's width), so a jump further in is not seen.
 * **One value is fixed.** An edge together with any other fixed value is refused.
+
+A value within rounding of the edge counts as the edge. One merely close to it is
+refused, and the message names the edge to use instead.
 
 Measured on a Gaussian model with an exact answer (an amplitude under a
 half-normal prior, fixed at zero; 200 runs for each entry), the root mean square
@@ -220,15 +225,45 @@ The draws are independent; correlated chains count for fewer, and the error allo
 that. A component detected at three sigma or more leaves too few draws near zero and
 is usually refused, which is itself a sign that the data want it.
 
-**A sharp feature close to the edge** is what to be careful of. With a cliff a fifth
-of a posterior width from the edge, or a narrow spike on it, the ratio was off by up
-to three stated errors. The function warns when halving the kernel's width moves the
-answer by more than its sampling error allows, and when the smoothing part of the
-error exceeds the sampling part. One of the two fired in nearly every run with a
-cliff or a very narrow spike, and in at most 3 per cent of the runs on the smooth
-posteriors above. A spike holding a tenth of the posterior, with a tenth of the
-scale of the rest, was off by one and a half stated errors at 1000 draws, mostly
-without a warning.
+Four situations make the error too small. The numbers are again root mean square
+deviations in stated errors, over 100 or 200 runs.
+
+**A likelihood that nearly vanishes at the edge gives too much support to the narrower
+model, often without a warning.** Take care with this one, because it is the usual
+upper-limit question: is there a source at all, when a few counts lie over a small
+known background? With one count over an expected background of 0.2, the ratio favoured
+"no source" by 1.6 stated errors at 1000 draws. Just over half of those runs gave no
+warning, and they were off by 2.0. With a background of 0.05 it was 3.8, nearly always
+with a warning. With a background of 1 and up to three counts it was 0.7 to 1.3. The
+bias is always towards the narrower model, so do not read such a ratio as evidence that
+the component is absent: compare the two evidences.
+
+**A prior that is steep at its edge gives too much support to the wider model.** The
+usual case is a log-uniform prior fixed at its lower end. With ``loguniform(0.01, 10)``
+and data that say nothing, :math:`\ln` BF should be 0 and came out at -1.2 at 1000 draws
+and -0.9 at 16000, five to six stated errors low. The function warns when the prior's
+log density changes by more than 1 across the kernel, and says that more draws will not
+help much. Fit the logarithm of the parameter under a uniform prior instead: it is the
+same model, and the ratio is then right. Just below that threshold the ratio was off by
+1.1 to 1.4 stated errors, in the same direction.
+
+**A sharp feature close to the edge can put the ratio off by many stated errors.** With
+a cliff a fifth of a posterior width from the edge it was 3.0 at 1000 draws. With a
+spike a tenth of a width from the edge, holding a tenth of the posterior, it was 7 at
+1000 draws and 13 at 4000. Both favour the narrower model. A spike of that size on the
+edge itself cost 1.5 the other way, mostly without a warning. The function warns when halving the kernel's width moves the
+answer by more than its sampling error allows, and when the smoothing part of the error
+exceeds the sampling part. Those warnings need roughly 1000 effective draws. At 1000
+independent draws the cliff was always marked and the spike in 98 per cent of runs, but
+at 300 draws, or in a strongly correlated chain, most runs with such a spike gave no
+warning. On the smooth posteriors above at most 3 per cent of runs warned.
+
+**A very heavy tail** costs less: for a posterior shaped like a half-Cauchy it was 1.3,
+towards the narrower model, seldom with a warning.
+
+With one chain stuck at a single value about seven runs in ten were refused, and the
+rest were off by 2 to 3 without a warning from this function. The convergence warning
+given when the run was stored is the guard against that.
 
 The ranking does not change at an edge: this is a check, and the evidences of both
 models are the numbers to quote.
