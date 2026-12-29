@@ -125,7 +125,7 @@ But the truth gives the two spectrographs *different* factors, 0.92 and
 1.08, and one shared parameter cannot recover two different numbers. The
 measured cost, at 68 % (:func:`~examples.photometry_spectra.photometry_spectra.fit`'s
 own defaults, seed :data:`~examples.photometry_spectra.generators.SEED`) is
-the first two rows of the table below: **without** the flexible likelihood,
+the third and fourth rows of the table below: **without** the flexible likelihood,
 the tied factor does not even land at the two truths' mean (1.00) — it
 settles at 1.21, pulled past both truths by the "ll" spectrum's unexplained
 residual (below), and drags ``model.beta`` and ``model.scale`` off with it.
@@ -165,6 +165,14 @@ factor(s) at 68 % central credible intervals (truth in brackets; the full
 95 % coverage check and every free parameter are in the branch report and
 ``tests/examples/test_photometry_spectra.py``):
 
+At the example's default budget none of the four chains has converged: the
+run's own check gives R-hat between 1.21 and 1.27 (untied, independent), 1.62
+and 2.12 (untied, GP), 1.14 and 1.16 (tied, independent) and 1.40 and 1.63
+(tied, GP). Read the table for the comparison between the arms, not for the
+widths of its intervals. For the untied GP arm, a run of 3000 steps (1000
+discarded; R-hat still up to 1.14) gives a temperature of 178.35
+[177.33, 179.40], well inside the table's wider interval.
+
 .. list-table::
    :header-rows: 1
 
@@ -174,25 +182,25 @@ factor(s) at 68 % central credible intervals (truth in brackets; the full
      - Calibration, sl [0.92]
      - Calibration, ll [1.08]
    * - Untied, independent
-     - 179.07 [178.70, 179.42]
-     - 1.616 [1.605, 1.628]
-     - 0.912 [0.893, 0.931]
-     - 1.098 [1.077, 1.119]
+     - 179.09 [178.76, 179.44]
+     - 1.615 [1.602, 1.626]
+     - 0.914 [0.895, 0.932]
+     - 1.100 [1.081, 1.120]
    * - Untied, GP
-     - 177.74 [176.50, 178.93]
-     - 1.624 [1.594, 1.653]
-     - 0.934 [0.902, 0.966]
-     - 1.057 [1.012, 1.099]
+     - 178.24 [176.55, 180.00]
+     - 1.611 [1.577, 1.642]
+     - 0.939 [0.905, 0.975]
+     - 1.078 [1.042, 1.113]
    * - Tied, independent
-     - 178.99 [178.64, 179.33]
-     - 1.484 [1.473, 1.495]
-     - 1.210 [1.184, 1.236] (shared)
-     - 1.210 [1.184, 1.236] (shared)
+     - 178.87 [178.47, 179.26]
+     - 1.487 [1.475, 1.500]
+     - 1.209 [1.185, 1.235] (shared)
+     - 1.209 [1.185, 1.235] (shared)
    * - Tied, GP
-     - 178.24 [177.00, 179.56]
-     - 1.606 [1.576, 1.637]
-     - 0.958 [0.922, 0.994] (shared)
-     - 0.958 [0.922, 0.994] (shared)
+     - 178.29 [176.90, 179.74]
+     - 1.601 [1.567, 1.634]
+     - 0.964 [0.931, 0.997] (shared)
+     - 0.964 [0.931, 0.997] (shared)
 
 Reading the table is the point. **Untied, independent** looks almost fine —
 both calibration factors land close to their own truths — but the fit is
@@ -205,7 +213,7 @@ temperature move back within reach of their truths (95 % coverage: all
 five parameters). **Tied, independent** is the sharpest illustration in the
 table: forced to explain both spectrographs' calibration *and* the "ll"
 residual with one number, the shared factor overshoots past both truths to
-1.21, and ``model.beta`` (1.48 against a truth of 1.6) and ``model.scale``
+1.21, and ``model.beta`` (1.49 against a truth of 1.6) and ``model.scale``
 are pulled along with it — every one of the four parameters misses at 95 %
 in the branch report, not only at 68 %. **Tied, GP** recovers: with the
 bump absorbed separately, the one shared factor is free to settle near the
@@ -259,9 +267,10 @@ Running it
     python -m examples.photometry_spectra --tie --gp
 
 Each finishes in one to three minutes on the reference backend with
-:class:`~ampere.inference.EmceeEngine` (71-173 s across the four arms in one
-specific run — untied/independent 98 s, untied/GP 173 s, tied/independent
-71 s, tied/GP 155 s; the GP arms are slower, both for the extra dimensions
+:class:`~ampere.inference.EmceeEngine` (78-166 s across the four arms on
+2026-12-27, the whole command, on a machine shared with other work —
+untied/independent 97 s, untied/GP 166 s, tied/independent 78 s, tied/GP
+139 s; the GP arms are slower, both for the extra dimensions
 and for the Cholesky solve :class:`~ampere.core.GaussianProcessNoise`'s
 default :class:`~ampere.core.DenseGP` does every evaluation). Add
 ``--figures DIR`` to any of them to write ``corner.png``,
@@ -271,8 +280,10 @@ GP's own conditioned mean on the ``"ll"`` dataset, showing the bump it
 localised. No figure is committed (AGENTS.md ground rule 7).
 
 **Where the walkers start.** The example does not draw its initial
-positions from the prior, which is :class:`~ampere.inference.EmceeEngine`'s
-default; it starts every walker in a tight ball around the known synthetic
+positions from the prior, and it does not use
+:class:`~ampere.inference.EmceeEngine`'s default, which since 1.0.0b2 is a ball
+at the mode found by :func:`~ampere.inference.optimise` (:doc:`optimisers`; prior
+draws are now ``initial="prior"``). It starts every walker in a tight ball around the known synthetic
 truth (``_initial_positions`` in ``photometry_spectra.py``). Writing this
 page found out why that matters: with ``model.scale``'s prior spanning two
 decades, about one walker in ten drawn from the joint prior lands on a
@@ -280,7 +291,7 @@ finitely-scored but astronomically improbable point and then never accepts
 a proposal in thousands of steps, silently corrupting every flattened
 statistic. Starting near a good point is ordinary MCMC practice; on a
 synthetic problem the truth is that point, and on real data it is a
-preliminary optimum — the warm start Phase 6's optimisers module is for.
+preliminary optimum, which the engine's default now supplies.
 
 .. _photometry-spectra-jwst:
 

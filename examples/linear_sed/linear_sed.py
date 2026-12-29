@@ -10,8 +10,14 @@ which file you ran.
 The model
 ---------
 :class:`LinearModel` is ``ASimpleModel``'s twin: ``F_nu = slope * lambda +
-intercept``, in Jy, on the legacy grid ``10 ** np.linspace(0.0, 1.9, 2000)``
-micron. Legacy's ``lims=[[-10, 10], [-10, 10]]`` flat prior becomes
+intercept``, in Jy, on the grid ``10 ** np.linspace(0.0, 2.04, 2150)`` micron.
+That is not the legacy script's grid, ``10 ** np.linspace(0.0, 1.9, 2000)``: it
+ends at 79.4 micron, so the ``SPITZER_MIPS_70`` band (50 to 112 micron) lost a
+fifth of its response there. The grid now runs on to 109.6 micron (the
+photometry tabulation to 109), which keeps at least 99 per cent of both bands.
+The synthetic data are made on the longer grid with the same seed, so the
+MIPS 70 flux differs from the one the legacy grid gives (it is larger, the
+straight line rising with wavelength). Legacy's ``lims=[[-10, 10], [-10, 10]]`` flat prior becomes
 ``st.uniform(-10, 20)`` on each parameter (``scipy.stats.uniform``'s second
 argument is a *width*, not an upper bound).
 
@@ -85,17 +91,28 @@ Coverage run (Accept criterion)
 --------------------------------
 ``python -m examples.linear_sed`` (default settings: ``--engine emcee``,
 ``--seed 20260928``, GP on), the legacy budget (100 walkers, 150 steps, 100
-burn-in), run 2026-09-28, wall clock 181.4 s. The central 95 % interval
-covers the truth on all four qualified parameters, on the first run (no
-reseeding needed)::
+burn-in), run 2026-12-27 on the longer grid (W8.26), about 50 s of wall clock.
+The central 95 % interval covers the truth on all four qualified parameters::
 
-    model.slope                            +1.00432  +/- 0.012    95%[+0.982627, +1.02977]  ok
-    model.intercept                        +0.898044 +/- 0.13     95%[+0.638074, +1.14113]  ok
-    sl.instrument.calibration_scale.scale  +1.00027  +/- 0.00222  95%[+0.995802, +1.00475]  ok
-    ll.instrument.calibration_scale.scale  +0.999678 +/- 0.00262  95%[+0.994599, +1.0045]   ok
+    model.slope                            +1.00615  +/- 0.0093   95%[+0.98831, +1.02485]  ok
+    model.intercept                        +0.877071 +/- 0.065    95%[+0.738829, +1.00519] ok
+    sl.instrument.calibration_scale.scale  +1.00046  +/- 0.00243  95%[+0.995588, +1.00512] ok
+    ll.instrument.calibration_scale.scale  +0.9995   +/- 0.00246  95%[+0.994906, +1.00438] ok
 
 (the truth is +1 for every row: slope and intercept 1.0, both calibration
-factors 1.0.)
+factors 1.0.) The run's own convergence check fails at this budget (R-hat
+2.5 to 2.7), so read the intervals as a smoke test of the composition rather
+than as a result. In particular they are too narrow: the walkers start in a
+tight ball at the optimiser's mode and have not spread after 150 steps. A longer
+run (100 walkers, 2000 steps, 1000 burn-in; R-hat 1.13 to 1.16, so still a
+little above 1.1) gives slope 1.0064 +/- 0.0121 and intercept 0.88 +/- 0.131
+(95 % [0.629, 1.141]), so the intercept's interval above is about half that
+width and the slope's about three quarters. The calibration factors' widths
+agree.
+
+The figures differ from those quoted before W8.26 mainly because the default
+start changed in 1.0.0b2, from prior draws to the optimiser's mode, and not
+because of the grid, whose own effect is below sampling noise.
 """
 
 from __future__ import annotations
@@ -153,17 +170,20 @@ __all__ = [
     "report",
 ]
 
-#: The legacy model's own grid (``examples/minimal_working_example.py``
-#: line 94), micron.
-GRID = 10 ** np.linspace(0.0, 1.9, 2000)
+#: The model's own grid, micron. The legacy script
+#: (``examples/minimal_working_example.py`` line 94) uses
+#: ``10 ** np.linspace(0.0, 1.9, 2000)``, which ends at 79.4 micron and keeps
+#: only 80 per cent of the response of ``SPITZER_MIPS_70``. Since W8.26 the grid
+#: runs on to 109.6 micron, at no coarser a sampling.
+GRID = 10 ** np.linspace(0.0, 2.04, 2150)
 
 #: The legacy script's two well-separated bands (line 108).
 FILTERS = ("WISE_RSR_W1", "SPITZER_MIPS_70")
 
 #: The catalogue's response tabulation, micron -- within :data:`GRID`'s own
-#: coverage (1 to ~79.4 micron), unlike :mod:`examples.sed_composition`'s,
-#: which has a much broader model grid to work with.
-PHOTOMETRY_TABULATION = np.geomspace(1.0, 79.0, 500)
+#: coverage, and far enough (``SPITZER_MIPS_70`` needs 105 micron) that both
+#: bands keep at least 99 per cent of their response.
+PHOTOMETRY_TABULATION = np.geomspace(1.0, 109.0, 540)
 
 #: ``calUnc=0.0025``'s v2 counterpart -- see the module docstring.
 CALIBRATION_PRIOR = st.lognorm(0.0025, scale=1.0)

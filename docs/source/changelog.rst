@@ -69,6 +69,21 @@ Unreleased
   ``optimise(method="vi")``, which had the same fault, refuse ``QuasisepGP`` on
   torch; on jax, where they raised already, the error now names the solver and
   the alternatives.
+* **Four examples' numbers moved.** ``examples/sed_composition``,
+  ``examples/linear_sed``, ``examples/portable_model`` (and so the quickstart
+  and portable-model notebooks) and ``examples/photometry_spectra`` computed
+  some far-infrared bands from only part of the filter, because their grids
+  ended inside it. The grids now reach far enough that every filter keeps at
+  least 99 per cent of its response, the synthetic data are regenerated with the
+  same seeds, and posteriors quoted for these examples are re-derived.
+  ``linear_sed`` therefore no longer uses the legacy script's grid. In
+  ``sed_composition`` and ``linear_sed`` most of the change is not the grid's,
+  whose own effect there is below sampling noise: the quoted figures predated the
+  default start that 1.0.0b2 introduced for ``EmceeEngine`` (the optimiser's
+  mode instead of prior draws), and in the old ``sed_composition`` run five of
+  the sixteen walkers were stuck, which inflated its quoted widths. At its
+  unchanged budget ``linear_sed`` now quotes intervals narrower than the
+  converged ones; its docstring says by how much.
 * **The PHOENIX example's emulator was retrained and its flux constant
   corrected.** ``examples/phoenix_star`` and ``examples/star_disc`` now give
   :math:`F_\nu` ten times fainter than before (the old conversion constant was

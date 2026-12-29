@@ -1,17 +1,18 @@
 Point estimates and warm starts
 ===============================
 
-Every sampling engine starts, by default, from draws of the joint prior that
-merely score finitely (:meth:`~ampere.inference.Engine.initial_positions`).
-That is honest and needs no tuning, and it is also where a hard problem goes
-wrong first. ``examples/photometry_spectra`` measured it (W6.2): on that
+A sampler that starts from draws of the joint prior which merely score finitely
+(:meth:`~ampere.inference.Engine.initial_positions`) is honest and needs no
+tuning, and that is also where a hard problem goes wrong first. NUTS, blackjax
+and VI still start there by default; the ensembles, emcee and zeus, have since
+1.0.0b2 started by default in a ball at the optimiser's mode (below). ``examples/photometry_spectra`` measured it (W6.2): on that
 composition about one emcee walker in ten, started from a technically
 scoreable but astronomically improbable prior draw — ``model.scale``'s prior
 alone spans two decades — never accepts a single proposal in thousands of
 steps, because the stretch move cannot climb back from so far off, and every
 flattened statistic of the run is corrupted by it. The tutorial worked around
 it by starting near the known synthetic truth, which a real fit does not
-have.
+have. That measurement was made from prior draws, ``initial="prior"`` today.
 
 :func:`ampere.inference.optimise` is the general answer: a cheap point
 estimate of the posterior mode, stored as an :class:`ampere.results.Optimum`
