@@ -1694,11 +1694,23 @@ over the data are taken, and what its per-sample quantities cost.
   name and neither warns nor refuses.
 * **Two hazards of the library are guarded in one place** (`ampere.core._nufft`). A
   coordinate that is not finite ends the process inside finufft, so it is refused
-  first. Its threads: **every CPU transform runs on one** (`THREADS = 1`), whatever
-  `OMP_NUM_THREADS` says. On all cores a small transform was up to a hundred times
-  slower on a busy machine; on an idle one the threads would gain a factor of two to
-  four at a million points. One thread also survives `fork`, where a second parallel
-  transform waits for ever, and gives the same bits on every run.
+  first. Its threads: **a CPU transform runs on one unless the user asks for more**,
+  whatever `OMP_NUM_THREADS` says. On all cores a small transform was up to a hundred
+  times slower on a busy machine; on an idle one the threads gain a factor of 1.5 to
+  four from 10⁵ points up.
+* **`nufft_threads: int | None = 1` sets the count**, a keyword-only `InitVar` beside
+  `assembly` and like it: in no spec and no hash, and recorded by
+  `provenance_config()`. A positive integer is handed to every CPU transform; `None`
+  hands the library no count, so it takes OpenMP's default; anything else is refused at
+  construction. Where the argument is left at its default, the environment variable
+  `AMPERE_NUFFT_THREADS` decides, read at each transform (on jax, at each trace): an
+  integer, or `none` or nothing for `None`; anything else raises at the first transform.
+  **An argument that was passed wins, an explicit `1` included.** A GPU ignores both. The
+  last bits of a result depend on the count. For any count above one finufft 2.6 starts
+  OpenMP's whole pool, so `OMP_NUM_THREADS` has to match for the count to help. After a parallel transform a second one in a
+  forked child waits for ever, so in a process forked from one that had imported ampere
+  the count is held to one, with an `AmpereForkedTransformWarning`; `spawn` and
+  `forkserver` workers keep theirs.
 
 ### The right-hand side may carry several realisations (*Amended W4.2*)
 

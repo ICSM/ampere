@@ -2058,9 +2058,11 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
     BATCHABLE: ClassVar[bool] = True
     DEVICE: ClassVar[str] = DEVICE
 
-    def __post_init__(self, assembly: str, precision: str, device: Any) -> None:
+    def __post_init__(
+        self, assembly: str, nufft_threads: int | None, precision: str, device: Any
+    ) -> None:
         require_x64("the jax equispaced-Fourier GP solver")
-        super().__post_init__(assembly)
+        super().__post_init__(assembly, nufft_threads)
         object.__setattr__(self, "_dtype", _solve_dtype(precision, self.NAME))
         object.__setattr__(self, "_precision", str(precision))
         resolved = resolve_device(device, self.NAME)
@@ -2111,7 +2113,8 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         return transform_library(jax.default_backend() if device is None else device.platform)
 
     def _transforms(self, grid: FourierGrid, points: np.ndarray, ops: JaxOps) -> JaxTransforms:
-        return JaxTransforms(transform_coordinates(points, grid.centre, grid.spacing), ops)
+        coordinates = transform_coordinates(points, grid.centre, grid.spacing)
+        return JaxTransforms(coordinates, ops, self.nufft_threads)
 
     def _factorised(
         self, kernel: Kernel, coordinates: Any, variance: Any, values: Mapping[str, Any]

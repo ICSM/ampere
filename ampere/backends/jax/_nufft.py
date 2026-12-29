@@ -19,8 +19,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from ampere.core import _nufft as _core
-from ampere.core._nufft import TRANSFORM_TOLERANCE, TransformLibrary, installed
+from ampere.core._nufft import (
+    DEFAULT_THREADS,
+    TRANSFORM_TOLERANCE,
+    TransformLibrary,
+    installed,
+    transform_threads,
+)
 
 __all__ = ["JaxTransforms", "transform_library"]
 
@@ -53,10 +58,17 @@ def transform_library(platform: str) -> TransformLibrary:
 
 
 class JaxTransforms:
-    """Both types at one set of points, in real arithmetic at each end."""
+    """Both types at one set of points, in real arithmetic at each end.
 
-    def __init__(self, coordinates: np.ndarray, ops: Any) -> None:
+    *threads* is the solver's ``nufft_threads``. It is an option of the call and not
+    an array, so a compiled function keeps the count it was traced with.
+    """
+
+    def __init__(
+        self, coordinates: np.ndarray, ops: Any, threads: int | None = DEFAULT_THREADS
+    ) -> None:
         self._points = tuple(ops.scalar(axis) for axis in coordinates)
+        self._threads = threads
 
     def moments(self, weights: jax.Array, shape: Sequence[int]) -> tuple[jax.Array, jax.Array]:
         """``sum_p w_p cos`` and ``sin`` of the phase at every order of *shape*, flat."""
@@ -68,7 +80,7 @@ class JaxTransforms:
             *self._points,
             iflag=1,
             eps=TRANSFORM_TOLERANCE,
-            opts=_options(),
+            opts=_options(self._threads),
         ).reshape(-1)
         return modes.real, modes.imag
 
@@ -79,12 +91,17 @@ class JaxTransforms:
         modes = jax.lax.complex(real, imaginary)
         columns = modes.T.reshape((*modes.shape[1:], *(int(count) for count in shape)))
         values = jax_finufft.nufft2(
-            columns, *self._points, iflag=1, eps=TRANSFORM_TOLERANCE, opts=_options()
+            columns,
+            *self._points,
+            iflag=1,
+            eps=TRANSFORM_TOLERANCE,
+            opts=_options(self._threads),
         )
         return values.real.T
 
 
-def _options() -> Any:
+def _options(threads: int | None) -> Any:
     from jax_finufft.options import Opts
 
-    return Opts(nthreads=_core.THREADS)
+    count = transform_threads(threads)
+    return Opts() if count is None else Opts(nthreads=count)

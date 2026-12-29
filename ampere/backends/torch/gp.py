@@ -2218,7 +2218,9 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
 
     def _transforms(self, grid: FourierGrid, points: np.ndarray) -> TorchTransforms:
         coordinates = transform_coordinates(points, grid.centre, grid.spacing)
-        return TorchTransforms(coordinates, self.TENSOR_DTYPE, self.TENSOR_DEVICE)
+        return TorchTransforms(
+            coordinates, self.TENSOR_DTYPE, self.TENSOR_DEVICE, self.nufft_threads
+        )
 
     def _centred(self, grid: FourierGrid, points: np.ndarray) -> tuple[FourierGrid, torch.Tensor]:
         """*points* about the data's centre on this device, and the grid about zero with them.

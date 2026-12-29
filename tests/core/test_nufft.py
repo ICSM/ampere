@@ -186,7 +186,7 @@ def test_an_accelerator_without_the_library_warns_and_does_not_refuse() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _problem(assembly: str, size: int, masked: int = 0) -> FittingProblem:
+def _problem(assembly: str, size: int, masked: int = 0, **threads: Any) -> FittingProblem:
     grid = np.linspace(1.0, 9.0, size)
     data = Spectrum(
         grid * u.um,
@@ -194,9 +194,8 @@ def _problem(assembly: str, size: int, masked: int = 0) -> FittingProblem:
         uncertainty=np.full(size, 0.1) * u.Jy,
         mask=np.arange(size) < masked,
     )
-    noise = GaussianProcessNoise(
-        Matern32(st.halfnorm(0.0, 0.5), 1.5), EquispacedFourierGP(basis_size=33, assembly=assembly)
-    )
+    solver = EquispacedFourierGP(basis_size=33, assembly=assembly, **threads)
+    noise = GaussianProcessNoise(Matern32(st.halfnorm(0.0, 0.5), 1.5), solver)
     return FittingProblem(
         PowerLaw(grid * u.um, norm=st.lognorm(0.4, scale=2.0), index=st.norm(-1.2, 0.3)),
         [Dataset(data, label="sed", likelihood=Likelihood(family_named("gaussian")(), noise))],
@@ -248,6 +247,20 @@ def test_the_path_is_recorded_and_in_no_hash() -> None:
     assert configs["nufft"]["transform_version"].startswith("2.")
     assert configs["nufft"]["transform_tolerance"] == 1e-12
     assert "transform_library" not in configs["direct"]
+
+
+def test_the_threads_are_recorded_and_in_no_hash(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AMPERE_NUFFT_THREADS", raising=False)
+    hashes, recorded = set(), []
+    for threads in ({}, {"nufft_threads": 1}, {"nufft_threads": 4}, {"nufft_threads": None}):
+        problem = _problem("nufft", 60, **threads)
+        attrs = provenance_attrs(problem)
+        hashes.add((repr(spec_hashes(problem)), model_hash(problem), attrs["ampere_spec_hash"]))
+        assert "threads" not in attrs["ampere_likelihoods"]
+        recorded.append(solver_configs(problem)["sed"]["nufft_threads"])
+    assert len(hashes) == 1
+    assert recorded == [1, 1, 4, None]
+    assert "nufft_threads" not in solver_configs(_problem("direct", 60))["sed"]
 
 
 def test_a_large_problem_records_that_it_took_the_transform() -> None:
@@ -309,6 +322,9 @@ def test_the_representation_shows_a_chosen_assembly() -> None:
     )
     chosen = EquispacedFourierGP(basis_size=9, assembly="nufft")
     assert repr(chosen).endswith("jitter=0.0, assembly='nufft')")
+    for threads in (1, None):
+        chosen = EquispacedFourierGP(basis_size=9, nufft_threads=threads)
+        assert repr(chosen).endswith(f"jitter=0.0, nufft_threads={threads})")
 
 
 def test_no_data_is_an_error_of_our_own() -> None:
@@ -407,6 +423,45 @@ def test_a_worker_pool_survives_a_parent_that_has_already_transformed(method: st
     assert done.stdout.strip() == "survived", done.stderr[-2000:]
 
 
+def _threaded_worker(threads: int | None) -> tuple[float, list[str]]:
+    solver = EquispacedFourierGP(basis_size=65, assembly="nufft", nufft_threads=threads)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        value = solver.log_marginal_likelihood(*_call(20_000))
+    return value, sorted({str(entry.message) for entry in caught})
+
+
+@POSIX
+@pytest.mark.parametrize("method", ["fork", "spawn", "forkserver"])
+def test_a_forked_worker_asked_for_several_threads_uses_one_and_says_so(
+    method: str, tmp_path: Path
+) -> None:
+    """Held to one it returns; left alone it waits for ever. The other two need no guard.
+
+    The script is a file, whose main module the fork server imports, ampere with it.
+    """
+    script = f"""
+        import multiprocessing
+        import sys
+
+        sys.path.insert(0, {str(TREE)!r})
+        from tests.core.test_nufft import _threaded_worker
+
+        if __name__ == "__main__":
+            own, said = _threaded_worker(4)
+            assert said == []
+            with multiprocessing.get_context({method!r}).Pool(1) as pool:
+                for value, said in pool.map_async(_threaded_worker, [4, None, 1]).get(60):
+                    assert abs(value - own) < 1e-6
+                    print(len(said), all(m.startswith("ampere: ") and "fork" in m for m in said))
+    """
+    path = tmp_path / "pool.py"
+    path.write_text(textwrap.dedent(script))
+    done = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=180)
+    warned = "1 True" if method == "fork" else "0 True"
+    assert done.stdout.splitlines() == [warned, warned, "0 True"], done.stderr[-2000:]
+
+
 def test_every_transform_asks_for_one_thread(monkeypatch: pytest.MonkeyPatch) -> None:
     """On all cores a small transform is up to a hundred times slower on a busy machine."""
     import finufft
@@ -419,5 +474,6 @@ def test_every_transform_asks_for_one_thread(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr(finufft, "nufft1d1", recorded)
     monkeypatch.setenv("OMP_NUM_THREADS", "8")
+    monkeypatch.delenv("AMPERE_NUFFT_THREADS", raising=False)
     _worker(0)
     assert asked and set(asked) == {1}

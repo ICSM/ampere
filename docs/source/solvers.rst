@@ -309,8 +309,40 @@ If you differentiate a torch problem yourself at 10 000 or above, use the revers
 (``torch.autograd``, ``torch.func.grad``): ``torch.func.jacfwd`` and
 ``torch.func.hessian`` are wrong there, without an error.
 
-**Each transform uses one CPU thread**, whatever ``OMP_NUM_THREADS`` says, so a
-sampler's pool of worker processes neither oversubscribes the machine nor hangs.
+**Each transform uses one CPU thread** unless you ask for more, whatever
+``OMP_NUM_THREADS`` says, so a sampler's pool of worker processes neither
+oversubscribes the machine nor hangs. ``nufft_threads=`` changes that for one solver,
+and the environment variable ``AMPERE_NUFFT_THREADS`` for every solver that does not
+pass it:
+
+.. code-block:: pycon
+
+    >>> EquispacedFourierGP(basis_size=33, nufft_threads=4)
+    EquispacedFourierGP(basis_size=(33,), boundary_factor=2.0, jitter=0.0, nufft_threads=4)
+
+The argument takes a whole number, or ``None`` to leave the number to ``finufft``, which
+then uses every core or as many as ``OMP_NUM_THREADS`` allows. The variable takes a
+whole number, or ``none`` (or nothing) for the same. A value passed to the solver wins
+over the variable, ``nufft_threads=1`` included. The variable is read at each
+transform, but a function that jax has compiled keeps the count it was compiled with. A
+GPU ignores both.
+
+* **One is the safe choice.** On an idle machine several threads made a transform 1.5
+  to 4 times faster at 100 000 points and more, with ``OMP_NUM_THREADS`` set to match.
+* **For several, set** ``OMP_NUM_THREADS`` **to the same number before Python starts.**
+  For any count above one ``finufft`` wakes every OpenMP thread there is, so
+  ``nufft_threads=4`` alone was as slow as all twelve cores.
+* **None is for a machine whose load you control.** On a 12-core machine with other
+  work running, ``finufft``'s own choice of all the cores was 10 to 55 times
+  *slower* than one thread at 10 000 points.
+* **The last bits of a result depend on the count.** It is in no hash, and a run
+  records it under ``ampere_solver_config``; use the same count for the same bits.
+* **Forked workers use one thread.** The library's threads do not survive a
+  ``fork``: once a process has used them, a child it forks would wait for ever. A child
+  forked from a process that had imported ampere therefore uses one, with an
+  ``AmpereForkedTransformWarning``. Worker processes started by ``spawn`` or
+  ``forkserver`` (:class:`~ampere.core.ProcessExecutor`'s default) keep the count. jax
+  itself does not survive a fork, whatever the count.
 
 3. Joint: noise over a tuple of channels
 --------------------------------------------

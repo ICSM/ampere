@@ -1171,12 +1171,13 @@ What it says:
 3. **A batch of 32 on an image: the transform is level at 10³ and ahead from 10⁴** for a
    gradient, and jax's fits in 3 GB at 10⁵, where the direct sums' does not.
 
-**Threads: one, always.** The first run left the count to the library. On this machine,
+**Threads: one, by default.** The first run left the count to the library. On this machine,
 with other jobs running and `OMP_NUM_THREADS` unset, a type-1 transform of 10³ points
 then took 28 ms instead of 0.25, and one of 10⁴ in two dimensions 432 ms instead of
 2.2: twelve OpenMP threads waiting for one another. With `OMP_NUM_THREADS=4` one
 transform of 10⁶ points took 17 ms (one axis) and 54 ms (two) on four threads against
-50 and 127 on one, which is what the choice gives up.
+50 and 127 on one, which is what the default gives up. `nufft_threads=` and
+`AMPERE_NUFFT_THREADS` ask for more (`likelihoods.md` §7).
 
 ### 10.3 The GPU column: pending the cluster run
 

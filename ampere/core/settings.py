@@ -27,6 +27,7 @@ __all__ = [
     "AmpereAssemblyFallbackWarning",
     "AmpereContextFallbackWarning",
     "AmpereFlatPopulationWarning",
+    "AmpereForkedTransformWarning",
     "Settings",
     "override",
     "settings",
@@ -58,6 +59,17 @@ class AmpereFlatPopulationWarning(UserWarning):
     is the exception equivalent), because this is not something a caller
     tunes into their own warning hierarchy — it fires only when a knob
     documented as costly has deliberately been turned.
+    """
+
+
+class AmpereForkedTransformWarning(UserWarning):
+    """:class:`~ampere.core.EquispacedFourierGP` was asked for several threads per
+    non-uniform FFT and is using one, because this process is a fork (**W8.37**).
+
+    The library's OpenMP threads do not cross a ``fork``: a transform on several of
+    them, in a child of a process that has already run one, never returns. The
+    numbers are the same and only the time is not. Never raised for the default
+    of one thread. Named for the package, as :class:`AmpereFlatPopulationWarning` is.
     """
 
 

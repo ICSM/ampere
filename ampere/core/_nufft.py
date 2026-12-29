@@ -24,20 +24,23 @@ and the library's calls on numpy arrays. The torch wrapper is
 * A coordinate that is not finite *aborts the process* inside finufft ("double
   free or corruption") rather than raising. Every coordinate reaches the library
   through :func:`transform_coordinates`, which refuses it first.
-* **Every transform runs on one thread** (:data:`THREADS`), whatever
-  ``OMP_NUM_THREADS`` says. finufft's own choice is every core, and on a machine
-  that is doing anything else its threads wait for one another: a transform of
-  10 000 points that takes 0.7 ms on one thread took 36 ms on twelve, measured with
-  half the cores busy. An idle machine gives back a factor of two to four, from
-  about 100 000 points up. Nor do OpenMP's threads survive ``fork``, where a second
-  parallel transform waits for ever; one thread uses no pool, so a sampler's
-  forked workers are safe.
+* **A transform runs on one thread unless the user asks for more**
+  (:func:`transform_threads`), whatever ``OMP_NUM_THREADS`` says. finufft's own
+  choice is every core, and on a machine that is doing anything else its threads
+  wait for one another: a transform of 10 000 points that takes 0.7 ms on one
+  thread took 36 ms on twelve, measured with half the cores busy. Nor do OpenMP's
+  threads survive ``fork``: once a process has run a transform on several, one on
+  several in a child it forks waits for ever. One thread uses no pool, so a
+  sampler's forked workers are safe, and a forked child is held to one.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import importlib
+import numbers
+import os
+import sys
 import warnings
 from collections.abc import Sequence
 from typing import Any
@@ -45,21 +48,26 @@ from typing import Any
 import numpy as np
 
 from .exceptions import LikelihoodError
-from .settings import AmpereAssemblyFallbackWarning
+from .settings import AmpereAssemblyFallbackWarning, AmpereForkedTransformWarning
 
 __all__ = [
     "ASSEMBLIES",
     "ASSEMBLY_THRESHOLD",
+    "DEFAULT_THREADS",
     "DIRECT_TABLE_LIMIT",
-    "THREADS",
+    "THREADS_VARIABLE",
     "TRANSFORM_TOLERANCE",
+    "DefaultThreads",
     "TransformLibrary",
     "check_assembly",
+    "check_threads",
     "choose_assembly",
     "finufft_library",
     "installed",
     "real_type2",
+    "recorded_threads",
     "transform_coordinates",
+    "transform_threads",
     "type1",
     "type2",
 ]
@@ -86,9 +94,45 @@ DIRECT_TABLE_LIMIT: int = 500_000_000
 #: How many bytes of complex output one type-2 call may hold in numpy.
 _OUTPUT_BUDGET: int = 256 * 1024 * 1024
 
-#: The threads of every CPU transform; the module docstring says why it is one. Every
-#: backend reads it here, at each call (jax: at each trace).
-THREADS: int = 1
+#: The process-wide choice of threads, for solvers that make none of their own.
+THREADS_VARIABLE: str = "AMPERE_NUFFT_THREADS"
+
+
+class DefaultThreads(int):
+    """One thread, because nobody said: the environment may still say otherwise.
+
+    An ``int`` equal to 1, so that is what a reader of the solver sees; a class of
+    its own, so that it is not an explicit 1, which the environment cannot change.
+    """
+
+    __slots__ = ()
+
+
+#: The default of ``EquispacedFourierGP(nufft_threads=...)``.
+DEFAULT_THREADS: int = DefaultThreads(1)
+
+#: Whether this process was forked from one that may have run a transform on several
+#: threads, which nobody can ask the library.
+_forked: bool = False
+
+#: Whether this process has itself been given leave to run one.
+_threaded: bool = False
+
+
+def _mark_forked() -> None:
+    """In the child of every ``os.fork``, once this module is imported.
+
+    Python's fork server is the exception. It imports the user's main module and
+    then only forks workers, so they may use threads, unless that import ran a
+    transform on several. It is known by the caller of ``os.fork``.
+    """
+    global _forked
+    caller = sys._getframe(1).f_globals.get("__name__")
+    _forked = _forked or _threaded or caller != "multiprocessing.forkserver"
+
+
+if hasattr(os, "register_at_fork"):  # not on Windows, which has no fork
+    os.register_at_fork(after_in_child=_mark_forked)
 
 
 # ---------------------------------------------------------------------------
@@ -147,6 +191,77 @@ def check_assembly(assembly: Any, owner: str) -> str:
             f"'direct' and 'nufft'."
         )
     return assembly
+
+
+def check_threads(threads: Any, owner: str) -> int | None:
+    """*threads* as a solver keeps it, or a refusal naming what is allowed."""
+    if threads is None or isinstance(threads, DefaultThreads):
+        return threads
+    if isinstance(threads, bool) or not isinstance(threads, numbers.Integral) or threads < 1:
+        raise LikelihoodError(
+            f"{owner} cannot take nufft_threads={threads!r}. It is the number of CPU threads of "
+            f"each non-uniform FFT: a whole number of 1 or more (the default is 1), or None to "
+            f"leave the number to the library."
+        )
+    return int(threads)
+
+
+def _asked_threads(threads: int | None) -> int | None:
+    """*threads*, or the environment's count where they were left at the default."""
+    if not isinstance(threads, DefaultThreads):
+        return threads
+    text = os.environ.get(THREADS_VARIABLE)
+    if text is None:
+        return 1
+    word = text.strip()
+    if word.lower() in {"", "none"}:
+        return None
+    if not (word.isascii() and word.isdigit() and int(word) >= 1):
+        raise LikelihoodError(
+            f"the environment variable {THREADS_VARIABLE} is {text!r}. It is the number of CPU "
+            f"threads of each non-uniform FFT: a whole number of 1 or more, or 'none' (or "
+            f"nothing) to leave the number to the library. Unset it for one thread."
+        )
+    return int(word)
+
+
+def transform_threads(threads: int | None) -> int | None:
+    """The thread count to hand the library now; ``None`` hands it none.
+
+    **The one place it is decided**, for every backend: the solver's own
+    ``nufft_threads``, or :data:`THREADS_VARIABLE` where that was left at its
+    default, or 1. In a forked child it is always 1, with a warning if it was not.
+    """
+    global _threaded
+    asked = _asked_threads(threads)
+    if asked == 1:
+        return 1
+    if not _forked:
+        _threaded = True
+        return asked
+    warnings.warn(
+        f"ampere: a non-uniform FFT in a forked process is running on one thread, not on "
+        f"{'the number the library would choose' if asked is None else asked}: the library's "
+        f"threads do not survive a fork, and the transform could wait for ever. The numbers are "
+        f"the same. To use several threads in worker processes, start them with the 'spawn' or "
+        f"'forkserver' method; to silence this, leave nufft_threads at its default (and "
+        f"{THREADS_VARIABLE} unset).",
+        AmpereForkedTransformWarning,
+        stacklevel=2,
+    )
+    return 1
+
+
+def recorded_threads(threads: int | None) -> int | str | None:
+    """What :func:`transform_threads` is asked for, to record: it never raises.
+
+    A run whose problem is too small to transform is not to be lost over a
+    variable it never used, so one that is not a count is recorded as it stands.
+    """
+    try:
+        return _asked_threads(threads)
+    except LikelihoodError:
+        return os.environ[THREADS_VARIABLE]
 
 
 def choose_assembly(
@@ -231,10 +346,14 @@ def transform_coordinates(
     return scaled
 
 
-def _call(kind: int, coordinates: np.ndarray, *arguments: Any, sign: int) -> np.ndarray:
+def _call(
+    kind: int, coordinates: np.ndarray, *arguments: Any, sign: int, threads: int | None
+) -> np.ndarray:
     import finufft
 
     routine = getattr(finufft, f"nufft{coordinates.shape[0]}d{kind}")
+    count = transform_threads(threads)
+    options = {} if count is None else {"nthreads": count}
     try:
         return np.asarray(
             routine(
@@ -242,7 +361,7 @@ def _call(kind: int, coordinates: np.ndarray, *arguments: Any, sign: int) -> np.
                 *arguments,
                 eps=TRANSFORM_TOLERANCE,
                 isign=sign,
-                nthreads=THREADS,
+                **options,
             )
         )
     except RuntimeError as error:
@@ -253,30 +372,47 @@ def _call(kind: int, coordinates: np.ndarray, *arguments: Any, sign: int) -> np.
 
 
 def type1(
-    coordinates: np.ndarray, strengths: np.ndarray, shape: Sequence[int], *, sign: int
+    coordinates: np.ndarray,
+    strengths: np.ndarray,
+    shape: Sequence[int],
+    *,
+    sign: int,
+    threads: int | None = DEFAULT_THREADS,
 ) -> np.ndarray:
     """Points to modes: ``(..., n)`` strengths to ``(..., *shape)``, complex.
 
     *coordinates* are :func:`transform_coordinates`'s. The order along each axis
     runs over ``-(count // 2) .. count // 2``, *shape*'s entries being odd.
+    *threads* is a solver's ``nufft_threads``, here and below.
     """
     block = np.asarray(strengths, dtype=np.complex128)
     leading = block.shape[:-1]
     stacked = np.ascontiguousarray(block.reshape(-1, block.shape[-1]))
     modes = tuple(int(count) for count in shape)
-    return _call(1, coordinates, stacked, modes, sign=sign).reshape(leading + modes)
+    return _call(1, coordinates, stacked, modes, sign=sign, threads=threads).reshape(
+        leading + modes
+    )
 
 
-def type2(coordinates: np.ndarray, modes: np.ndarray, *, sign: int) -> np.ndarray:
+def type2(
+    coordinates: np.ndarray,
+    modes: np.ndarray,
+    *,
+    sign: int,
+    threads: int | None = DEFAULT_THREADS,
+) -> np.ndarray:
     """Modes to points: ``(..., *shape)`` coefficients to ``(..., n)``, complex."""
     dimensions = coordinates.shape[0]
     block = np.asarray(modes, dtype=np.complex128)
     leading, shape = block.shape[:-dimensions], block.shape[-dimensions:]
     stacked = np.ascontiguousarray(block.reshape((-1, *shape)))
-    return _call(2, coordinates, stacked, sign=sign).reshape((*leading, coordinates.shape[1]))
+    values = _call(2, coordinates, stacked, sign=sign, threads=threads)
+    return values.reshape((*leading, coordinates.shape[1]))
 
 
-def real_type2(coordinates: np.ndarray, modes: np.ndarray) -> np.ndarray:
+def real_type2(
+    coordinates: np.ndarray, modes: np.ndarray, *, threads: int | None = DEFAULT_THREADS
+) -> np.ndarray:
     """The real part of :func:`type2` at sign +1, ``(k, *shape)`` to ``(k, n)``.
 
     A few rows at a time, so a wide block costs its real result and not twice it.
@@ -286,5 +422,5 @@ def real_type2(coordinates: np.ndarray, modes: np.ndarray) -> np.ndarray:
     values = np.empty((rows, points), dtype=np.float64)
     for start in range(0, rows, step):
         part = slice(start, start + step)
-        values[part] = type2(coordinates, modes[part], sign=1).real
+        values[part] = type2(coordinates, modes[part], sign=1, threads=threads).real
     return values

@@ -402,7 +402,7 @@ class TestTorchWrapper:
             block.requires_grad_(True)
 
             def squared(value: Any, function: Any = function) -> Any:
-                transformed = function.apply(points, value, shape, 1)
+                transformed = function.apply(points, value, shape, 1, 1)
                 return (transformed * transformed.conj()).real  # so the second is not zero
 
             assert torch.autograd.gradcheck(squared, (block,), check_forward_ad=True)
@@ -415,9 +415,10 @@ class TestTorchWrapper:
         from ampere.backends.torch import EquispacedFourierGP, Matern32
 
         points, residual, sigma = _data(1)
-        solver = EquispacedFourierGP(basis_size=33, assembly="nufft")
+        solver = EquispacedFourierGP(basis_size=33, assembly="nufft", nufft_threads=2)
         reduced = solver.configured(dtype=torch.float32)
-        assert reduced.assembly == "nufft", "configured() keeps the assembly"
+        kept = (reduced.assembly, reduced.nufft_threads)
+        assert kept == ("nufft", 2), "configured() keeps how the sums are taken"
         call = (Matern32(1.0, 1.0), points, residual, sigma**2, _arguments(THETA))
         assert reduced.log_marginal_likelihood(*call) == pytest.approx(
             solver.log_marginal_likelihood(*call), abs=0.05
@@ -434,7 +435,7 @@ class TestTorchWrapper:
 
         strengths = torch.ones(4, dtype=torch.complex128)
         with pytest.raises(LikelihoodError, match="not over the coordinates"):
-            torch.func.vmap(lambda points: _Type1.apply(points, strengths, (5,), 1))(
+            torch.func.vmap(lambda points: _Type1.apply(points, strengths, (5,), 1, 1))(
                 torch.zeros(3, 1, 4, dtype=torch.float64)
             )
 
@@ -450,7 +451,7 @@ def test_a_variance_the_transform_returns_below_zero_is_clipped(
     from ampere.core import efgp
 
     def lowered(evaluate: Callable[..., Any]) -> Callable[..., Any]:
-        return lambda *arguments: evaluate(*arguments) - 10.0
+        return lambda *arguments, **options: evaluate(*arguments, **options) - 10.0
 
     if native.name == "reference":
         monkeypatch.setattr(efgp, "real_type2", lowered(efgp.real_type2))
@@ -475,29 +476,150 @@ def test_the_representation_shows_a_chosen_assembly(native: Native) -> None:
     )
 
 
-def test_the_threads_are_set_in_one_place(native: Native, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every backend reads ``ampere.core._nufft.THREADS`` when it calls, not at import."""
-    from ampere.core import _nufft
+#: What a spy reports for a transform that was handed no thread count.
+NO_COUNT = "none given"
 
-    asked: list[int] = []
+
+@pytest.fixture
+def handed(native: Native, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The thread count each transform hands the library, as the solver runs."""
+    monkeypatch.delenv("AMPERE_NUFFT_THREADS", raising=False)
+    counts: list[Any] = []
     if native.name == "jax":
         import jax_finufft as module
+        from jax_finufft.options import Opts
 
-        name = "nufft1"
+        names = ("nufft1", "nufft2")
+
+        def count(options: Any) -> Any:
+            return NO_COUNT if options["opts"] == Opts() else options["opts"].nthreads
     else:
         import finufft as module
 
-        name = "nufft1d1"
-    original = getattr(module, name)
+        names = ("nufft1d1", "nufft1d2")
 
-    def recorded(*arguments: Any, **options: Any) -> Any:
-        asked.append(options["opts"].nthreads if "opts" in options else options["nthreads"])
-        return original(*arguments, **options)
+        def count(options: Any) -> Any:
+            return options.get("nthreads", NO_COUNT)
 
-    monkeypatch.setattr(module, name, recorded)
-    monkeypatch.setattr(_nufft, "THREADS", 2)
-    native.value(native.solver(basis_size=COUNTS[1], assembly="nufft"), _data(1), THETA)
-    assert asked and set(asked) == {2}
+    def spied(original: Any) -> Any:
+        def recorded(*arguments: Any, **options: Any) -> Any:
+            counts.append(count(options))
+            return original(*arguments, **options)
+
+        return recorded
+
+    for name in names:
+        monkeypatch.setattr(module, name, spied(getattr(module, name)))
+    return counts
+
+
+def _use(native: Native, solver: Any) -> list[np.ndarray]:
+    """Everything a solver transforms for: the value, its derivatives, moments, a draw."""
+    data = points, residual, sigma = _data(1)
+    call = (native.kernel(1.0, 1.0), points, residual, sigma**2, _arguments(THETA))
+    found = solver.condition(*call)
+    draw = solver.latent_transform(call[0], points, np.linspace(-1.0, 1.0, COUNTS[1]), call[-1])
+    results = [native.value(solver, data, THETA), found.mean, found.variance, draw]
+    if native.gradient is not None:
+        results.append(native.gradient(solver, data, THETA))
+    if native.hessian is not None:
+        results.append(native.hessian(solver, data, THETA))
+    return [np.asarray(result) for result in results]
+
+
+@pytest.mark.parametrize(
+    ("settings", "variable", "count"),
+    [
+        ({}, None, 1),
+        ({"nufft_threads": 4}, None, 4),
+        ({"nufft_threads": None}, None, NO_COUNT),
+        ({}, "3", 3),
+        ({}, "None", NO_COUNT),
+        ({}, "", NO_COUNT),
+        # What is passed wins, an explicit 1 and an explicit None included.
+        ({"nufft_threads": 1}, "3", 1),
+        ({"nufft_threads": 2}, "none", 2),
+        ({"nufft_threads": None}, "3", NO_COUNT),
+        ({"nufft_threads": 2}, "several", 2),
+    ],
+    ids=str,
+)
+def test_every_transform_is_handed_the_threads_asked_for(
+    native: Native,
+    handed: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    settings: dict[str, Any],
+    variable: str | None,
+    count: Any,
+) -> None:
+    solver = native.solver(basis_size=COUNTS[1], assembly="nufft", **settings)
+    if variable is not None:  # after the solver is built: it is read at each call
+        monkeypatch.setenv("AMPERE_NUFFT_THREADS", variable)
+    _use(native, solver)
+    assert len(handed) >= 5
+    assert set(handed) == {count}
+
+
+@pytest.mark.parametrize("variable", ["several", "0", "-1", "2.0", "1_0"])
+def test_a_variable_that_is_no_count_is_refused_at_the_first_transform(
+    native: Native, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    from ampere.core.exceptions import LikelihoodError
+
+    monkeypatch.setenv("AMPERE_NUFFT_THREADS", variable)
+    direct = native.solver(basis_size=COUNTS[1], assembly="direct")
+    assert np.isfinite(native.value(direct, _data(1), THETA))
+    solver = native.solver(basis_size=COUNTS[1], assembly="nufft")
+    assert solver.provenance_config()["nufft_threads"] == variable  # and recording it is safe
+    with pytest.raises(LikelihoodError, match=f"AMPERE_NUFFT_THREADS is '{variable}'"):
+        native.value(solver, _data(1), THETA)
+
+
+@pytest.mark.parametrize("threads", [0, -1, True, False, 1.0, "4", "none"], ids=repr)
+def test_threads_that_are_no_count_are_refused_when_the_solver_is_built(
+    native: Native, threads: Any
+) -> None:
+    from ampere.core.exceptions import LikelihoodError
+
+    with pytest.raises(LikelihoodError, match=r"cannot take nufft_threads=.*1 or more.*None"):
+        native.solver(basis_size=9, nufft_threads=threads)
+
+
+@pytest.mark.parametrize("threads", [2, None])
+def test_the_threads_change_no_number_that_matters(native: Native, threads: int | None) -> None:
+    """To 1e-9 of each result's size, and not to the bit."""
+    one, several = (
+        _use(native, native.solver(basis_size=COUNTS[1], assembly="nufft", nufft_threads=count))
+        for count in (1, threads)
+    )
+    for expected, found in zip(one, several, strict=True):
+        assert found == pytest.approx(expected, rel=1e-9, abs=1e-9 * np.max(np.abs(expected)))
+
+
+@pytest.mark.parametrize("settings", [{}, {"nufft_threads": 1}, {"nufft_threads": None}], ids=str)
+def test_a_copy_keeps_the_threads_and_whether_they_were_chosen(
+    native: Native, monkeypatch: pytest.MonkeyPatch, settings: dict[str, Any]
+) -> None:
+    """Under the variable, so that a default that had turned into an explicit 1 would show."""
+    import copy
+    import pickle
+
+    monkeypatch.setenv("AMPERE_NUFFT_THREADS", "3")
+    solver = native.solver(basis_size=9, assembly="nufft", **settings)
+    copies = [
+        dataclasses.replace(solver, basis_size=17),
+        copy.copy(solver),
+        native.solver(basis_size=9, assembly="nufft", nufft_threads=solver.nufft_threads),
+    ]
+    if native.name != "jax":  # whose solvers hold a device, which jax does not pickle
+        copies += [copy.deepcopy(solver), pickle.loads(pickle.dumps(solver))]
+    if hasattr(solver, "configured"):
+        copies += [solver.configured(), solver.configured(dtype="float32")]
+    expected = settings.get("nufft_threads", 3)
+    for made in (solver, *copies):
+        assert made.nufft_threads == solver.nufft_threads
+        assert made.provenance_config()["nufft_threads"] == expected
+        assert ("nufft_threads" in repr(made)) == bool(settings)
 
 
 class TestTheTorchWrapperRefusesWhatItWouldGetWrong:
@@ -515,11 +637,11 @@ class TestTheTorchWrapperRefusesWhatItWouldGetWrong:
 
         torch, points, strengths = call
         with pytest.raises(LikelihoodError, match=r"points in torch.float64.*float32"):
-            _Type1.apply(points.float(), strengths, (5,), 1)
+            _Type1.apply(points.float(), strengths, (5,), 1, 1)
         with pytest.raises(LikelihoodError, match=r"strengths in torch.complex128.*float64"):
-            _Type1.apply(points, strengths.real.clone().requires_grad_(), (5,), 1)
+            _Type1.apply(points, strengths.real.clone().requires_grad_(), (5,), 1, 1)
         with pytest.raises(LikelihoodError, match=r"modes in torch.complex128.*complex64"):
-            _Type2.apply(points, torch.ones(5, dtype=torch.complex64), (5,), 1)
+            _Type2.apply(points, torch.ones(5, dtype=torch.complex64), (5,), 1, 1)
 
     def test_a_derivative_in_the_points(self, call: tuple[Any, ...]) -> None:
         from ampere.backends.torch._nufft import _Type1
@@ -528,7 +650,7 @@ class TestTheTorchWrapperRefusesWhatItWouldGetWrong:
         torch, points, strengths = call
 
         def density(where: Any) -> Any:
-            return _Type1.apply(where, strengths, (5,), 1).abs().sum()
+            return _Type1.apply(where, strengths, (5,), 1, 1).abs().sum()
 
         leaf = points.clone().requires_grad_()
         for attempt in (

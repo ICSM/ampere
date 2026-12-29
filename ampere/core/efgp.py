@@ -120,12 +120,16 @@ import scipy.linalg
 
 from ._nufft import (
     ASSEMBLY_THRESHOLD,
+    DEFAULT_THREADS,
     TRANSFORM_TOLERANCE,
+    DefaultThreads,
     TransformLibrary,
     check_assembly,
+    check_threads,
     choose_assembly,
     finufft_library,
     real_type2,
+    recorded_threads,
     transform_coordinates,
     type1,
 )
@@ -1003,6 +1007,35 @@ class EquispacedFourierGP(GPSolver):
         ``InitVar``, absent from the spec and from every hash, and recorded in
         :meth:`provenance_config`. The two paths are there to be compared; a
         fit has no reason to choose.
+    nufft_threads
+        The CPU threads of each non-uniform FFT, by keyword only: a whole number,
+        **1** by default, or ``None`` to leave it to the library, which takes
+        OpenMP's default, every core unless ``OMP_NUM_THREADS`` says fewer. Like
+        ``assembly``, configuration: in no spec and no hash, and recorded. The
+        last bits of a result depend on it.
+
+        **Which setting wins**: a value passed here, an explicit ``1`` included;
+        else the environment variable ``AMPERE_NUFFT_THREADS`` (a whole number, or
+        ``none`` or nothing for the library's default; anything else raises at the
+        first transform); else one. The variable is read at each transform, except
+        in a function jax has compiled, which keeps the count it was traced with.
+
+        **One is the safe choice.** On an idle machine several threads make a
+        transform 1.5 to 4 times faster at a hundred thousand points and more. On a
+        busy one the library's default of all twelve cores was 10 to 55 times
+        *slower* at ten thousand, so ``None`` is for a machine whose load you
+        control. **For several, set** ``OMP_NUM_THREADS`` **to the same number before
+        Python starts**: finufft wakes every OpenMP thread there is for any count
+        above one, and four without it were as slow as all twelve.
+
+        **Not with forked worker processes.** The library's threads do not survive
+        a ``fork``, and a child that used them after its parent had would wait for
+        ever, so a child forked from a process that had imported ampere uses one,
+        with an ``AmpereForkedTransformWarning``. Workers started by ``spawn`` or
+        ``forkserver``, :class:`~ampere.core.ProcessExecutor`'s default, keep the
+        count. jax itself does not survive a fork, whatever is set here.
+
+        A transform on a GPU ignores it.
 
     Examples
     --------
@@ -1014,12 +1047,17 @@ class EquispacedFourierGP(GPSolver):
     33
     >>> EquispacedFourierGP(basis_size=(17, 17), assembly="direct").provenance_config()
     {'basis_size': [17, 17], 'boundary_factor': 2.0, 'assembly': 'direct'}
+    >>> EquispacedFourierGP(basis_size=33, nufft_threads=4).provenance_config()["nufft_threads"]
+    4
     """
 
     basis_size: int | tuple[int, ...] = DEFAULT_GRID_SIZE
     boundary_factor: float = DEFAULT_BOUNDARY_FACTOR
     jitter: float = 0.0
     assembly: dataclasses.InitVar[str] = dataclasses.field(default="auto", kw_only=True)
+    nufft_threads: dataclasses.InitVar[int | None] = dataclasses.field(
+        default=DEFAULT_THREADS, kw_only=True
+    )
 
     NAME: ClassVar[str] = "EquispacedFourierGP"
     EXACT: ClassVar[bool] = False
@@ -1029,9 +1067,10 @@ class EquispacedFourierGP(GPSolver):
     #: times.
     STACKED_RESIDUALS: ClassVar[bool] = True
 
-    def __post_init__(self, assembly: str) -> None:
-        # Under the parameter's own name, where dataclasses.replace() reads it back.
+    def __post_init__(self, assembly: str, nufft_threads: int | None) -> None:
+        # Under the parameters' own names, where dataclasses.replace() reads them back.
         object.__setattr__(self, "assembly", check_assembly(assembly, self.NAME))
+        object.__setattr__(self, "nufft_threads", check_threads(nufft_threads, self.NAME))
         object.__setattr__(self, "basis_size", normalise_grid_counts(self.basis_size))
         if not math.isfinite(self.boundary_factor) or self.boundary_factor <= 0.0:
             raise LikelihoodError(
@@ -1046,10 +1085,12 @@ class EquispacedFourierGP(GPSolver):
             )
 
     def __repr__(self) -> str:
-        """The fields, and ``assembly`` where it was chosen: an InitVar is not a field."""
+        """The fields, and the two InitVars, which are not fields, where they were chosen."""
         shown = {field.name: getattr(self, field.name) for field in dataclasses.fields(self)}
         if self.assembly != "auto":
             shown["assembly"] = self.assembly
+        if not isinstance(self.nufft_threads, DefaultThreads):
+            shown["nufft_threads"] = self.nufft_threads
         return f"{type(self).__name__}({', '.join(f'{k}={v!r}' for k, v in shown.items())})"
 
     @property
@@ -1061,8 +1102,10 @@ class EquispacedFourierGP(GPSolver):
         """The approximation, for the run's attrs — as HSGP's, for its reason.
 
         And how the sums over the data are taken: the ``assembly`` asked for and,
-        unless that is ``"direct"``, the rule, the tolerance and the library that
-        would serve it (``transform_version`` is ``None`` where it is absent).
+        unless that is ``"direct"``, the rule, the tolerance, the library that
+        would serve it (``transform_version`` is ``None`` where it is absent) and
+        the threads it is asked for, by the argument or the environment
+        (``nufft_threads``, ``None`` for the library's own number; a GPU ignores it).
         None of it is hashed. :meth:`provenance_at` adds which path a given
         number of samples takes.
         """
@@ -1080,6 +1123,7 @@ class EquispacedFourierGP(GPSolver):
             "transform_tolerance": TRANSFORM_TOLERANCE,
             "transform_library": library.name,
             "transform_version": library.version,
+            "nufft_threads": recorded_threads(self.nufft_threads),
         }
 
     def provenance_at(self, n_samples: int) -> Mapping[str, Any]:
@@ -1160,7 +1204,9 @@ class EquispacedFourierGP(GPSolver):
         if self._path(int(points.shape[0])) == "nufft":
             coordinates = transform_coordinates(points, grid.centre, grid.spacing)
             shape = [2 * count - 1 for count in grid.counts]
-            generator = type1(coordinates, 1.0 / diagonal, shape, sign=-1)
+            generator = type1(
+                coordinates, 1.0 / diagonal, shape, sign=-1, threads=self.nufft_threads
+            )
         else:
             generator = toeplitz_generator(grid, points, 1.0 / diagonal)
         root = np.sqrt(weights)
@@ -1189,7 +1235,8 @@ class EquispacedFourierGP(GPSolver):
         """:math:`\\tilde\\Phi^{\\mathsf H} D^{-1} r`, ``(m,)`` or ``(m, k)``."""
         if self._path(int(points.shape[0])) == "nufft":
             coordinates = transform_coordinates(points, grid.centre, grid.spacing)
-            modes = type1(coordinates, (residuals.T / diagonal), grid.counts, sign=-1)
+            weighted = residuals.T / diagonal
+            modes = type1(coordinates, weighted, grid.counts, sign=-1, threads=self.nufft_threads)
             projected = modes.reshape((*residuals.shape[1:], grid.size)).T
             return projected * (root if residuals.ndim == 1 else root[:, None])
         if residuals.ndim == 1:
@@ -1252,7 +1299,7 @@ class EquispacedFourierGP(GPSolver):
         if self._path(rows, tables=False) == "nufft":
             coordinates = transform_coordinates(target, grid.centre, grid.spacing)
             scaled = (coefficients.T * root).reshape((-1, *grid.counts))
-            mean = real_type2(coordinates, scaled).T
+            mean = real_type2(coordinates, scaled, threads=self.nufft_threads).T
             inverse = _cho_solve(factor, np.eye(grid.size, dtype=CDTYPE))
             inverse = inverse * root[:, None] * root[None, :]
             index = _difference_index(grid).reshape(-1)
@@ -1261,7 +1308,8 @@ class EquispacedFourierGP(GPSolver):
             sums = np.bincount(index, inverse.real.reshape(-1), size) + 1j * np.bincount(
                 index, inverse.imag.reshape(-1), size
             )
-            posterior = real_type2(coordinates, sums.reshape((1, *shape)))[0]
+            sums = sums.reshape((1, *shape))
+            posterior = real_type2(coordinates, sums, threads=self.nufft_threads)[0]
             # A sum of squares, which the transform returns to its tolerance only.
             return mean.reshape((rows, *coefficients.shape[1:])), np.maximum(posterior, 0.0)
         mean = np.zeros((rows, *coefficients.shape[1:]), dtype=DTYPE)
@@ -1422,4 +1470,5 @@ class EquispacedFourierGP(GPSolver):
         real, imaginary = mode_coefficients(layout, (draws.T * root).T, NumpyOps())
         modes = (real + 1j * imaginary).T.reshape((-1, *grid.counts))
         coordinates = transform_coordinates(selected, grid.centre, grid.spacing)
-        return real_type2(coordinates, modes).T.reshape((-1, *draws.shape[1:]))
+        latent = real_type2(coordinates, modes, threads=self.nufft_threads)
+        return latent.T.reshape((-1, *draws.shape[1:]))

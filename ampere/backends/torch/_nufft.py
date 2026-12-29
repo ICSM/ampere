@@ -25,6 +25,7 @@ import numpy as np
 import torch
 
 from ampere.core._nufft import (
+    DEFAULT_THREADS,
     TRANSFORM_TOLERANCE,
     TransformLibrary,
     finufft_library,
@@ -55,7 +56,12 @@ def transform_library(device: torch.device) -> TransformLibrary:
 
 
 def _execute(
-    kind: int, points: torch.Tensor, block: torch.Tensor, shape: tuple[int, ...], sign: int
+    kind: int,
+    points: torch.Tensor,
+    block: torch.Tensor,
+    shape: tuple[int, ...],
+    sign: int,
+    threads: int | None,
 ) -> torch.Tensor:
     """One type-*kind* transform of *block*'s trailing axes, outside autograd."""
     for name, given, needed in (
@@ -71,8 +77,8 @@ def _execute(
         coordinates = np.ascontiguousarray(points.detach().numpy())
         values = block.detach().resolve_conj().resolve_neg().numpy()
         if kind == 1:
-            return torch.from_numpy(type1(coordinates, values, shape, sign=sign))
-        return torch.from_numpy(type2(coordinates, values, sign=sign))
+            return torch.from_numpy(type1(coordinates, values, shape, sign=sign, threads=threads))
+        return torch.from_numpy(type2(coordinates, values, sign=sign, threads=threads))
 
     import cufinufft  # pyrefly: ignore[missing-import]
 
@@ -101,7 +107,7 @@ class _Transform(torch.autograd.Function):
         del output
         ctx.save_for_backward(inputs[0])
         ctx.save_for_forward(inputs[0])
-        ctx.shape, ctx.sign = inputs[2], inputs[3]
+        ctx.shape, ctx.sign, ctx.threads = inputs[2:5]
         # So that a tangent of the points is None, not zeros, where they have none.
         ctx.set_materialize_grads(False)
 
@@ -114,35 +120,36 @@ class _Transform(torch.autograd.Function):
 
     @staticmethod
     def _batched(function: Any, in_dims: Any, arguments: tuple[Any, ...]) -> tuple[Any, int]:
-        points, block, shape, sign = arguments
+        points, block, *rest = arguments
         if in_dims[0] is not None:
             raise LikelihoodError(
                 "a non-uniform FFT here is taken at one set of points, so torch.func.vmap may map "
                 "over the parameters and not over the coordinates."
             )
-        return function.apply(points, block.movedim(in_dims[1], 0), shape, sign), 0
+        return function.apply(points, block.movedim(in_dims[1], 0), *rest), 0
 
 
 class _Type1(_Transform):
     """``(..., n)`` strengths to ``(..., *shape)`` modes."""
 
     @staticmethod
-    def forward(points: Any, strengths: Any, shape: Any, sign: Any) -> Any:
-        return _execute(1, points, strengths, shape, sign)
+    def forward(points: Any, strengths: Any, shape: Any, sign: Any, threads: Any) -> Any:
+        return _execute(1, points, strengths, shape, sign, threads)
 
     @staticmethod
     def backward(ctx: Any, *grads: Any) -> Any:
         _Transform._fixed_points(ctx.needs_input_grad[0])
         if grads[0] is None:
-            return None, None, None, None
+            return None, None, None, None, None
         (points,) = ctx.saved_tensors
-        return None, _Type2.apply(points, grads[0], ctx.shape, -ctx.sign), None, None
+        cotangent = _Type2.apply(points, grads[0], ctx.shape, -ctx.sign, ctx.threads)
+        return None, cotangent, None, None, None
 
     @staticmethod
     def jvp(ctx: Any, *tangents: Any) -> Any:
         _Transform._fixed_points(tangents[0] is not None)
         (points,) = ctx.saved_tensors
-        return _Type1.apply(points, tangents[1], ctx.shape, ctx.sign)
+        return _Type1.apply(points, tangents[1], ctx.shape, ctx.sign, ctx.threads)
 
     @staticmethod
     def vmap(info: Any, in_dims: Any, *arguments: Any) -> Any:
@@ -154,22 +161,23 @@ class _Type2(_Transform):
     """``(..., *shape)`` modes to ``(..., n)`` values."""
 
     @staticmethod
-    def forward(points: Any, modes: Any, shape: Any, sign: Any) -> Any:
-        return _execute(2, points, modes, shape, sign)
+    def forward(points: Any, modes: Any, shape: Any, sign: Any, threads: Any) -> Any:
+        return _execute(2, points, modes, shape, sign, threads)
 
     @staticmethod
     def backward(ctx: Any, *grads: Any) -> Any:
         _Transform._fixed_points(ctx.needs_input_grad[0])
         if grads[0] is None:
-            return None, None, None, None
+            return None, None, None, None, None
         (points,) = ctx.saved_tensors
-        return None, _Type1.apply(points, grads[0], ctx.shape, -ctx.sign), None, None
+        cotangent = _Type1.apply(points, grads[0], ctx.shape, -ctx.sign, ctx.threads)
+        return None, cotangent, None, None, None
 
     @staticmethod
     def jvp(ctx: Any, *tangents: Any) -> Any:
         _Transform._fixed_points(tangents[0] is not None)
         (points,) = ctx.saved_tensors
-        return _Type2.apply(points, tangents[1], ctx.shape, ctx.sign)
+        return _Type2.apply(points, tangents[1], ctx.shape, ctx.sign, ctx.threads)
 
     @staticmethod
     def vmap(info: Any, in_dims: Any, *arguments: Any) -> Any:
@@ -182,12 +190,20 @@ class TorchTransforms:
 
     *coordinates* are :func:`ampere.core._nufft.transform_coordinates`'s, which has
     found them finite. Results come back in *dtype*, the solver's; the transform
-    itself is always in float64.
+    itself is always in float64. *threads* is the solver's ``nufft_threads``, read at
+    each transform, those of a backward pass included; a CUDA device ignores it.
     """
 
-    def __init__(self, coordinates: np.ndarray, dtype: torch.dtype, device: torch.device) -> None:
+    def __init__(
+        self,
+        coordinates: np.ndarray,
+        dtype: torch.dtype,
+        device: torch.device,
+        threads: int | None = DEFAULT_THREADS,
+    ) -> None:
         self._points = torch.as_tensor(coordinates, dtype=torch.float64, device=device)
         self._dtype = dtype
+        self._threads = threads
 
     def moments(
         self, weights: torch.Tensor, shape: Sequence[int]
@@ -195,7 +211,8 @@ class TorchTransforms:
         """``sum_p w_p cos`` and ``sin`` of the phase at every order of *shape*, flat."""
         real = weights.to(torch.float64)
         strengths = torch.complex(real, torch.zeros_like(real))
-        modes = _Type1.apply(self._points, strengths, tuple(int(n) for n in shape), 1).reshape(-1)
+        counts = tuple(int(n) for n in shape)
+        modes = _Type1.apply(self._points, strengths, counts, 1, self._threads).reshape(-1)
         return modes.real.to(self._dtype), modes.imag.to(self._dtype)
 
     def evaluate(
@@ -205,5 +222,5 @@ class TorchTransforms:
         counts = tuple(int(n) for n in shape)
         modes = torch.complex(real.to(torch.float64), imaginary.to(torch.float64))
         columns = modes.movedim(0, -1).reshape(*modes.shape[1:], *counts)
-        values = _Type2.apply(self._points, columns, counts, 1)
+        values = _Type2.apply(self._points, columns, counts, 1, self._threads)
         return values.real.movedim(-1, 0).to(self._dtype)
