@@ -59,6 +59,7 @@ __all__ = [
     "error_bound",
     "evaluate",
     "excess",
+    "fewest_nodes",
     "first_node",
     "largest_step",
     "mixture_rule",
@@ -222,6 +223,11 @@ def first_node(xp: Any, rule: MixtureRule, scaled: Any, whitened: Any) -> Any:
     lower = xp.where(xp.isfinite(lower), lower, rule.lower_tail * xp.ones_like(lower))
     index = xp.floor(lower / rule.step)
     return xp.maximum(index, (rule.last - NODES_MAX + 1) * xp.ones_like(index))
+
+
+def fewest_nodes(rule: MixtureRule) -> int:
+    """How many nodes :func:`evaluate` uses for a residual of zero; an outlier takes more."""
+    return rule.last + 1 - int(first_node(np, rule, np.float64(0.0), np.float64(0.0)))
 
 
 def threshold(xp: Any, eigenvalues: Any, rank: int) -> Any:

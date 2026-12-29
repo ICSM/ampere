@@ -1,0 +1,7 @@
+tolerance (nats),step,nodes,bound (nats),actual error (nats),reference (ms),reference (relative),torch (ms),torch (relative),jax (ms),jax (relative)
+1e-15,0.0487,110,1.0e-15,below 1e-13,16.9,0.99,21.2,1.00,14,1.01
+default,0.0545,98,1.0e-12,below 1e-13,17,1.00,21.1,1.00,13.9,1.00
+1e-10,0.0598,89,1.0e-10,below 1e-13,16.9,0.99,21,1.00,13.9,1.00
+1e-08,0.0668,80,1.0e-08,below 1e-13,17,1.00,21,0.99,13.9,1.00
+1e-07,0.0714,75,1.0e-07,below 1e-13,17.2,1.01,20.8,0.99,13.9,1.00
+1e-06,0.0769,70,1.0e-06,2e-12,16.9,0.99,21,1.00,13.9,1.00

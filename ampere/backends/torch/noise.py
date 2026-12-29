@@ -590,7 +590,7 @@ class FixedCovarianceNoise(_CoreFixedCovarianceNoise):
 
     Parameters
     ----------
-    matrix, family, n_realisations, quadrature_step, order
+    matrix, family, n_realisations, quadrature_tolerance, quadrature_step, order
         As :class:`ampere.core.FixedCovarianceNoise`.
     dtype, device
         As :class:`IndependentNoise`.
@@ -609,6 +609,7 @@ class FixedCovarianceNoise(_CoreFixedCovarianceNoise):
         *,
         family: str = "gaussian",
         n_realisations: int | None = None,
+        quadrature_tolerance: float | None = None,
         quadrature_step: float | None = None,
         order: Any = None,
         dtype: torch.dtype = DEFAULT_DTYPE,
@@ -618,6 +619,7 @@ class FixedCovarianceNoise(_CoreFixedCovarianceNoise):
             matrix,
             family=family,
             n_realisations=n_realisations,
+            quadrature_tolerance=quadrature_tolerance,
             quadrature_step=quadrature_step,
             order=order,
         )

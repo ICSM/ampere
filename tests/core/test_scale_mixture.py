@@ -8,8 +8,11 @@ variable appears.
 
 from __future__ import annotations
 
+import csv
 import itertools
+import logging
 import math
+import pathlib
 import pickle
 import warnings
 
@@ -40,6 +43,7 @@ from ampere.core.scale_mixture import (
     TOLERANCE,
     error_bound,
     evaluate,
+    fewest_nodes,
     first_node,
     largest_step,
     mixture_rule,
@@ -491,9 +495,125 @@ class TestTheOverride:
         with pytest.raises(LikelihoodError, match=r"needs .* nodes .* where the limit is 4096"):
             composed(10, beside, quadrature_step=1e-4)
 
-    def test_a_known_covariance_has_no_quadrature(self) -> None:
-        with pytest.raises(LikelihoodError, match="only with family='student_t'"):
-            FixedCovarianceNoise(COVARIANCE, quadrature_step=0.1)
+    @pytest.mark.parametrize("keyword", ["quadrature_step", "quadrature_tolerance"])
+    def test_a_known_covariance_has_no_quadrature(self, keyword) -> None:
+        with pytest.raises(LikelihoodError, match=f"takes {keyword} only with family='student_t'"):
+            FixedCovarianceNoise(COVARIANCE, **{keyword: 1e-7})
+        known = FixedCovarianceNoise(COVARIANCE)
+        assert known.quadrature_spacing is known.quadrature_nodes is known.quadrature_bound is None
+        assert repr(known) == "FixedCovarianceNoise(5x5)"
+
+    def test_a_tolerance_and_a_step_are_one_setting(self) -> None:
+        with pytest.raises(LikelihoodError, match=r"both quadrature_tolerance and .* Pass one"):
+            composed(10, quadrature_tolerance=1e-8, quadrature_step=0.1)
+
+    @pytest.mark.parametrize("tolerance", [0.0, -1e-9, math.nan, math.inf, True, "1e-9"])
+    def test_a_tolerance_that_is_not_one(self, tolerance) -> None:
+        with pytest.raises(LikelihoodError, match="quadrature_tolerance is the most"):
+            composed(10, quadrature_tolerance=tolerance)
+
+    def test_a_tolerance_past_a_millionth_is_refused(self) -> None:
+        composed(10, quadrature_tolerance=1e-6)
+        with pytest.raises(LikelihoodError, match=r"too loose: the most accepted is 1e-06 nats"):
+            composed(10, quadrature_tolerance=1.01e-6)
+
+    def test_a_tolerance_so_fine_that_the_nodes_run_away(self) -> None:
+        with pytest.raises(LikelihoodError, match=r"needs .* nodes .* Leave quadrature_tolerance"):
+            FixedCovarianceNoise(
+                COVARIANCE, family="student_t", n_realisations=6, quadrature_tolerance=1e-300
+            )
+
+    @pytest.mark.parametrize("beside", BESIDE)
+    @pytest.mark.parametrize("tolerance", [1e-15, 1e-9, 1e-6])
+    @pytest.mark.filterwarnings("ignore:.*quadrature_step=.* is coarser:UserWarning")
+    def test_a_tolerance_is_the_step_it_resolves_to(self, beside, tolerance) -> None:
+        """The same number to the last bit, the same hash, and within what was asked."""
+        residual = np.array([0.2, -0.5, 0.9, 0.3, -0.2])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            found = score(10, residual, beside, quadrature_tolerance=tolerance)
+            noise = FixedCovarianceNoise(
+                COVARIANCE, family="student_t", n_realisations=10, quadrature_tolerance=tolerance
+            )
+        step = noise.quadrature_spacing
+        assert found == score(10, residual, beside, quadrature_step=step)
+        assert abs(found - score(10, residual, beside)) <= tolerance + 1e-13
+        specs = [
+            describe_likelihood(composed(10, beside, **setting)[0])
+            for setting in ({"quadrature_tolerance": tolerance}, {"quadrature_step": step})
+        ]
+        assert hash_of(specs[0]) == hash_of(specs[1])
+        assert hash_of(specs[0]) != hash_of(describe_likelihood(composed(10, beside)[0]))
+
+    def test_the_derived_spacing_given_by_hand_is_the_default(self) -> None:
+        plain = describe_likelihood(composed(10)[0])
+        given = describe_likelihood(composed(10, quadrature_step=largest_step(5.0))[0])
+        assert hash_of(given) == hash_of(plain)
+
+    @pytest.mark.parametrize("blocks", [1, 3])
+    def test_what_was_resolved_is_shown(self, blocks) -> None:
+        matrix = COVARIANCE if blocks == 1 else [COVARIANCE] * blocks
+
+        def made(**setting) -> FixedCovarianceNoise:
+            return FixedCovarianceNoise(matrix, family="student_t", n_realisations=10, **setting)
+
+        noise = made(quadrature_tolerance=1e-8)
+        assert (noise.quadrature_tolerance, noise.quadrature_step) == (1e-8, None)
+        assert noise.quadrature_bound == pytest.approx(1e-8, rel=1e-6)
+        assert noise.quadrature_bound <= 1e-8 * (1.0 + 1e-9)
+        rule = mixture_rule(10 - SIZE, SIZE, noise.quadrature_spacing)
+        used = evaluate(rule, np.full(SIZE, 0.5), np.zeros(SIZE)).weights.size
+        assert noise.quadrature_nodes == blocks * fewest_nodes(rule) == blocks * used
+        for shown in (
+            f"quadrature_spacing={noise.quadrature_spacing:.4g}",
+            f"quadrature_nodes={noise.quadrature_nodes}",
+            "quadrature_bound=1e-08 nats",
+        ):
+            assert shown in repr(noise)
+        plain, given = made(), made(quadrature_step=0.1)
+        assert plain.quadrature_spacing == largest_step(5.0)
+        assert plain.quadrature_bound == pytest.approx(blocks * TOLERANCE, rel=1e-6)
+        assert (given.quadrature_tolerance, given.quadrature_step) == (None, 0.1)
+        assert given.quadrature_spacing == 0.1
+        assert given.quadrature_nodes > plain.quadrature_nodes > noise.quadrature_nodes
+
+    @pytest.mark.parametrize(
+        ("setting", "origin"),
+        [
+            ({}, "derived"),
+            ({"quadrature_tolerance": 1e-8}, "from quadrature_tolerance=1e-08"),
+            ({"quadrature_step": 0.1}, "as given by quadrature_step"),
+        ],
+    )
+    def test_it_is_logged_once_whichever_way_it_was_set(self, setting, origin, caplog) -> None:
+        with caplog.at_level(logging.INFO, logger="ampere"):
+            likelihood, predicted, observed = composed(10, **setting)
+            for _ in range(3):
+                likelihood.log_prob(predicted, observed)
+        records = [r for r in caplog.records if "FixedCovarianceNoise" in r.getMessage()]
+        assert [(r.name, r.levelname) for r in records] == [("ampere.core", "INFO")]
+        message = records[0].getMessage()
+        noise = FixedCovarianceNoise(COVARIANCE, family="student_t", n_realisations=10, **setting)
+        assert f"spacing {noise.quadrature_spacing:.4g} ({origin})" in message
+        assert f"nodes {noise.quadrature_nodes} or more" in message
+        assert f"at most {noise.quadrature_bound:.2g} nats" in message
+
+    @pytest.mark.parametrize(("name", "count"), [("small", 35), ("large", 450), ("errors", 450)])
+    def test_the_tables_of_the_user_page_are_what_the_code_resolves(self, name, count) -> None:
+        plots = pathlib.Path(__file__).parents[2] / "docs" / "source" / "plots"
+        with (plots / f"quadrature_{name}.csv").open(newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        size = {"small": 30, "large": 400, "errors": 400}[name]
+        for row in rows:
+            asked = row["tolerance (nats)"]
+            setting = {} if asked == "default" else {"quadrature_tolerance": float(asked)}
+            noise = FixedCovarianceNoise(
+                np.eye(size), family="student_t", n_realisations=count, **setting
+            )
+            assert row["step"] == f"{noise.quadrature_spacing:.4f}"
+            assert row["nodes"] == str(noise.quadrature_nodes)
+            assert row["bound (nats)"] == f"{noise.quadrature_bound:.1e}"
+        assert len(rows) == 6
 
 
 def diagonal_truth(scale: np.ndarray, residual: np.ndarray, nu: float) -> float:

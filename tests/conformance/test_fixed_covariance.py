@@ -8,6 +8,7 @@ from the covariance under test.
 from __future__ import annotations
 
 import itertools
+import logging
 import math
 import warnings
 from typing import Any
@@ -209,12 +210,19 @@ class TestTheDensity:
             noise + gp
 
     @pytest.mark.filterwarnings("ignore:.*quadrature_step=.* is coarser:UserWarning")
+    @pytest.mark.parametrize(
+        ("setting", "value"),
+        [
+            ("quadrature_tolerance", lambda bound: bound),
+            ("quadrature_step", lambda bound: largest_step(0.5 * REALISATIONS, bound)),
+        ],
+    )
     def test_a_given_quadrature_spacing_is_the_same_on_every_backend(
-        self, backend: ConformanceBackend, tolerances: Tolerances
+        self, setting, value, backend: ConformanceBackend, tolerances: Tolerances
     ) -> None:
         """One coarse enough to change the value changes it alike."""
         estimated = {"family": "student_t", "n_realisations": REALISATIONS}
-        coarse = {"quadrature_step": largest_step(0.5 * REALISATIONS, 0.99e-6)}
+        coarse = {setting: value(0.99e-6)}
         values = [
             score(
                 other.fixed_covariance_noise(given(COVARIANCE), **estimated, **step),
@@ -228,6 +236,33 @@ class TestTheDensity:
         ]
         assert values[0] == pytest.approx(values[1], abs=tolerances.exact)
         assert abs(values[0] - values[2]) > 1e-9
+
+    def test_the_quadrature_is_set_and_shown_alike_on_every_backend(
+        self, backend: ConformanceBackend, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def made(which: ConformanceBackend, **setting):
+            return which.fixed_covariance_noise(
+                given(COVARIANCE), family="student_t", n_realisations=REALISATIONS, **setting
+            )
+
+        with caplog.at_level(logging.INFO, logger="ampere"):
+            noise = made(backend, quadrature_tolerance=1e-8)
+        assert sum("quadrature spacing" in r.getMessage() for r in caplog.records) == 1
+        reference = made(ReferenceBackend(), quadrature_tolerance=1e-8)
+        assert repr(noise) == repr(reference)
+        for name in ("spacing", "nodes", "bound", "tolerance", "step"):
+            assert getattr(noise, f"quadrature_{name}") == getattr(reference, f"quadrature_{name}")
+        step = noise.quadrature_spacing
+        assert step is not None
+        with pytest.warns(UserWarning, match="is coarser"):
+            by_step = made(backend, quadrature_step=step)
+        assert score(by_step, *pair(sigma=SIGMA)) == score(noise, *pair(sigma=SIGMA))
+        with pytest.raises(LikelihoodError, match="Pass one"):
+            made(backend, quadrature_tolerance=1e-8, quadrature_step=step)
+        with pytest.raises(LikelihoodError, match="too loose"):
+            made(backend, quadrature_tolerance=1e-5)
+        with pytest.raises(LikelihoodError, match="quadrature_tolerance is the most"):
+            made(backend, quadrature_tolerance=-1.0)
 
     def test_a_masked_sample_struck_from_the_matrix_is_excised(
         self, backend: ConformanceBackend, tolerances: Tolerances
