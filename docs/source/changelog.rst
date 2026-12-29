@@ -31,6 +31,23 @@ Unreleased
   wavelength beyond 0.1 m, ``Re``/``Im`` that disagree with ``V``, a ``flag`` or ``mask``
   array that would have masked data, and a header line of bare units that differs
   from the units applied are now warned about instead of passed over silently.
+* **A run records its joint noise groups.** ``ampere_joint_noise`` names each
+  group's members, kernel, solver, whether the solver is exact, and its
+  settings, so an evidence computed with an approximate solver in a group is
+  now marked and warned about, as a dataset's is; a run written before this
+  draws a warning that its group's solver was never recorded. A group's solver
+  whose settings have no JSON form is now refused, as a dataset's already was.
+  **Known issue, not yet fixed:** what is inside a group (kernel, solver,
+  coupling, members) is in no hash, so the trained-artefact cache cannot tell
+  two problems apart that differ only there; see the warning under *Caching a
+  trained posterior* on the SBI page.
+* **A problem with another group is no longer taken for the run's.** The
+  predictive check, the evidence and derived-group functions and
+  ``append_training_set`` compare the recorded group and refuse a difference.
+  The hashes still do not see inside a group: its kernel (a sum against a
+  product included), coupling class, solver, settings, member datasets and
+  channel order move neither ``ampere_problem_hash`` nor the trained-artefact
+  cache key, so the cache can still serve a network trained under another.
 * **The PHOENIX example's emulator was retrained and its flux constant
   corrected.** ``examples/phoenix_star`` and ``examples/star_disc`` now give
   :math:`F_\nu` ten times fainter than before (the old conversion constant was

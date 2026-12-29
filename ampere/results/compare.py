@@ -167,8 +167,9 @@ class Evidence:
         The run's ``ampere_problem_hash``, which identifies the model.
     approximate_solvers
         The approximate GP solvers that evaluated the likelihood behind the
-        number, by dataset label: what the run's ``ampere_likelihoods`` records
-        of each. Read by :meth:`from_run`, :func:`bridge_evidence` and
+        number, by dataset or joint noise group label: what the run's
+        ``ampere_likelihoods`` or ``ampere_joint_noise`` records of each. Read
+        by :meth:`from_run`, :func:`bridge_evidence` and
         :meth:`SavageDickey.evidence`, and what :func:`evidence_table` marks. An
         ``Evidence`` constructed by hand has no run to read, so it is empty and
         stays unmarked unless given.
@@ -417,14 +418,17 @@ def _approximate_note(solvers: Sequence[str]) -> str:
 
 
 def _approximate_solvers(run: Any) -> Mapping[str, Mapping[str, Any]]:
-    """The approximate solvers a run's likelihood was evaluated with, by dataset.
+    """The approximate solvers a run's likelihood was evaluated with, by dataset or group.
 
     Each solver class declares whether it is exact (``GPSolver.EXACT``), and
-    ``ampere_likelihoods`` records that with the solver's name and settings.
-    ``ampere_solver_config`` holds the settings alone.
+    ``ampere_likelihoods`` records that with the solver's name and settings, as
+    ``ampere_joint_noise`` does for a joint noise group's.
+    ``ampere_solver_config`` holds the datasets' settings alone.
     """
     attrs = getattr(run, "attrs", {})
     likelihoods = json.loads(attrs.get(f"{ATTR_PREFIX}likelihoods", "{}"))
+    # A group's label is never a dataset's: the collection refuses that.
+    likelihoods |= json.loads(attrs.get(f"{ATTR_PREFIX}joint_noise", "{}"))
     solvers = {label: described.get("solver") for label, described in likelihoods.items()}
     return types.MappingProxyType(
         {
@@ -432,6 +436,34 @@ def _approximate_solvers(run: Any) -> Mapping[str, Mapping[str, Any]]:
             for label, solver in solvers.items()
             if solver is not None and not solver.get("exact", True)
         }
+    )
+
+
+def _unrecorded_groups(run: Any) -> tuple[str, ...]:
+    """The joint noise groups of a run written before their solver was recorded.
+
+    A group's term stands in the ``log_likelihood`` group under its own label,
+    which is how such a run is told from one with no group.
+    """
+    attrs = getattr(run, "attrs", {})
+    labels = attrs.get(f"{ATTR_PREFIX}dataset_labels")
+    if labels is None or f"{ATTR_PREFIX}joint_noise" in attrs or "log_likelihood" not in run:
+        return ()
+    terms = {str(name) for name in run["log_likelihood"].data_vars}
+    return tuple(sorted(terms - set(json.loads(labels))))
+
+
+def _warn_unrecorded_solver(groups: Sequence[str], what: str) -> None:
+    """Say that *what* cannot be marked, the solver of *groups* never having been recorded."""
+    if not groups:
+        return
+    warnings.warn(
+        f"ampere: the solver of joint noise group(s) {', '.join(map(repr, groups))} was not "
+        f"recorded (the run was written before ampere recorded it), so whether it is exact is "
+        f"unknown and {what} is not marked either way. Refit to record it, or check the solver "
+        f"by hand: DenseGP and QuasisepGP are exact and need no mark.",
+        ResultsWarning,
+        stacklevel=3,
     )
 
 
@@ -510,6 +542,15 @@ def evidence_table(
         else Evidence.from_run(entry, name=f"run {str(name)!r}")
         for name, entry in runs.items()
     }
+    _warn_unrecorded_solver(
+        [
+            f"{name}: {group}"
+            for name, entry in runs.items()
+            if not isinstance(entry, Evidence)
+            for group in _unrecorded_groups(entry)
+        ],
+        "the table",
+    )
     names = list(evidences)
     first = evidences[names[0]]
     known = {**EVIDENCE_METHODS, **PLANNED_EVIDENCE_METHODS}
@@ -707,6 +748,7 @@ def bridge_evidence(
     _require_exact(run, "bridge sampling")
     approximate = _approximate_solvers(run)
     _warn_approximate_likelihood(approximate, "the bridge's ln Z")
+    _warn_unrecorded_solver(_unrecorded_groups(run), "the bridge's ln Z")
     log_q = _stored_log_density(run, "bridge sampling")
     theta, _ = _stored_thetas(run, problem, 1)
     y, log_jacobian = _unconstrained(problem, theta)
@@ -974,7 +1016,7 @@ class SavageDickey:
         What was compared.
     approximate_solvers
         The approximate GP solvers of the run the ratio was computed from, by
-        dataset label, as in :attr:`Evidence.approximate_solvers`.
+        dataset or group label, as in :attr:`Evidence.approximate_solvers`.
     """
 
     log_bayes_factor: float
@@ -1123,6 +1165,7 @@ def savage_dickey(
     _require_exact(run, "a Savage-Dickey ratio")
     approximate = _approximate_solvers(run)
     _warn_approximate_likelihood(approximate, "the Savage-Dickey ratio")
+    _warn_unrecorded_solver(_unrecorded_groups(run), "the Savage-Dickey ratio")
     identity = _identity(run)
     narrow_identity = _problem_identity(narrow)
     if narrow_identity["data_hash"] != identity["data_hash"]:

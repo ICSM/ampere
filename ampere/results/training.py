@@ -83,6 +83,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import warnings
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -100,6 +101,7 @@ from .provenance import (
     ATTR_PREFIX,
     PROVENANCE_SCHEMA_VERSION,
     canonical_json,
+    joint_noise_mismatch,
     provenance_attrs,
 )
 from .serialisation import CONTAINER_SCHEMA_VERSION, container_from_dict
@@ -535,6 +537,23 @@ def append_training_set(
             f"appending would leave one file whose halves came from two simulators, which is the "
             f"stale-artefact trap the hash exists to catch (DEVELOPMENT_PLAN.md §7). Write a new "
             f"set."
+        )
+    mismatch = joint_noise_mismatch(existing.attrs, problem)
+    if mismatch is not None:
+        raise ResultsError(
+            f"this training set was written from a different model: {mismatch}. The hashes do "
+            f"not see inside a joint noise group, and appending would leave one file whose "
+            f"halves came from two simulators. Write a new set."
+        )
+    if problem.datasets.joint and f"{ATTR_PREFIX}joint_noise" not in existing.attrs:
+        from .plots import ResultsWarning
+
+        warnings.warn(
+            "ampere: this training set does not record its joint noise group's kernel or solver "
+            "(it was written before ampere recorded them), so this append cannot check that they "
+            "are the ones it was written with. Check them by hand, or write a new set.",
+            ResultsWarning,
+            stacklevel=2,
         )
     _check_encoding_layout(existing)
     _check_context(existing, batch)

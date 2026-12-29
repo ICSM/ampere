@@ -874,6 +874,25 @@ def fixed_covariance_of(solver: GPSolver) -> np.ndarray | None:
     return getattr(solver, _FIXED_COVARIANCE_ATTRIBUTE, None)
 
 
+def describe_solver(solver: GPSolver) -> dict[str, Any]:
+    """A solver's declaration as plain data: name, class, exactness, dataclass fields.
+
+    What :meth:`Likelihood.to_spec` records for a dataset's solver, and what
+    provenance records for a joint noise group's (**W8.27**), which belongs to
+    no likelihood.
+    """
+    described: dict[str, Any] = {
+        "name": solver.NAME or type(solver).__name__,
+        "class": type(solver).__name__,
+        "exact": bool(solver.EXACT),
+    }
+    if dataclasses.is_dataclass(solver) and not isinstance(solver, type):
+        described["config"] = {
+            field.name: getattr(solver, field.name) for field in dataclasses.fields(solver)
+        }
+    return described
+
+
 @dataclasses.dataclass(frozen=True)
 class DenseGP(GPSolver):
     """Exact O(N³) dense Cholesky. The correctness anchor for every other solver.
@@ -5595,17 +5614,7 @@ class Likelihood(Parameterised):
         }
         if isinstance(self._noise, GaussianProcessNoise):
             described["kernel"] = self._noise.kernel.spec().to_dict()
-            solver = self._noise.solver
-            solver_described: dict[str, Any] = {
-                "name": solver.NAME or type(solver).__name__,
-                "class": type(solver).__name__,
-                "exact": bool(solver.EXACT),
-            }
-            if dataclasses.is_dataclass(solver) and not isinstance(solver, type):
-                solver_described["config"] = {
-                    field.name: getattr(solver, field.name) for field in dataclasses.fields(solver)
-                }
-            described["solver"] = solver_described
+            described["solver"] = describe_solver(self._noise.solver)
         fixed = self._noise.fixed_covariance
         if fixed is not None:
             described["fixed_covariance"] = fixed.describe_covariance()
