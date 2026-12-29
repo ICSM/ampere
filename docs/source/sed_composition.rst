@@ -312,7 +312,10 @@ and the likelihood is averaged over the true covariance. Alone it is a
 Student-t with ``N - p`` degrees of freedom for ``p`` samples. With uncertainties
 on the container, a Gaussian process, or both, the sum is no longer a Student-t;
 its density is a one-dimensional integral, which ampere computes to a proved
-relative error of 1e-12. It works on every backend, with gradients and Hessians.
+relative error of 1e-12. It works on every backend. The torch and jax ones give
+its gradient and Hessian, so NUTS, VI and ``optimise`` use it as they would any
+other likelihood (on torch in reverse mode only: ``torch.func.hessian`` and
+``jacfwd`` are not available through it); the reference backend has values only.
 
 **When to use it.** Whenever ``N`` is known and is not many times ``p``. In 150
 synthetic data sets of 30 samples with 35 realisations, treating the matrix as
@@ -321,10 +324,12 @@ to 58 per cent of cases. The Student-t cannot repair a matrix from barely
 enough realisations, however: when the true covariance is thought of as fixed,
 intervals on the *data* are then too wide, and a kernel's amplitude can come out
 too large (by a factor 1.5 on average in the worst case measured, with ``N - p``
-of 5; close to nominal coverage at 30). Prefer more realisations or fewer bins.
+of 5). With ``N - p`` of 30 its 68 per cent intervals held the truth in 70 per cent
+of cases when the matrix and the process had the same standard deviation, and in
+62 when the matrix's was twice the process's. Prefer more realisations or fewer bins.
 
 **What it costs.** Beside a Gaussian process, one eigendecomposition per
-evaluation: about 4 to 14 times the Gaussian likelihood's value and 2 to 4 times
+evaluation: about 4 to 15 times the Gaussian likelihood's value and 2 to 4 times
 its value and gradient, for 50 to 400 samples (on two CPU threads, about 1 ms at 50
 samples and 15 to 50 ms at 400). Beside uncertainties alone the decomposition is done once and an
 evaluation takes 0.1 to 2 ms.
@@ -332,23 +337,28 @@ evaluation takes 0.1 to 2 ms.
 **What it refuses.** A Gaussian process beside a matrix given in several blocks
 (give one matrix, or leave the process out: beside uncertainties alone, blocks
 are fine); any solver but
-:class:`~ampere.core.DenseGP`; complex data; and no more realisations than
-samples.
+:class:`~ampere.core.DenseGP`; complex data; no more realisations than
+samples; and single precision.
 
-**A warning you may see.** If the matrix is smaller than the other noise by some
-fifteen orders of magnitude in some direction, and the residual there is an
-outlier, floating-point arithmetic loses the Student-t's heavy tail, and the
-log-likelihood can be too low by many units. ampere says so once per noise model.
-Check the matrix's unit first, then the upper end of the kernel's amplitude
-prior; if both are right, mask the outlier, or drop the matrix, which adds
-nothing measurable there. A second warning says that a residual of millions of
-standard deviations made the integral too long to finish; start the fit nearer
-the data.
+**A warning you may see.** If, relative to the other noise, one matrix is some
+fifteen orders of magnitude smaller for some samples than for others,
+floating-point arithmetic cannot follow the smaller part, and an outlier among
+those samples meets a Gaussian's tail instead of the Student-t's: the
+log-likelihood can then be too low by many units. ampere says so once per noise
+model. If the matrix really is negligible there, set those samples' rows and
+columns to zero, which says so exactly; otherwise check their units, and the upper
+end of the kernel's amplitude prior. (A matrix that is small everywhere loses
+nothing.) A second warning says that a residual of ten thousand standard
+deviations or more made the integral too long to finish; start the fit nearer the
+data.
 
 **Overriding the quadrature.** ``quadrature_step=`` sets the spacing of the
 integral's nodes, in the logarithm of the Student-t's scale, in place of the
 derived one. A wider spacing is faster and gives up the guarantee: at 1.4 times
-the derived one the bound on the error rises to as much as 1e-6. It is part of the run's
+the derived one the bound on the error rises to as much as 1e-6. ampere warns with
+the bound's value when the spacing is wider than the derived one, and refuses one
+whose bound is above 1e-6. A finer one takes more time and memory for the same
+answer. It is part of the run's
 hash when given. There is rarely a reason to use it.
 
 See also

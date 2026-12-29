@@ -219,7 +219,8 @@ Unreleased
   should be recomputed. Such an evaluation costs 3 to 20 times what it did on torch
   and jax, and 20 to 50 times on the numpy path, still 0.1 to 2 ms. A covariance with nothing beside it is
   unchanged. More than ``p + 4`` realisations are no longer required, only more than
-  ``p``. The new ``quadrature_step`` overrides the integral's spacing. See
+  ``p``. The new ``quadrature_step`` overrides the integral's spacing, within a stated
+  error. See
   :ref:`estimated-covariance`.
 * **Spitzer IRS spectra from CASSIS.**
   :func:`~ampere.spectroscopy.read_cassis` reads a low-resolution

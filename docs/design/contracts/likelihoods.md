@@ -731,27 +731,48 @@ the integrand to small `λ`: the number of nodes follows (78 for one sample at
 an outlier). `quadrature_step=h` overrides the spacing, and with it the
 guarantee. It is the spacing and not a number of nodes because the extent moves
 with the residual: a fixed number would move every node with the parameters. A
-spacing whose bound guarantees no digit, or that would need more than 16384
-nodes, is refused. A given spacing can change the density, so it is recorded in
+spacing **coarser than the derived one warns**, once, with the value of its
+bound; one whose bound **exceeds 10⁻⁶ is refused**, at construction, because the
+bound depends on `ν + N`, the number of realisations, whatever the mask. A
+millionth of a nat is invisible in any posterior or evidence, and past it the
+error grows by orders of magnitude for a few tenths of the spacing (0.19 nats at
+a bound of 0.55) with nothing else to show it. A spacing so fine that more than
+4096 nodes would cover the prior of `λ` alone is refused too. A given spacing can change the density, so it is recorded in
 the likelihood's description and enters the problem's hash with it; `None` adds
 nothing to either.
 
 *What 10⁻¹² is not.* It is the error of the **quadrature**, relative to the
 density. The computed log-density also carries the rounding of the
-decomposition, which is usually as small, but not when `T` is tiny beside `A` in
-some direction **and** the residual there is an outlier. An `eᵢ` below about
-`N × 2·10⁻¹⁶` is numerically zero, and the outlier then meets a Gaussian's tail
-instead of a Student-t's: at `ν = 1` and `T = 10⁻¹⁸ A` the log-density is too low
-by 6.9 nats at 8σ and by 173 at 20σ. An `eᵢ` above it is known to that absolute
-accuracy only: 8·10⁻⁴ nats at 15σ along a direction at `10⁻¹³` of the rest. The
-numpy path estimates this loss at every evaluation and gives a `UserWarning`
-naming the cause and the remedies, once per noise model, when the estimate, an
-upper one, passes `10⁻⁵` nats. The compiled densities of torch and jax cannot
+decomposition. The `eᵢ` are known to about `N × 2·10⁻¹⁶` **of the largest of
+them**, not of one, so a matrix that is small beside the rest in *every* direction
+loses nothing, however small it is. Two things follow.
+
+- A direction `T` does not have, because its rank is below `N` or a row was struck,
+  must keep a Gaussian's tail. The rank is counted once, from the correlation
+  matrix of `T`, and all but that many of the largest `eᵢ` are set to zero, whatever
+  rounding left in them.
+- A direction `T` does have, but with an `eᵢ` below `N × 2·10⁻¹⁶` of the largest, is
+  set to zero as well, and a residual there meets a Gaussian's tail instead of a
+  Student-t's. **That is a loss**, of nothing for a typical residual and of 160 to
+  180 nats per direction for one of 20σ at `ν = 1`, and it is warned about **whatever
+  the residual**, once per noise model, naming the cause and the remedy. The size
+  is not stated, because it belongs to a residual and the warning to the model.
+  It takes one block whose directions differ by some fifteen orders of magnitude
+  relative to the other noise. An `eᵢ` a little above that limit is less exact
+  than `10⁻¹²`, silently: the worst of 1200 full-rank cases checked, at 30σ beside a
+  smooth kernel with a jitter of `10⁻¹⁰`, was off by 0.02 nats.
+
+What the conditioning of `A + T` costs any Gaussian likelihood it costs this one
+too, and no more. The check is made on the numpy path, when a block's constants
+are computed or a GP is evaluated. The compiled densities of torch and jax cannot
 warn; the engines that sample them evaluate the numpy path too, at the start and
 for each draw's pointwise terms, but a point only the compiled path visited is
-not covered.
-A lattice cut at 16384 nodes (many degrees of freedom and a residual of millions
-of σ) gives a lower bound on the density, and warns likewise.
+not covered. One evaluation uses at most 16384 nodes. Many degrees of freedom (10⁷ or more) and
+a residual of 10⁴σ or more can need more; the lattice is then cut, the
+log-density is far too low (by a factor of three at `ν = 10⁸`, 10⁵σ), and that
+warns likewise. The numpy and torch paths hold several arrays of nodes × `N`, which a
+finer spacing enlarges (four times the nodes took twelve times as long at
+`N = 400`); jax works in blocks of 64 nodes.
 
 *Its limits.* At `A = 0` it is the closed form above, which is what is evaluated.
 As `ν → ∞` it is the Gaussian of covariance `A + Σ_P`, approached as `1/ν`: the
@@ -761,7 +782,9 @@ prior of `λ` is evaluated without cancellation, so nothing switches over and no
 *Derivatives.* The gradient and the Hessian with respect to `A` and `r` are
 written out, not found by differentiating the decomposition, whose derivatives
 divide by differences of eigenvalues that may be equal. A third derivative is
-refused by name (`CapabilityError`); on torch so is forward mode, by torch.
+refused by name (`CapabilityError`); on torch so is forward mode, by torch. Where
+`A + T` has no Cholesky factor the value is `−∞` and the gradient NaN, as for
+`DenseGP` alone: not zero, which would read as a stationary point.
 
 *Reading its regions.* The density is calibrated for a true covariance drawn
 from *its* posterior given the matrix: 68 and 95 per cent regions of `r` held
@@ -771,9 +794,13 @@ while matrices are drawn around it, neither holds when `N` is close to `p` and
 other noise is present. The regions of `r` **over-cover** (0.833 and 0.991 at
 `p = 10`, `N = 20`). A kernel's hyperparameters may **under-cover**: with 35
 realisations of 30 samples, and a matrix larger than the process, the amplitude
-came out too large by a factor 1.5 on average, with coverages 0.44 and 0.66. Such
+came out too large by a factor 1.5 on average, with coverages 0.44 and 0.66 (0.35 and
+0.61, ±0.04, on other data sets of the same kind). Such
 a matrix is far too small in some directions, and the process takes up what it
-misses. With 60 realisations they were 0.70 and 0.91. That is a property of the
+misses. How much depends on the matrix's size beside the process as well as on
+`ν`: with 60 realisations they were 0.70 and 0.91 where the two had the same
+standard deviation, and 0.62 and 0.90 (±0.02 and 0.01) where the matrix's was twice
+the process's. That is a property of the
 marginalisation's prior, not an error of the computation; the remedy is more
 realisations, or fewer, wider bins.
 
@@ -826,7 +853,11 @@ them is exact.) Every other solver exists because it never forms the matrix that
 has to be decomposed here, and refuses: `QuasisepGP`, `HilbertSpaceGP`,
 `EquispacedFourierGP` and `VecchiaGP`, through
 `GPSolver.with_estimated_covariance`, the hook a solver implements to admit it. So does
-a dense solver in less than float64. `conditional` returns the mean and variance
+a dense solver in less than float64, and on torch a `FixedCovarianceNoise` in
+less than float64 beside uncertainties: float32 resolves the `eᵢ` to some 10⁻⁷ of
+the largest, and where the matrix is a million times fainter in one direction
+than in another a 20σ residual there costs 0.2 nats, at 10⁸ times 7. A sum takes one
+process: a second one, or a joint group's, is refused by name. `conditional` returns the mean and variance
 of the mixture, the leave-one-out terms are ratios of two such marginals
 (losing a sample leaves `ν` unchanged), and the draws are a Student-t plus a
 normal.
