@@ -10,14 +10,21 @@ the tracked CASSIS spectrum, and a tiny
 
 from __future__ import annotations
 
+import importlib.util
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 import scipy.stats as st
 
 from ampere.backends.reference import SyntheticPhotometry
+from ampere.core import DenseGP, FittingProblem, Matern32, QuasisepGP, SquaredExponential
 from examples.star_disc import generators
 from examples.star_disc.star_disc import (
     GRID,
+    IRS_CALIBRATION_PRIOR,
+    IRS_LABELS,
     PARALLAX,
     QUALIFIED_TRUTH,
     TOPHATS,
@@ -29,8 +36,23 @@ from examples.star_disc.star_disc import (
     recovers_truth,
 )
 
+needs_torch = pytest.mark.skipif(
+    importlib.util.find_spec("torch") is None, reason="needs ampere[torch]"
+)
+needs_jax = pytest.mark.skipif(importlib.util.find_spec("jax") is None, reason="needs ampere[jax]")
+
 #: The calibration scales of the three spectra at unity.
 UNITY = {f"{label}.instrument.calibration_scale.scale": 1.0 for label in ("rvs", "sl", "ll")}
+
+#: Noise hyperparameters away from the priors' medians: 5 mJy on both IRS arms.
+NOISE = {
+    "rvs.likelihood.amplitude": 0.05,
+    "rvs.likelihood.length_scale": 0.004,
+    "sl.likelihood.amplitude": 0.005,
+    "sl.likelihood.length_scale": 0.1,
+    "ll.likelihood.amplitude": 0.005,
+    "ll.likelihood.length_scale": 0.3,
+}
 
 TINY = {"walkers": 22, "steps": 12, "burn_in": 4}
 
@@ -261,3 +283,219 @@ class TestTheFit:
         assert main(argv) == 0
         out = capsys.readouterr().out
         assert "emcee on reference" in out and "wall clock" in out
+
+
+class TestTheIRSNoiseModel:
+    def test_the_priors_are_legacys_defaults(self) -> None:
+        # Against the frozen class itself, given none of the three priors, as
+        # the legacy script's IRS chunks are: norm(0, 0.01) on log10 of the scale.
+        from ampere.legacy.data import Spectrum as LegacySpectrum
+
+        legacy = LegacySpectrum(np.linspace(5.0, 6.0, 9), np.ones(9), np.ones(9), "um", "Jy")
+        scale = np.array([0.94, 0.98, 1.0, 1.01, 1.05])
+        in_log10 = legacy.scaleFacPrior.logpdf(np.log10(scale))
+        jacobian = -np.log(scale * np.log(10.0))
+        assert IRS_CALIBRATION_PRIOR.logpdf(scale) == pytest.approx(in_log10 + jacobian, abs=1e-10)
+        assert IRS_CALIBRATION_PRIOR.args[0] == pytest.approx(0.0230, abs=1e-4)
+
+        problem = build_problem()
+        for label, spectrum in zip(IRS_LABELS, generators.read_irs(), strict=True):
+            priors = {
+                name: problem.parameters[f"{label}.{name}"].prior
+                for name in (
+                    "instrument.calibration_scale.scale",
+                    "likelihood.amplitude",
+                    "likelihood.length_scale",
+                )
+            }
+            for q in (0.1, 0.5, 0.9):
+                fitted = priors["instrument.calibration_scale.scale"].ppf(q)
+                assert np.log10(fitted) == pytest.approx(legacy.scaleFacPrior.ppf(q), abs=1e-12)
+                length = priors["likelihood.length_scale"].ppf(q)
+                assert length == pytest.approx(legacy.scaleLengthPrior.ppf(q), rel=1e-12)
+            # The amplitude cannot be legacy's exactly (one number in Jy, not a
+            # weight on each quoted variance): its prior mean square is
+            # legacy's at the arm's median error.
+            amplitude = priors["likelihood.amplitude"]
+            mean_square = np.mean(amplitude.ppf((np.arange(20000) + 0.5) / 20000) ** 2)
+            typical = np.median(np.asarray(spectrum.uncertainty))
+            assert mean_square == pytest.approx(legacy.covWeightPrior.mean() * typical**2, rel=1e-3)
+
+    def test_the_rvs_scale_keeps_its_own_prior(self) -> None:
+        # Not the IRS arms' 2.3 per cent: calUnc=0.10, read on the natural
+        # logarithm, which is 2.3 times narrower than legacy's log10.
+        prior = build_problem().parameters["rvs.instrument.calibration_scale.scale"].prior
+        assert np.log(prior.ppf(st.norm.cdf([-1.0, 0.0, 1.0]))) == pytest.approx([-0.1, 0.0, 0.1])
+
+    def test_each_arm_has_a_gp_of_its_own(self) -> None:
+        problem = build_problem()
+        for label, kernel in (
+            ("rvs", Matern32),
+            ("sl", SquaredExponential),
+            ("ll", SquaredExponential),
+        ):
+            noise = problem.datasets[label].likelihood.noise
+            assert isinstance(noise.kernel, kernel) and isinstance(noise.solver, DenseGP)
+        assert len(problem.parameters.free_names) == 8 + 3 * 3
+        bare = build_problem(gp=False)
+        assert not [name for name in bare.parameters.free_names if "likelihood" in name]
+
+    def test_the_contributions_with_the_gp_at_a_fixed_point(self) -> None:
+        # The default problem's IRS terms at the point the gp=False row above
+        # uses (star alone, unit scales), with 5 mJy GPs: new at W8.30, where
+        # the two arms gained their GPs. No sampler enters them.
+        values = {**QUALIFIED_TRUTH, **UNITY, **NOISE, "model.log_area": -3.0}
+        problem = build_problem()
+        contributions = problem.evaluate(values).contributions
+        residuals = problem.simulate(values).predicted
+        for label in IRS_LABELS:
+            observed = problem.datasets[label].observed
+            x, sigma = observed.spectral_axis.values, np.asarray(observed.uncertainty)
+            length = NOISE[f"{label}.likelihood.length_scale"]
+            separation = (x[:, None] - x[None, :]) / length
+            covariance = 0.005**2 * np.exp(-0.5 * separation**2) + np.diag(sigma**2)
+            expected = st.multivariate_normal(residuals[label].values, covariance).logpdf(
+                observed.values
+            )
+            assert contributions[label] == pytest.approx(expected, rel=1e-8)
+
+    def test_the_quasiseparable_solver_gives_the_same_rvs_likelihood(self) -> None:
+        values = {**QUALIFIED_TRUTH, **UNITY, **NOISE}
+        problems = [build_problem(solver=name) for name in ("dense", "quasisep")]
+        # The two agree, so only the class shows which one was asked for.
+        for problem, solver in zip(problems, (DenseGP, QuasisepGP), strict=True):
+            assert type(problem.datasets["rvs"].likelihood.noise.solver) is solver
+        dense, fast = (problem.evaluate(values) for problem in problems)
+        assert fast.contributions["rvs"] == pytest.approx(dense.contributions["rvs"], rel=1e-8)
+
+    @pytest.mark.parametrize("gp", [True, False])
+    def test_an_unknown_solver_is_refused_with_or_without_the_gp(self, gp: bool) -> None:
+        with pytest.raises(ValueError, match="unknown GP solver 'quasi'"):
+            build_problem(gp=gp, solver="quasi")
+
+    def test_nuts_refuses_the_reference_backend(self) -> None:
+        with pytest.raises(SystemExit, match="needs gradients"):
+            fit(build_problem(gp=False), engine="nuts")
+
+
+def _agreement(backend: str) -> FittingProblem:
+    values = {**QUALIFIED_TRUTH, **UNITY, **NOISE}
+    for synthetic in (False, True):
+        reference = build_problem(synthetic=synthetic).evaluate(values)
+        problem = build_problem(backend, synthetic=synthetic)
+        native = problem.evaluate(values)
+        assert native.contributions.keys() == reference.contributions.keys()
+        for label, expected in reference.contributions.items():
+            assert native.contributions[label] == pytest.approx(expected, rel=1e-8)
+    assert problem.backend == backend and problem.differentiable
+    return problem
+
+
+def _finite_difference_gradient(point: np.ndarray, step: float = 1e-5) -> np.ndarray:
+    """Central differences of the reference backend's density, not of the native one's."""
+    density = build_problem(synthetic=True).log_prob_unconstrained
+    shifts = step * np.eye(point.size)
+    return np.array([(density(point + h) - density(point - h)) / (2.0 * step) for h in shifts])
+
+
+@needs_torch
+def test_torch_agrees_with_the_reference_and_has_its_gradient() -> None:
+    import torch
+
+    from ampere.core import realise
+
+    problem = _agreement("torch")
+    values = {**QUALIFIED_TRUTH, **UNITY, **NOISE}
+    point = torch.tensor(
+        np.asarray(problem.unconstrain(values)), dtype=torch.float64, requires_grad=True
+    )
+    density = realise(problem).log_prob_unconstrained(point)
+    density.backward()
+    assert float(density.detach()) == pytest.approx(
+        problem.log_prob_unconstrained(problem.unconstrain(values)), rel=1e-8
+    )
+    assert point.grad is not None
+    expected = _finite_difference_gradient(point.detach().numpy())
+    assert point.grad.numpy() == pytest.approx(expected, rel=1e-5, abs=1e-6)
+
+
+@needs_jax
+def test_jax_agrees_with_the_reference_and_has_its_gradient() -> None:
+    import jax
+
+    from ampere.core import realise
+
+    problem = _agreement("jax")
+    point = problem.unconstrain({**QUALIFIED_TRUTH, **UNITY, **NOISE})
+    density, gradient = jax.value_and_grad(realise(problem).log_prob_unconstrained)(
+        jax.numpy.asarray(point)
+    )
+    assert float(density) == pytest.approx(problem.log_prob_unconstrained(point), rel=1e-8)
+    expected = _finite_difference_gradient(np.asarray(point))
+    assert np.asarray(gradient) == pytest.approx(expected, rel=1e-5, abs=1e-6)
+
+
+@needs_jax
+def test_the_recorded_runs_find_their_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two starts, on the cheapest problem: the two datasets with no GP and no IRS.
+    from examples.phoenix_star import recorded_runs
+
+    monkeypatch.setattr(recorded_runs, "STARTS", 2)
+    problem = build_problem("jax", synthetic=True, gp=False, irs=None)
+    starts = recorded_runs._starts(problem, tmp_path)
+    assert starts.shape == (2, problem.free_size) and np.isfinite(starts).all()
+    record = json.loads((tmp_path / "modes.json").read_text())
+    found = record["log_prob_unconstrained"]
+    assert found == sorted(found, reverse=True) and len(record["modes"]) == 2
+    best = problem.unconstrain(np.array(list(record["modes"][0].values())))
+    assert problem.log_prob_unconstrained(best) == pytest.approx(found[0], rel=1e-6)
+    # Kept: a second call reads the file and optimises nothing.
+    assert np.array_equal(recorded_runs._starts(problem, tmp_path), starts)
+
+
+@needs_jax
+def test_the_recorded_runs_resume(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # A two-chain run made in two sittings: the second leaves the first's chain
+    # alone. Five draws say nothing about the posterior, and none is asserted.
+    # The starts are given: finding them is most of a short run's time.
+    from examples.phoenix_star.recorded_runs import STARTS, run_chains
+    from examples.star_disc.recorded_runs import main as recorded
+
+    labels = build_problem().parameters.free_labels()
+    start = [{**QUALIFIED_TRUTH, **UNITY, **NOISE}[label] for label in labels]
+    (tmp_path / "synthetic").mkdir()
+    np.save(tmp_path / "synthetic" / "starts.npy", np.tile(start, (STARTS, 1)))
+    argv = ["synthetic", "--output", str(tmp_path), "--warmup", "2", "--draws", "5"]
+    argv += ["--max-tree-depth", "2"]
+    assert recorded([*argv, "--chains", "1"]) == 0
+    first = tmp_path / "synthetic" / "chain_00.npz"
+    stamp = first.stat().st_mtime_ns
+    assert recorded([*argv, "--chains", "2"]) == 0
+    assert first.stat().st_mtime_ns == stamp
+    assert (tmp_path / "synthetic" / "chain_01.npz").exists()
+    assert "NOT CONVERGED" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="other settings"):
+        recorded([*argv, "--draws", "6"])
+
+    # Nor is the run continued with another problem, or when it does not name its own.
+    def resume(**changed: bool) -> None:
+        run_chains(
+            lambda: build_problem("jax", solver="quasisep", synthetic=True, **changed),
+            tmp_path / "synthetic",
+            chains=2,
+            warmup=2,
+            draws=5,
+            max_tree_depth=2,
+        )
+
+    resume()
+    with pytest.raises(SystemExit, match="another problem"):
+        resume(limits=False)
+    settings = tmp_path / "synthetic" / "settings.json"
+    held = json.loads(settings.read_text())
+    identity = held.pop("problem_hash")
+    settings.write_text(json.dumps(held))
+    with pytest.raises(SystemExit, match=f"does not say which problem.*{identity}"):
+        resume()

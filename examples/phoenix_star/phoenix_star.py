@@ -75,16 +75,13 @@ and refuses ``reference`` by name. ``emcee`` runs on any backend.
 
     python -m examples.phoenix_star --engine sbi                 # pixi run -e sbi
     python -m examples.phoenix_star --engine nuts --backend torch  # pixi run -e torch
+    python -m examples.phoenix_star.recorded_runs --output DIR     # pixi run -e jax
+
+``--solver quasisep`` solves the RVS spectrum's GP in O(N) instead of O(N^3): the
+same likelihood, much faster under NUTS.
 
 Coverage runs (Accept criterion)
 --------------------------------
-**Both runs below are recorded with the previous emulator and the previous
-flux constant** (before 2026-12-24, when the emulator was retrained with
-length-scale floors and ``FNU_FACTOR`` corrected from 3.34e5 to 3.34e4) and
-have not been re-run: the synthetic fluxes are now ten times fainter and the
-spectral shape between log g nodes differs, so none of the numbers can be
-expected to reproduce.
-
 Both runs are on the synthetic observation at ``generators.SEED`` (20260930),
 with the GP noise on the RVS spectrum, from the committed emulator. Truths are
 ``theta_true`` (``log_luminosity = log10(4.68)``). "ok" is the central 95 %
@@ -92,45 +89,55 @@ interval covering the truth.
 
 **SBI** (``pixi run -e sbi python -m examples.phoenix_star --engine sbi``):
 reference backend, NPE, 10 000 simulations in one round, 10 000 posterior
-draws, cached under ``~/.cache/ampere-phoenix/``; 191 s wall clock,
-2026-09-30. **All five truths covered.**
+draws, cached under ``~/.cache/ampere-phoenix/``; 446 s wall clock on one core,
+2026-12-27. All five truths fall inside the 95 % intervals. The draws are
+independent draws from a trained approximation, not a Markov chain, so R-hat and
+the effective sample size do not apply and say nothing about its quality. The
+NUTS run below does: its means lie within one of this posterior's own standard
+deviations of these, but these 95 % intervals are 7.8 times wider on ``teff``, 6.0
+on ``logg``, 3.4 on ``a_v`` and 3.1 on ``log_luminosity``. At this budget it covers
+the truths by being too broad.
 
 ==========================  =========  ==============================  =========
 parameter                   mean       95 % interval                   truth
 ==========================  =========  ==============================  =========
-``a_v``                     1.098      [0.847, 1.380]                  1.0 ok
-``log_luminosity``          0.7033     [0.6392, 0.7746]                0.6702 ok
-``logg``                    4.563      [4.068, 4.968]                  4.37 ok
-``r_v``                     3.429      [2.929, 3.960]                  3.2 ok
-``teff``                    6878       [6175, 7756]                    6750 ok
-calibration scale           1.0000     [0.9951, 1.0050]
-GP amplitude                9.8e-4     [6.8e-5, 4.3e-3]
-GP length scale             8.7e-3     [5.4e-4, 3.1e-2]
+``a_v``                     1.137      [0.878, 1.404]                  1.0 ok
+``log_luminosity``          0.7056     [0.6385, 0.7720]                0.6702 ok
+``logg``                    4.480      [4.034, 4.957]                  4.37 ok
+``r_v``                     3.440      [2.934, 3.960]                  3.2 ok
+``teff``                    6850       [6529, 7222]                    6750 ok
+calibration scale           1.0001     [0.9952, 1.0049]
+GP amplitude                8.9e-4     [6.3e-5, 4.0e-3]
+GP length scale             8.9e-3     [5.9e-4, 4.0e-2]
 ==========================  =========  ==============================  =========
 
-**NUTS** (``pixi run -e torch python -m examples.phoenix_star --engine nuts
---backend torch``): torch backend, ``warmup=300, draws=500, chains=4``;
-17 890 s (5.0 h) wall clock, 2026-09-30. All five truths fall inside the 95 %
-intervals, **but the run has not converged**: R-hat is 1.12-1.61, above 1.05
-on every parameter (the CLI prints no ESS). The coverage verdict therefore
-means nothing at this budget. The intervals on ``log_luminosity`` and the
-calibration scale are 9 and 300 times wider than SBI's, consistent with
-chains that have not mixed. Whether a longer warm-up, more draws or a
-reparameterisation converges is an open budget question (W6.13 (4) report);
-it was not re-run.
+**NUTS** (``pixi run -e jax python -m examples.phoenix_star.recorded_runs --output
+DIR --chains 4 --warmup 1000 --draws 1500``): jax backend, the quasiseparable
+solver, dense mass matrix, ``target_accept_prob=0.9``; 4 chains of 1000 warm-up
+and 1500 kept draws; 622 s summed over the chains, one after another, on one
+machine shared with other jobs, 2026-12-27; 3.3e5 gradients in the kept draws,
+mean trajectory 41 to 68 steps, 2 divergences. **Converged** (R-hat 1.0004 to
+1.0021 and a minimum bulk ESS of 1359, against the criterion's R-hat below 1.05
+and ESS above 400), **and all five truths are covered.** All of the optimiser's
+sixteen starts end within 5 in log density of one mode.
 
-==========================  =========  ==============================  =========  =====
-parameter                   mean       95 % interval                   truth      R-hat
-==========================  =========  ==============================  =========  =====
-``a_v``                     1.245      [0.942, 1.933]                  1.0 ok     1.597
-``log_luminosity``          0.4946     [-0.5134, 0.7005]               0.6702 ok  1.602
-``logg``                    4.548      [4.345, 4.952]                  4.37 ok    1.606
-``r_v``                     3.374      [2.988, 3.942]                  3.2 ok     1.293
-``teff``                    6890       [6701, 7260]                    6750 ok    1.585
-calibration scale           1.380      [0.996, 4.320]                             1.578
-GP amplitude                7.9e-4     [6.6e-5, 2.0e-3]                           1.548
-GP length scale             6.4e-3     [3.4e-4, 2.0e-2]                           1.118
-==========================  =========  ==============================  =========  =====
+==========================  =========  ==============================  =========  ======  =====
+parameter                   mean       95 % interval                   truth      R-hat   ESS
+==========================  =========  ==============================  =========  ======  =====
+``a_v``                     1.026      [0.949, 1.103]                  1.0 ok     1.0006  3534
+``log_luminosity``          0.6835     [0.6617, 0.7054]                0.6702 ok  1.0007  2935
+``logg``                    4.433      [4.358, 4.512]                  4.37 ok    1.0004  3784
+``r_v``                     3.490      [2.975, 3.961]                  3.2 ok     1.0021  1359
+``teff``                    6776       [6731, 6820]                    6750 ok    1.0005  4291
+calibration scale           1.0001     [0.9953, 1.0049]                           1.0013  8096
+GP amplitude                6.9e-4     [2.3e-5, 2.0e-3]                           1.0011  2366
+GP length scale             7.8e-3     [2.4e-4, 2.3e-2]                           1.0018  2531
+==========================  =========  ==============================  =========  ======  =====
+
+The run this replaces (torch, the dense solver, 300 warm-up and 500 draws, the
+previous emulator, 2026-09-30) took 17 890 s and reached an R-hat of 1.12 to
+1.61. The quasiseparable solver gives the same likelihood in O(N): on jax a
+gradient of this problem took 1.4 ms with it and 16 ms with the dense one.
 """
 
 from __future__ import annotations
@@ -183,12 +190,14 @@ __all__ = [
     "GRID",
     "PRIORS",
     "QUALIFIED_TRUTH",
+    "SOLVERS",
     "PhoenixStar",
     "backend_module",
     "build_instruments",
     "build_model",
     "build_problem",
     "fit",
+    "gp_solver",
     "main",
     "recovers_truth",
     "report",
@@ -196,6 +205,9 @@ __all__ = [
 ]
 
 BACKENDS = ("reference", "torch", "jax")
+
+#: The two exact solvers of the RVS spectrum's GP, by their class names.
+SOLVERS = {"dense": "DenseGP", "quasisep": "QuasisepGP"}
 
 #: The legacy model grid (``phoenixstar.py`` line 166), micron.
 GRID = 10 ** np.linspace(-0.5, 1.0, 2000)
@@ -425,25 +437,40 @@ def build_instruments(backend: str = "reference") -> tuple[Instrument, Instrumen
     return catalogue, rvs
 
 
-def _rvs_likelihood(backend: str, *, gp: bool) -> Likelihood:
+def gp_solver(backend: str, name: str) -> Any:
+    """*backend*'s ``"dense"`` or ``"quasisep"`` GP solver.
+
+    Both are exact for a ``Matern32`` over wavelength, so they give the same
+    posterior; the quasiseparable one costs O(N), the dense one O(N^3).
+    """
+    if name not in SOLVERS:
+        raise ValueError(f"unknown GP solver {name!r}; the two are {tuple(SOLVERS)}.")
+    return getattr(noise_module(backend), SOLVERS[name])()
+
+
+def _rvs_likelihood(backend: str, *, gp: bool, solver: str = "dense") -> Likelihood:
     noise = noise_module(backend)
+    chosen = gp_solver(backend, solver)  # an unknown name is refused without the GP too
     if not gp:
         return Likelihood(GaussianFamily(), noise.IndependentNoise())
-    module = noise_module(backend)
-    kernel = module.Matern32(
+    kernel = noise.Matern32(
         GP_AMPLITUDE_PRIOR,
         GP_LENGTH_SCALE_PRIOR,
         amplitude_unit=u.Jy,
         length_scale_unit=u.um,
         axes=("spectral_axis",),
     )
-    return Likelihood(GaussianFamily(), noise.GaussianProcessNoise(kernel, module.DenseGP()))
+    return Likelihood(GaussianFamily(), noise.GaussianProcessNoise(kernel, chosen))
 
 
 def build_problem(
-    backend: str = "reference", *, gp: bool = True, seed: int = generators.SEED
+    backend: str = "reference",
+    *,
+    gp: bool = True,
+    solver: str = "dense",
+    seed: int = generators.SEED,
 ) -> FittingProblem:
-    """The composed problem, entirely from *backend*'s pieces."""
+    """The composed problem, entirely from *backend*'s pieces; *solver* as :func:`gp_solver`."""
     model = build_model(backend)
     catalogue, rvs = build_instruments(backend)
     # The observation is drawn on the reference backend, so every backend
@@ -459,7 +486,9 @@ def build_problem(
                 catalogue,
                 likelihood=Likelihood(GaussianFamily(), noise.IndependentNoise()),
             ),
-            "rvs": Dataset(observed_rvs, rvs, likelihood=_rvs_likelihood(backend, gp=gp)),
+            "rvs": Dataset(
+                observed_rvs, rvs, likelihood=_rvs_likelihood(backend, gp=gp, solver=solver)
+            ),
         }
     )
     return FittingProblem(model, datasets, seed=seed)
@@ -578,6 +607,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--engine", default="sbi", choices=["sbi", "nuts", "emcee"])
     parser.add_argument("--backend", default=None, choices=list(BACKENDS))
     parser.add_argument("--no-gp", dest="gp", action="store_false", help="IndependentNoise")
+    parser.add_argument("--solver", choices=tuple(SOLVERS), default="dense", help="the GP's")
     parser.add_argument("--seed", type=int, default=generators.SEED)
     parser.add_argument("--budget", type=int, default=None, help="sbi only")
     parser.add_argument("--draws", type=int, default=None, help="sbi/nuts")
@@ -598,7 +628,7 @@ def main(argv: list[str] | None = None) -> int:
 
         # Four threads, as the BLAS pools in __main__: a shared machine.
         torch.set_num_threads(4)
-    problem = build_problem(backend, gp=args.gp, seed=args.seed)
+    problem = build_problem(backend, gp=args.gp, solver=args.solver, seed=args.seed)
     print(f"free parameters: {problem.parameters.free_names}")
     started = time.perf_counter()
     run = fit(
