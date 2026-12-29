@@ -45,9 +45,9 @@ def from_specutils(spectrum: Any, *, require_uncertainty: bool = False) -> Spect
     is converted with the spectrum's own ``rest_value`` and
     ``velocity_convention``, and refused without both. Nothing is shifted for a
     redshift or radial velocity the spectrum carries (a non-zero one is recorded
-    in ``meta``, so that a spectrum already shifted to rest with it can be told
-    from an observed one, where specutils kept it), and vacuum and air
-    wavelengths are not converted.
+    in ``meta``), and vacuum and air wavelengths are not converted. A spectrum
+    already shifted to rest, with specutils' ``shift_spectrum_to(redshift=0)``
+    say, then carries zero and cannot be told from an observed one.
 
     **The flux** keeps its unit; none is assumed or converted. A logarithmic
     unit (a magnitude, dex or decibel) and a complex flux are refused. ampere's models
