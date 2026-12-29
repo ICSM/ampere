@@ -9,7 +9,8 @@ can rot unnoticed: `sed_composition`, `m2_misspecification`, `interferometry`,
 `modified_blackbody`, `phoenix_star`, `star_disc` and `cstar` — see `docs/source/tutorials.rst` for the walk-throughs.
 `foreign_opacity` (W8.0) is a `ctypes`-shaped opacity routine inside a native
 dust model, the worked example of `docs/source/advanced.rst`'s "Your own
-routine in a native problem".
+routine in a native problem"; its `surrogate.py` (W8.21) gives NUTS a slope that
+was fitted beforehand.
 `population` has no example package of its own; its code is small enough to
 live in the tutorial page inline.
 

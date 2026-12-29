@@ -140,6 +140,15 @@ from .exceptions import (
     LoweringFallbackWarning,
     TransformationError,
 )
+from .foreign import (
+    ForeignFunction,
+    WalkNotes,
+    functions_held_fixed,
+    held_foreign_functions,
+    model_foreign_functions,
+    underivable_functions,
+    warn_walk,
+)
 from .likelihood import (
     DTYPE,
     GaussianFamily,
@@ -201,6 +210,7 @@ __all__ = [
     "FittingProblem",
     "Simulation",
     "declared_capabilities",
+    "foreign_holders",
     "foreign_parts",
     "part_name",
 ]
@@ -417,6 +427,31 @@ def part_name(part: object) -> str:
     module = getattr(kind, "__module__", "")
     qualname = getattr(kind, "__qualname__", kind.__name__)
     return f"{module}.{qualname}" if module else str(qualname)
+
+
+def _noise_holders(noise: NoiseModel, prefix: str = "") -> dict[str, object]:
+    """A noise model and the pieces it computes with, each under its own name."""
+    named = {name: getattr(noise, name, None) for name in ("solver", "kernel", "coupling")}
+    parts = {f"{prefix}{name}": part for name, part in named.items() if part is not None}
+    return {**parts, (f"{prefix}noise" if prefix else ""): noise}
+
+
+def foreign_holders(dataset: Dataset) -> dict[str, object]:
+    """Everything of *dataset*'s that may hold a foreign function, by where it sits (W8.20).
+
+    The roots :func:`~ampere.core.foreign.held_foreign_functions` walks from: the
+    instrument steps by label, the noise model with its solver and kernel, the
+    family, and the instrument and likelihood themselves. Wider than
+    :attr:`Dataset.capability_parts` by the last three, which declare no flags.
+    """
+    likelihood = dataset.likelihood
+    return {
+        **{f"instrument.{step.label}": step for step in dataset.instrument.steps},
+        **_noise_holders(likelihood.noise, "likelihood."),
+        "likelihood.family": likelihood.family,
+        "likelihood": likelihood,
+        "instrument": dataset.instrument,
+    }
 
 
 def foreign_parts(parts: Sequence[object]) -> tuple[object, ...]:
@@ -659,7 +694,12 @@ def declared_capabilities(
             backend=native,
         )
     return Capabilities(
-        differentiable=all(bool(part.DIFFERENTIABLE) for part in parts),  # type: ignore[attr-defined]
+        # W8.20: a host callable with no derivative, however deep a piece holds it,
+        # withdraws the piece's own claim.
+        differentiable=all(
+            bool(part.DIFFERENTIABLE) and not underivable_functions({"": part}, notes=WalkNotes())  # type: ignore[attr-defined]
+            for part in parts
+        ),
         batchable=all(bool(part.BATCHABLE) for part in parts),  # type: ignore[attr-defined]
         device=devices.pop(),
         backend=backends.pop(),
@@ -1349,7 +1389,11 @@ class Dataset:
             )
         if _masks_equal(self._effective_mask, current):
             return predicted
-        return predicted.with_values(predicted.values, mask=self._effective_mask)
+        # The effective mask is flat; a gridded container wants it on its axes.
+        mask = self._effective_mask
+        if mask is not None:
+            mask = mask.reshape(np.shape(predicted.values))
+        return predicted.with_values(predicted.values, mask=mask)
 
     def log_likelihood(
         self, result: ModelResult, values: Mapping[str, Value] | ArrayLike | None = None
@@ -2523,6 +2567,16 @@ class FittingProblem:
             if capabilities is None
             else capabilities
         )
+        #: Whether ``capabilities=`` was passed, and so overrules what the pieces hold.
+        self.capabilities_given = capabilities is not None
+        #: What the walk for foreign functions has already warned about (W8.20): once each.
+        self._reported: set[tuple[str, str]] = set()
+        # On every backend, though only a native one has a gradient to lose: what the walk
+        # must leave out is then said here, and not after a run.
+        underivable = self.underivable_functions
+        if capabilities is None and self.capabilities.differentiable and underivable:
+            # What no capability part carries: a family, or a joint noise group (W8.20).
+            self.capabilities = dataclasses.replace(self.capabilities, differentiable=False)
         if not isinstance(self.capabilities, Capabilities):
             raise DatasetError(
                 f"capabilities must be a Capabilities record, got "
@@ -3098,6 +3152,100 @@ class FittingProblem:
         ``ampere_foreign_parts`` records.
         """
         return foreign_parts(self._capability_parts())
+
+    def _foreign_holders(self) -> dict[str, dict[str, object]]:
+        """What may hold a foreign function, by top-level component label (W8.20)."""
+        holders: dict[str, dict[str, object]] = {
+            label: {"": model} for label, model in self._compiled.items()
+        }
+        holders.update({label: foreign_holders(data) for label, data in self.datasets.items()})
+        holders.update(
+            {label: _noise_holders(noise) for label, noise in self.datasets.joint.items()}
+        )
+        return holders
+
+    @property
+    def foreign_functions(self) -> dict[str, dict[str, ForeignFunction]]:
+        """Every :class:`~ampere.core.ForeignFunction` in this problem (**W8.20**).
+
+        By top-level component (a model, a dataset, a joint noise group) and then
+        by where in it the function is held: ``{"sed":
+        {"instrument.gain.routine": ...}}``. What a run records as
+        ``ampere_foreign_callables``. ``lowering.md`` §8.1 tabulates the holdings the
+        walk behind it sees and the few it cannot.
+        """
+        found: dict[str, dict[str, ForeignFunction]] = {}
+        notes = WalkNotes()
+        for label, roots in self._foreign_holders().items():
+            missed = WalkNotes()
+            found[label] = (
+                model_foreign_functions(self._compiled[label], notes=missed)
+                if label in self._compiled
+                else held_foreign_functions(roots, notes=missed)
+            )
+            notes.add(missed, label)
+        self._report(notes)
+        return {label: functions for label, functions in found.items() if functions}
+
+    def _report(self, notes: WalkNotes) -> None:
+        """One warning for each thing the walk left out, however often it is made."""
+        new = WalkNotes()
+        for field in dataclasses.fields(notes):
+            fresh = {
+                path: what
+                for path, what in getattr(notes, field.name).items()
+                if (field.name, path) not in self._reported
+            }
+            self._reported.update((field.name, path) for path in fresh)
+            getattr(new, field.name).update(fresh)
+        if new.aside:
+            # A project lists the problem's own pieces, each of which is recorded for itself.
+            recorded = {
+                id(function)
+                for roots in self._foreign_holders().values()
+                for function in held_foreign_functions(roots, notes=WalkNotes()).values()
+            }
+            new.aside = {p: f for p, f in new.aside.items() if id(f) not in recorded}
+        warn_walk(new)
+
+    @property
+    def gradient_on_trust(self) -> bool:
+        """Whether the pieces' own declarations are what says that a gradient reaches everything.
+
+        False where ``capabilities=`` was passed and said so instead (**W8.20**).
+        """
+        return self.differentiable and not self.capabilities_given
+
+    @property
+    def functions_held_fixed(self) -> dict[str, ForeignFunction]:
+        """Those with no derivative that a ``ForeignModel`` with every parameter fixed calls.
+
+        By full path. A gradient engine accepts them on condition that each call passes
+        what the first one did: :class:`~ampere.core.foreign.HeldArguments` (**W8.20**).
+        """
+        return {
+            f"{label}.{path}": function
+            for label, roots in self._foreign_holders().items()
+            for path, function in functions_held_fixed(roots).items()
+        }
+
+    @property
+    def underivable_functions(self) -> dict[str, ForeignFunction]:
+        """Those of :attr:`foreign_functions` that no gradient passes through, by full path.
+
+        Any at all makes the problem non-differentiable, and the gradient engines
+        refuse it naming them. See
+        :func:`~ampere.core.foreign.underivable_functions` for the ones left out.
+        """
+        found: dict[str, ForeignFunction] = {}
+        notes = WalkNotes()
+        for label, roots in self._foreign_holders().items():
+            missed = WalkNotes()
+            held = underivable_functions(roots, notes=missed)
+            found.update({f"{label}.{path}": function for path, function in held.items()})
+            notes.add(missed, label)
+        self._report(notes)
+        return found
 
     @property
     def foreign_part_names(self) -> tuple[str, ...]:
@@ -4479,7 +4627,7 @@ class _NativeBatch:
         #: **W5.29**: whether the budget draws an observation context, so the
         #: sampler's trial draw also checks it accepts a per-draw sigma batch.
         self.contextual = contextual
-        self.realised = realise(problem)
+        self.realised = realise(problem, gradient=False)
         batched = simulate_batched_of(self.realised)
         if batched is None:
             raise LoweringError(

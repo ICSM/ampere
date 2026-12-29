@@ -279,8 +279,9 @@ def test_a_model_holding_a_routine_without_a_jacobian_is_not_differentiable(
         with pytest.raises(EngineError, match="Holder"):
             engine(forgotten)
     assert _held(native, jacobian="finite-difference", step=1e-6).differentiable is True
-    # Its arguments may all be held fixed: what the author then states is believed.
-    assert _held(native, stated=True).differentiable is True
+    # Its arguments may all be held fixed: that is declared, and not by the flag.
+    assert _held(native, stated=True).differentiable is False
+    assert _held(native, fixed_arguments=True).differentiable is True
 
 
 def table(grid: Any, norm: float) -> Any:
@@ -392,7 +393,8 @@ class TestAStepTheRoutineCannotUse:
         [
             (far_off, 1e-5, st.uniform(1e12, 5.0), 1e12 + 1.0, "larger step= for 'norm'"),
             # Sound at the start: the fault is met part way through a trajectory.
-            (cliff, 0.3, st.uniform(0.0, 0.79), 0.2, "'norm' is not finite at 0"),
+            # The cliff is inside the prior, which a ForeignModel's step does not leave (W8.21).
+            (cliff, 0.3, st.uniform(0.0, 1.0), 0.2, "'norm' is not finite at 0"),
         ],
         ids=["lost", "not-finite"],
     )

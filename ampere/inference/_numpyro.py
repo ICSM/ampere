@@ -58,6 +58,8 @@ from .engine import (
     _JITTER_SPREAD,
     DEFAULT_CACHE_SIZE,
     Engine,
+    _has_gradient,
+    _non_differentiable_parts,
     _refuse_foreign_parts,
     default_live_points,
 )
@@ -196,11 +198,11 @@ class NumpyroEngine(Engine):
                 f"ampere.backends.jax and build the problem from its pieces, or use a "
                 f"gradient-free engine (emcee, dynesty, zeus), which run every backend."
             )
-        if self.OFFERS_GRADIENTS and not problem.differentiable:
+        if self.OFFERS_GRADIENTS and not _has_gradient(problem):
             raise EngineError(
                 f"{self.NAME}'s {self.method!r} method needs a differentiable problem, and this "
-                f"one declares differentiable=False — problem.capabilities says which pieces "
-                f"were consulted. method='sa' uses no gradient."
+                f"one declares differentiable=False. The piece(s) declaring it here: "
+                f"{_non_differentiable_parts(problem)}. method='sa' uses no gradient."
             )
         #: The library, imported now so a missing extra is reported when the
         #: engine is asked for rather than when it is run.
@@ -222,7 +224,7 @@ class NumpyroEngine(Engine):
             )
             self._require("jaxns", None, note=why, command=command)
         try:
-            self.realisation: Realisation = realise(problem)
+            self.realisation: Realisation = realise(problem, gradient=self.OFFERS_GRADIENTS)
         except LoweringError as error:
             raise EngineError(
                 f"{self.NAME} could not obtain a jax density for this problem: {error}"
@@ -245,19 +247,12 @@ class NumpyroEngine(Engine):
         try:
             return importlib.import_module(module)
         except ImportError as error:
-            failure = OptionalDependencyError(
+            raise OptionalDependencyError(
                 package or module,
                 extra=extra,
                 context=f"running the numpyro engine (ampere.inference.NumpyroEngine){note}",
-            )
-            if command is not None:
-                # The core message would end "pip install <package>", which
-                # here installs a jaxns that numpyro's wrapper cannot use.
-                head = str(failure).rsplit("\n", 1)[0]
-                # ImportError prints `msg`; `args` is kept in step with it.
-                failure.msg = f"{head}\nInstall it with: {command}"
-                failure.args = (failure.msg,)
-            raise failure from error
+                install_command=command,
+            ) from error
 
     # -- the run --------------------------------------------------------------
 

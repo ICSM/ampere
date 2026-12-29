@@ -81,8 +81,9 @@ not a slower answer but a different program.
 
 from __future__ import annotations
 
+import json
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -106,7 +107,7 @@ from .emission import (
     _container_dims,
     _require_arviz,
 )
-from .provenance import ATTR_PREFIX, hash_of, problem_fingerprint
+from .provenance import ATTR_PREFIX, hash_of, joint_noise_mismatch, problem_fingerprint
 
 __all__ = [
     "COMPONENTS",
@@ -127,6 +128,7 @@ __all__ = [
     "component_variable",
     "gp_localisation",
     "pointwise_as_log_likelihood",
+    "uncomponented_datasets",
 ]
 
 #: Replicate observations ``y_rep ~ p(y | θ_k)``, one variable per dataset,
@@ -226,17 +228,14 @@ def _resolve_complex(
     real variable per dataset, so the split is the caller's *choice* of
     which view rather than "both, always". ``component=None`` on a
     complex-valued dataset keeps the plain W5.2 refusal, naming the four
-    choices; ``component=`` on a *real*-valued dataset is refused too — there
-    is nothing to pick a component of.
+    choices. A real-valued dataset is passed over here (**W8.33**): it is stored
+    as it is beside any complex ones, and
+    :func:`_require_component_applies` refuses a ``component=`` that has no
+    complex dataset to apply to.
     """
     if component is not None and component not in COMPONENTS:
         raise ResultsError(f"component must be one of {COMPONENTS}, got {component!r}.")
     if not complex_valued:
-        if component is not None:
-            raise ResultsError(
-                f"dataset {label!r} is real-valued; component= only applies to a "
-                f"complex-valued dataset, and there is nothing to pick a component of here."
-            )
         return
     if component is None:
         raise ResultsError(
@@ -246,6 +245,58 @@ def _resolve_complex(
             f'instead — pass component="real", "imag", "abs" or "phase" (W5.3), '
             f"stored as <label>_<component>. {alternative}"
         )
+
+
+def _require_component_applies(
+    labels: Sequence[str], complex_valued: Mapping[str, bool], component: str | None
+) -> None:
+    """The two checks on ``component=`` that need the whole call (**W8.33**).
+
+    A ``component=`` with no complex dataset to apply to is refused. So is one
+    whose ``<label>_<component>`` is the bare label of a real dataset in the
+    same call, since one of the two variables would silently replace the other.
+    """
+    if component is None:
+        return
+    if not any(complex_valued[label] for label in labels):
+        raise ResultsError(
+            f"dataset {labels[0]!r} is real-valued; component= only applies to a "
+            f"complex-valued dataset, and there is nothing to pick a component of here."
+        )
+    for label in labels:
+        stored = component_variable(label, component)
+        if complex_valued[label] and stored in labels and not complex_valued[stored]:
+            raise ResultsError(
+                f"dataset {label!r}'s {component!r} view would be stored as {stored!r}, which "
+                f"is also the label of a real-valued dataset in this call. Rename one of the "
+                f"two datasets, or ask for them in separate calls."
+            )
+
+
+#: The group attribute naming the real datasets that a ``component=`` call stored
+#: under their bare labels (**W8.33**). Written only when such a call held both
+#: kinds, so a group over one kind is as it was.
+UNCOMPONENTED_ATTR = f"{ATTR_PREFIX}uncomponented_datasets"
+
+
+def _uncomponented_attrs(
+    labels: Sequence[str], complex_valued: Mapping[str, bool], component: str | None
+) -> dict[str, str]:
+    """:data:`UNCOMPONENTED_ATTR` for a mixed call, nothing otherwise."""
+    bare = [label for label in labels if not complex_valued[label]]
+    if component is None or not bare:
+        return {}
+    return {UNCOMPONENTED_ATTR: json.dumps(bare)}
+
+
+def uncomponented_datasets(group: Any) -> frozenset[str]:
+    """The real datasets a derived *group* holds bare beside component views."""
+    return frozenset(json.loads(group.attrs.get(UNCOMPONENTED_ATTR, "[]")))
+
+
+def component_of_label(label: str, component: str | None, real: Collection[str]) -> str | None:
+    """*component*, or ``None`` for a dataset in *real*, which has no views."""
+    return None if label in real else component
 
 
 def component_variable(label: str, component: str | None) -> str:
@@ -259,13 +310,24 @@ def component_variable(label: str, component: str | None) -> str:
     return f"{label}_{component}" if component else label
 
 
-def base_label(name: str, component: str | None) -> str:
+def base_label(name: str, component: str | None, *, real: Collection[str] = ()) -> str:
     """Undo :func:`component_variable`: the dataset label a stored *name* is for.
 
     ``component=None`` is a no-op (a real dataset's variable is never
     suffixed), so a caller who never asked for a component sees the group's
     variable names unchanged — the byte-identical path W5.3 promises.
+
+    *real* (**W8.33**) is :func:`uncomponented_datasets` of the group: the real
+    datasets stored bare beside the component views. Such a name is its own
+    label, even where it ends in ``_<component>``.
     """
+    if isinstance(real, str):
+        raise ResultsError(
+            f"base_label's real= takes the labels as a collection, not the string {real!r}; "
+            f"ampere.results.uncomponented_datasets(group) returns them."
+        )
+    if name in real:
+        return name
     if component and name.endswith(f"_{component}") and len(name) > len(component) + 1:
         return name[: -(len(component) + 1)]
     return name
@@ -282,10 +344,24 @@ def _rename_for_component(
     Applied identically to the ``variables`` payload and to ``dims``, so a
     variable and its own dimension list are found under the same key.
     """
-    renamed = dict(mapping)
-    for label in labels:
-        if complex_valued.get(label, False) and label in renamed:
-            renamed[component_variable(label, component)] = renamed.pop(label)
+    names = {
+        label: component_variable(label, component)
+        for label in labels
+        if complex_valued.get(label, False) and label in mapping
+    }
+    return _renamed(mapping, names)
+
+
+def _renamed(mapping: Mapping[str, Any], names: Mapping[str, str]) -> dict[str, Any]:
+    """A new dict with the keys in *names* renamed, in that order, after the rest.
+
+    Built from *mapping* as it was: renaming in place would let one dataset's
+    new name replace another's entry before that one was renamed (datasets ``a``
+    and ``a_abs`` under ``component="abs"``).
+    """
+    renamed = {key: value for key, value in mapping.items() if key not in names}
+    for old, new in names.items():
+        renamed[new] = mapping[old]
     return renamed
 
 
@@ -330,7 +406,8 @@ def add_posterior_predictive(
         ``"real"``, ``"imag"``, ``"abs"`` or ``"phase"`` (**W5.3**); the
         derived variable is named ``<label>_<component>``. Required when any
         requested dataset is complex-valued; refused (there is nothing to
-        pick a component of) when none is.
+        pick a component of) when none is. A real dataset requested beside a
+        complex one is stored as it is, under its own label (**W8.33**).
 
     Raises
     ------
@@ -370,11 +447,13 @@ def add_posterior_predictive(
             "FittingProblem.simulate(observe=True).",
         )
         complex_valued[label] = is_complex
+    _require_component_applies(labels, complex_valued, component)
     thetas, kept = _stored_thetas(tree, problem, thin)
     chains, draws = thetas.shape[0], thetas.shape[1]
+    # The container's own shape, so that a gridded kind keeps its axes.
     variables = {
         label: np.full(
-            (chains, draws, problem.datasets[label].observed.n_samples),
+            (chains, draws, *np.shape(problem.datasets[label].observed.values)),
             np.nan,
             dtype=complex if complex_valued[label] else float,
         )
@@ -393,10 +472,10 @@ def add_posterior_predictive(
                     continue
                 replicate = np.asarray(
                     drawn.values, dtype=complex if complex_valued[label] else float
-                ).ravel()
+                )
                 excluded = problem.datasets[label].effective_mask
                 if excluded is not None:
-                    replicate = np.where(np.asarray(excluded).ravel(), np.nan, replicate)
+                    replicate = np.where(excluded.reshape(replicate.shape), np.nan, replicate)
                 variables[label][chain, draw] = replicate
     for label in labels:
         if complex_valued[label]:
@@ -420,6 +499,7 @@ def add_posterior_predictive(
                 "with (inference.md §13); masked samples are NaN, never dropped "
                 "(results.md §7)."
             ),
+            **_uncomponented_attrs(labels, complex_valued, component),
             **extra_attrs,
         },
         variable_attrs,
@@ -485,7 +565,9 @@ def add_residuals(
         For a complex-valued dataset, which view to store —
         ``"real"``, ``"imag"``, ``"abs"`` or ``"phase"`` (**W5.3**); the
         derived variable is named ``<label>_<component>``. Required when any
-        requested dataset is complex-valued; refused when none is.
+        requested dataset is complex-valued; refused when none is. A real
+        dataset requested beside a complex one is stored as it is, under its
+        own label (**W8.33**).
 
     Raises
     ------
@@ -518,11 +600,12 @@ def add_residuals(
                 f"undefined. Pass standardised=False for residuals in the data's own "
                 f"units, or attach uncertainties to the observed container."
             )
+    _require_component_applies(labels, complex_valued, component)
     thetas, kept = _stored_thetas(tree, problem, thin)
     chains, draws = thetas.shape[0], thetas.shape[1]
     variables = {
         label: np.full(
-            (chains, draws, problem.datasets[label].observed.n_samples),
+            (chains, draws, *np.shape(problem.datasets[label].observed.values)),
             np.nan,
             dtype=complex if complex_valued[label] else float,
         )
@@ -564,6 +647,7 @@ def add_residuals(
                 else "observed - predicted(theta), per retained draw, in the data's own units; "
                 "masked samples are NaN, never dropped (results.md §7)."
             ),
+            **_uncomponented_attrs(labels, complex_valued, component),
             **extra_attrs,
         },
         variable_attrs,
@@ -624,8 +708,9 @@ def add_predictions(
         For a complex-valued dataset, which view to store — ``"real"``,
         ``"imag"``, ``"abs"`` or ``"phase"``; the variable is named
         ``<label>_<component>``. Required when any requested dataset is
-        complex-valued, refused when a requested one is not, as for
-        :func:`add_residuals`. It does not apply to the channels.
+        complex-valued, refused when none is, as for :func:`add_residuals`. A
+        real dataset requested beside a complex one is stored as it is, under
+        its own label (**W8.33**). It does not apply to the channels.
 
     Returns
     -------
@@ -654,6 +739,7 @@ def add_predictions(
             "Predict the real datasets by name, or call FittingProblem.simulate() yourself.",
         )
         complex_valued[label] = is_complex
+    _require_component_applies(labels, complex_valued, component)
     thetas, kept = _stored_thetas(tree, problem, thin)
     chains, draws = thetas.shape[0], thetas.shape[1]
     # The container's own shape, so that a gridded kind keeps its axes.
@@ -751,6 +837,7 @@ def add_predictions(
                 "the prediction's or channel's own mask, and a draw that could not be "
                 "evaluated, are NaN (results.md §7)."
             ),
+            **_uncomponented_attrs(labels, complex_valued, component),
             **extra_attrs,
         },
         variable_attrs,
@@ -872,7 +959,7 @@ def _residual_of(
     excluded = dataset.effective_mask
     if excluded is not None:
         residual = np.where(np.asarray(excluded).ravel(), np.nan, residual)
-    return residual
+    return residual.reshape(np.shape(observed.values))
 
 
 def _rename_roles_for_component(
@@ -891,16 +978,14 @@ def _rename_roles_for_component(
     (:func:`component_variable`), which is what lets a reader recover "the
     label" from either half of the pair the same way.
     """
-    renamed = dict(mapping)
-    for label in labels:
-        if not complex_valued.get(label, False):
-            continue
-        stored = component_variable(label, component)
-        for role in roles:
-            old_key = f"{label}_{role}"
-            if old_key in renamed:
-                renamed[f"{stored}_{role}"] = renamed.pop(old_key)
-    return renamed
+    names = {
+        f"{label}_{role}": f"{component_variable(label, component)}_{role}"
+        for label in labels
+        if complex_valued.get(label, False)
+        for role in roles
+        if f"{label}_{role}" in mapping
+    }
+    return _renamed(mapping, names)
 
 
 def gp_localisation(
@@ -958,7 +1043,9 @@ def gp_localisation(
         as ``<label>_<component>_mean`` beside ``<label>_<component>_variance``
         (the variance itself is always real and untouched — see
         :class:`~ampere.core.VisibilitySet`). Required when any requested
-        dataset is complex-valued; refused when none is.
+        dataset is complex-valued; refused when none is. A real dataset
+        localised beside a complex one is stored under its own label
+        (**W8.33**).
 
     Raises
     ------
@@ -984,19 +1071,27 @@ def gp_localisation(
             "and choose a component of the complex conditioned mean.",
         )
         complex_valued[label] = is_complex
+    _require_component_applies(labels, complex_valued, component)
     thetas, kept = _stored_thetas(tree, problem, thin)
     chains, draws = thetas.shape[0], thetas.shape[1]
     grid = None if at is None else np.asarray(at, dtype=float)
-    size = {
-        label: (problem.datasets[label].observed.n_samples if grid is None else int(grid.shape[0]))
+    # On the data's own grid, the container's shape; on an explicit one, a list.
+    size: dict[str, tuple[int, ...]] = {
+        label: (
+            np.shape(problem.datasets[label].observed.values)
+            if grid is None
+            else (int(grid.shape[0]),)
+        )
         for label in labels
     }
     variables: dict[str, np.ndarray] = {}
     for label in labels:
         variables[f"{label}_mean"] = np.full(
-            (chains, draws, size[label]), np.nan, dtype=complex if complex_valued[label] else float
+            (chains, draws, *size[label]),
+            np.nan,
+            dtype=complex if complex_valued[label] else float,
         )
-        variables[f"{label}_variance"] = np.full((chains, draws, size[label]), np.nan, dtype=float)
+        variables[f"{label}_variance"] = np.full((chains, draws, *size[label]), np.nan, dtype=float)
     for chain in range(chains):
         for draw in range(draws):
             simulation = problem.simulate(thetas[chain, draw])
@@ -1017,10 +1112,10 @@ def gp_localisation(
                 )
                 variables[f"{label}_mean"][chain, draw] = np.asarray(
                     conditional.mean, dtype=complex if complex_valued[label] else float
-                ).ravel()
+                ).reshape(size[label])
                 variables[f"{label}_variance"][chain, draw] = np.asarray(
                     conditional.variance, dtype=float
-                ).ravel()
+                ).reshape(size[label])
     for label in labels:
         if complex_valued[label]:
             variables[f"{label}_mean"] = _component_of(variables[f"{label}_mean"], component)
@@ -1054,6 +1149,7 @@ def gp_localisation(
                 "The conditioned GP mean is signed and localises where the model is deficient; "
                 "it does not say why. See ampere.results.gp_localisation_caveat()."
             ),
+            **_uncomponented_attrs(labels, complex_valued, component),
             **extra_attrs,
         },
         variable_attrs,
@@ -1138,11 +1234,9 @@ def add_pointwise_log_likelihood(
     groups = _requested_groups(problem, labels)
     thetas, kept = _stored_thetas(tree, problem, thin)
     chains, draws = thetas.shape[0], thetas.shape[1]
+    shapes = {label: np.shape(problem.datasets[label].observed.values) for label in labels}
     variables = {
-        label: np.full(
-            (chains, draws, problem.datasets[label].observed.n_samples), np.nan, dtype=float
-        )
-        for label in labels
+        label: np.full((chains, draws, *shapes[label]), np.nan, dtype=float) for label in labels
     }
     for chain in range(chains):
         for draw in range(draws):
@@ -1163,7 +1257,7 @@ def add_pointwise_log_likelihood(
                 split = dataset.route(routed.get(label, {}))
                 variables[label][chain, draw] = _pointwise_of(
                     dataset, predicted, split.get(LIKELIHOOD_COMPONENT)
-                )
+                ).reshape(shapes[label])
             for group in groups:
                 rotated = _joint_pointwise_of(problem, group, simulation.predicted, routed)
                 for member, column in rotated.items():
@@ -1386,8 +1480,9 @@ def _require_same_problem(tree: Any, problem: FittingProblem) -> None:
     Recomputing a residual against a different model would produce a group that
     is wrong in a way nothing downstream could detect — the coordinates would
     line up and the numbers would be meaningless. ``ampere_problem_hash``
-    covers the models, the data, the instruments and the likelihoods, which is
-    exactly the set a derived group depends on.
+    covers the models, the data, the instruments and the likelihoods, but not
+    the inside of a joint noise group, which is compared with the run's own
+    record where it has one (**W8.27**).
     """
     stored = getattr(tree, "attrs", {}).get(f"{ATTR_PREFIX}problem_hash")
     if stored is None:
@@ -1403,6 +1498,12 @@ def _require_same_problem(tree: Any, problem: FittingProblem) -> None:
             f"problem given hashes to {current!r}. The residual and localisation groups are "
             f"derived by re-running the forward model at the stored draws, so the problem has "
             f"to be the one the draws came from."
+        )
+    mismatch = joint_noise_mismatch(tree.attrs, problem)
+    if mismatch is not None:
+        raise ResultsError(
+            f"this run was over a different problem: {mismatch}. The problem hashes do not see "
+            f"inside a joint noise group, so compose the problem with the group the run used."
         )
 
 
@@ -1615,6 +1716,14 @@ def _attach(
     dims — bypassing arviz's assumption that every variable named in the
     ``group`` dict above carries the group's own leading ``(chain, draw)``.
     """
+    taken = {*(extra_variables or {}), *coords, *(dim for names in dims.values() for dim in names)}
+    clashes = sorted(set(variables) & taken)
+    if clashes:
+        raise ResultsError(
+            f"the {group!r} group cannot hold {clashes}: each is also the name of another "
+            f"dataset's axis or coordinate in this group, so one would replace the other. "
+            f"Rename the dataset, or ask for them in separate calls."
+        )
     arviz = _require_arviz()
     resolved = dict(coords)
     resolved[DRAW_DIM] = kept

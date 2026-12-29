@@ -1393,14 +1393,19 @@ class Model(Parameterised, abc.ABC):
         A native base class declares ``DIFFERENTIABLE = True``, which a model
         holding a :class:`~ampere.core.ForeignFunction` without a ``jacobian=``
         cannot honour, so assigning one sets the flag to ``False`` on the
-        instance and the gradient engines refuse the model by name. The flag is
-        still the author's: a later ``self.DIFFERENTIABLE = ...`` stands, for a
-        routine whose arguments are all held fixed. **Direct attributes only**:
-        a function inside a list, a mapping or a helper object is not seen, and
-        a model holding one that way states the flag itself.
+        instance and the gradient engines refuse the model by name. This is the
+        early answer, for direct attributes. The binding one is taken when a
+        problem is composed, by a walk over everything each piece holds
+        (:func:`~ampere.core.foreign.underivable_functions`, W8.20), and setting
+        the flag back by hand does not overrule it: a routine whose arguments are
+        all held fixed is declared ``fixed_arguments=True``.
         """
         super().__setattr__(name, value)
-        if isinstance(value, ForeignFunction) and value.gradient == "none":
+        if (
+            isinstance(value, ForeignFunction)
+            and value.gradient == "none"
+            and not value.fixed_arguments
+        ):
             super().__setattr__("DIFFERENTIABLE", False)
 
     @abc.abstractmethod
@@ -1696,9 +1701,8 @@ class PortableModel(Model):
     OPS: ClassVar[ArrayOps] = NumpyOps()
     #: The foreign-function class of this backend (W8.0), so that a portable
     #: model wraps a host callable once, as ``self.FOREIGN(fn, [...])``, and its
-    #: twins cross to the host their own way. Held as a direct attribute, one
-    #: with no Jacobian makes the model non-differentiable; held any other way,
-    #: the model must say ``self.DIFFERENTIABLE = False`` itself.
+    #: twins cross to the host their own way. One with no Jacobian makes the
+    #: model non-differentiable, however the model holds it (W8.20).
     FOREIGN: ClassVar[type[ForeignFunction]] = ForeignFunction
 
     def __init__(self, wavelength: Any, *, channels: str | Sequence[str] = "default") -> None:

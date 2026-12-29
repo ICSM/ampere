@@ -62,7 +62,8 @@ installed:
     $ pixi install -e dev
 
 That is the daily-use environment: Python 3.13, ampere as an editable
-install, the developer tooling, and the ``zeus`` and ``extinction`` extras.
+install, the developer tooling, and the ``zeus``, ``extinction`` and
+``specutils`` extras.
 Then run anything through ``pixi run``:
 
 .. code-block:: console
@@ -160,6 +161,11 @@ Extras
    * - ``extinction``
      - dust_extinction
      - Legacy ``ampere.models.extinctionModels.F99Extinction``
+
+   * - ``specutils``
+     - specutils
+     - :func:`~ampere.spectroscopy.from_specutils`, a spectrum in any format
+       specutils reads (:ref:`photometry-spectra-specutils`)
 
    * - ``dev``
      - pytest, pytest-cov, pytest-benchmark, pytest-xdist, coverage, ruff,

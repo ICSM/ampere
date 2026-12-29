@@ -7,6 +7,68 @@ can do with each release, not which pull requests made it.
 Unreleased
 ----------
 
+* **One call covers a joint fit of visibilities and real data.**
+  ``add_residuals``, ``add_posterior_predictive``, ``add_predictions`` and
+  ``gp_localisation`` now apply ``component=`` to the complex datasets and store
+  the real ones beside them, and the plots and diagnostics read both under the
+  same ``component=`` once you name the datasets with ``datasets=``. Results over
+  one kind of data are unchanged.
+* **Derived results work on images.** A masked pixel no longer makes an image
+  impossible to evaluate (``log_likelihood`` raised a schema error), and
+  ``add_residuals``, ``add_posterior_predictive``, ``gp_localisation`` and
+  ``add_pointwise_log_likelihood`` now store their values on the image's own
+  two axes (the first three raised, and the last stored a flat row without
+  coordinates). The one-dimensional plots and diagnostics still do not draw an
+  image, and now say how to draw one from the stored group. A pointwise group
+  written for an image before this change is flat: it still loads, but
+  ``arviz.compare`` cannot set it beside one written after it until
+  ``add_pointwise_log_likelihood`` is re-run on the old tree.
+* **``read_uvtable`` and CASA's padded exports.** ``exportuvfits(padwithflags=True)``
+  writes some rows twice, the first time at the wrong ``(u, v)``; in a file read as
+  CASA's the first of the two is now masked, with a warning. Where the values cannot
+  show whether a row is the copy (a noiseless or constant-valued file) the file is
+  refused, and ``padding_copy="keep"`` or ``"mask"`` decides. An unconfirmed ``.npz``
+  wavelength beyond 0.1 m, ``Re``/``Im`` that disagree with ``V``, a ``flag`` or ``mask``
+  array that would have masked data, and a header line of bare units that differs
+  from the units applied are now warned about instead of passed over silently.
+* **A run records its joint noise groups.** ``ampere_joint_noise`` names each
+  group's members, kernel, solver, whether the solver is exact, and its
+  settings, so an evidence computed with an approximate solver in a group is
+  now marked and warned about, as a dataset's is; a run written before this
+  draws a warning that its group's solver was never recorded. A group's solver
+  whose settings have no JSON form is now refused, as a dataset's already was.
+  **Known issue, not yet fixed:** what is inside a group (kernel, solver,
+  coupling, members) is in no hash, so the trained-artefact cache cannot tell
+  two problems apart that differ only there; see the warning under *Caching a
+  trained posterior* on the SBI page.
+* **A problem with another group is no longer taken for the run's.** The
+  predictive check, the evidence and derived-group functions and
+  ``append_training_set`` compare the recorded group and refuse a difference.
+  The hashes still do not see inside a group: its kernel (a sum against a
+  product included), coupling class, solver, settings, member datasets and
+  channel order move neither ``ampere_problem_hash`` nor the trained-artefact
+  cache key, so the cache can still serve a network trained under another.
+* **Spectra in any format specutils reads.**
+  :func:`~ampere.spectroscopy.from_specutils` turns a specutils ``Spectrum`` (or
+  ``Spectrum1D``) into ampere's, the axis in micron and the mask and uncertainty
+  carried, behind the new ``specutils`` extra. See
+  :ref:`photometry-spectra-specutils`.
+* **Corrected: a wrong covariance in 1.0.0b1 and 1.0.0b2.** It is that of
+  ``optimise(method="map")`` with ``QuasisepGP``. On torch the Hessian lacked
+  every second-derivative term through the solver, silently and at every
+  signal-to-noise ratio: the covariance was refused as "a saddle" where there was
+  none, or could be returned wrong. On jax, with ``QuasisepGP`` as it comes on a
+  CPU, the call raised ``NotImplementedError`` after the fit. Discard any such covariance, and
+  an ensemble start drawn from it. The modes were right, and values and gradients
+  are unchanged, so fits with NUTS or an ensemble sampler, and VI with any guide
+  but ``"laplace"``, are unaffected. The covariance now comes from differences of
+  the gradient, with one :class:`~ampere.inference.HessianFallbackWarning` per fit
+  that says how well they agree, and the result's ``message`` records it
+  (:doc:`optimisers`). A second derivative through the torch solver now
+  raises an error naming it, so ``VIEngine(guide="laplace")`` and
+  ``optimise(method="vi")``, which had the same fault, refuse ``QuasisepGP`` on
+  torch; on jax, where they raised already, the error now names the solver and
+  the alternatives.
 * **The PHOENIX example's emulator was retrained and its flux constant
   corrected.** ``examples/phoenix_star`` and ``examples/star_disc`` now give
   :math:`F_\nu` ten times fainter than before (the old conversion constant was
@@ -25,6 +87,42 @@ Unreleased
   difference is not finite, stops the run with an error naming the parameter,
   and one that leaves the routine's output bit-identical (float32 internals, a
   table) warns. See :doc:`advanced`.
+* **It is found wherever you hold it.** A ``ForeignFunction`` on an instrument
+  step, on a noise model or in a helper object is recorded with the run and
+  enters the hashes a cached artefact is keyed on, and one with no ``jacobian=``
+  makes NUTS and VI refuse the problem before they start, naming it. Where all
+  its arguments are held fixed, say ``fixed_arguments=True`` (a
+  ``ForeignModel`` works it out, on its own or as a part of another model); a call
+  that breaks the promise stops the run, one that cannot be checked (from a helper
+  you compiled yourself, from a function whose trace jax keeps, or from another
+  thread) is refused before it starts, and a
+  grid that keeps changing warns. ``VIEngine`` and ``BlackjaxEngine`` now check a
+  ``density=`` of yours at the reference values, as ``NUTSEngine`` did.
+  Setting ``DIFFERENTIABLE = True`` by hand no longer does. A place that AMPERE
+  could not look into is named in a warning when the problem is composed.
+* **Better slopes for your own routine.** A finite difference on a
+  ``ForeignModel`` now stays inside the parameter's prior, so a table valid
+  only there no longer stops a NUTS run at its edge.
+  ``jacobian="central-difference"`` and :class:`~ampere.core.RelativeStep` are
+  new options, and :func:`~ampere.core.check_jacobian` says, before a fit,
+  whether a step or a Jacobian of yours can be trusted. A slope that you know to
+  be approximate, such as a fitted one, is declared
+  ``approximate_jacobian=True``: NUTS corrects for it, and VI,
+  ``optimise(method="map")`` and ``BlackjaxEngine``, which cannot, warn
+  (:class:`~ampere.inference.ApproximateJacobianWarning`). ``optimise`` also
+  says when a foreign function forced its covariance onto finite differences
+  (:class:`~ampere.inference.HessianFallbackWarning`). Using any of the new
+  options on an existing function changes the problem's hash, so what was cached
+  for it is computed again. See :doc:`advanced`.
+* **Your own routine's calls side by side.** ``executor=`` on ``ForeignModel`` and
+  ``ForeignFunction`` makes the calls of a finite difference, and the parameter
+  sets of a batched density, on a pool of processes or threads, with the same
+  numbers to the last bit (under jax, on POSIX). It is off by default, and a run
+  records the executor's class, which is in no hash. **A Fortran or C routine that is
+  not thread-safe gives wrong numbers and no error under threads**, so use
+  :class:`~ampere.core.ProcessExecutor` unless you know that yours is. A worker
+  that dies or runs out of time stops the run
+  (:class:`~ampere.core.ForeignCallLostError`). See :doc:`advanced`.
 * **Photometry has a front door,** ``ampere.photometry``.
   :func:`~ampere.photometry.read_photometry` reads a table of fluxes (CSV,
   VOTable or astropy ``Table``), or VizieR's photometry for a target, into a
@@ -49,6 +147,12 @@ Unreleased
   from 1252.41 to 1244.84 micron, ATCA 9 mm from 8912.16 to 8873.58, LABOCA from
   872.03 to 869.78. Predicted fluxes are unchanged: the pivot is where a point is
   labelled and plotted.
+* **A missing dependency can name its own install command.**
+  :class:`~ampere.core.OptionalDependencyError` takes an optional
+  ``install_command=``, kept as an attribute, in place of
+  ``pip install <package>``; no existing message changes. Its ``args`` are
+  now the constructor's arguments rather than the message, and the exception
+  survives pickling and copying.
 * **The at-a-bound check measures a logarithmic box in its logarithm.**
   :func:`~ampere.inference.saturated_bounds` no longer reports a well-measured
   value low in a positive box spanning a decade or more (a ``loguniform``
@@ -71,6 +175,16 @@ Unreleased
   no longer drops a predictive check already stored in that group.
   :meth:`~ampere.inference.SBIEngine.calibrate` runs the check on the run given
   by ``attach_to`` unless ``predictive=False``.
+* **The predictive check says what its excess should be.**
+  :class:`~ampere.results.PredictiveCheck` gains ``excess_expected``, what an exact
+  Gaussian posterior under a flat prior averages with your numbers of parameters and
+  draws, and
+  ``excess_tail``, the fraction of such posteriors whose excess is at least yours.
+  Neither is a verdict: a narrow prior, free noise parameters (a Gaussian process's
+  included) or a non-Gaussian posterior can make the tail small too, and :doc:`sbi`
+  gives the measured rates. ``excess_note`` names what is known to spoil the
+  comparison, and what makes it inapplicable: a latent Gaussian process or a
+  population.
 * **Models can be compared across runs of the same data.**
   :func:`~ampere.results.evidence_table` gives evidences, Bayes factors and model
   probabilities with their errors; :func:`~ampere.results.bridge_evidence`
@@ -79,6 +193,14 @@ Unreleased
   wider model's run alone; and :func:`~ampere.results.average_predictives`
   averages predictions over the models. The new page :doc:`compare` says when to
   trust each.
+* **"Is this component needed?" from one run.**
+  :func:`~ampere.results.savage_dickey` now takes a value on the edge of its
+  prior, such as an amplitude of zero under a half-normal, where it used to refuse.
+  It refuses a prior whose density at the edge is zero or unbounded. A bounded
+  parameter given a bijection that is finite at the edge (``Identity``) was not
+  refused before: it got an answer about 0.8 too low in ln BF, with a warning, and is
+  now right. It remains a check on the two evidences; see
+  :ref:`compare-savage-dickey-edge`.
 
 * **A covariance you already have.** ``FixedCovarianceNoise(matrix)`` takes a
   given covariance over a dataset's samples, full or block-diagonal, as its

@@ -438,6 +438,88 @@ and systematic columns; the calibration offset column is not read, so put a
 The line-spread function is not in the file either, and the high-resolution
 products are not read.
 
+.. _photometry-spectra-specutils:
+
+Any other format: through specutils
+-----------------------------------
+
+`specutils <https://specutils.readthedocs.io>`_ already reads most
+one-dimensional formats: SDSS, the ESO Science Data Products, HST STIS and COS,
+generic FITS tables and ASCII. :func:`~ampere.spectroscopy.from_specutils` turns
+what it read into a :class:`~ampere.core.Spectrum`, so ampere needs no reader of
+its own for each. specutils is optional:
+
+.. code-block:: console
+
+    $ pip install "ampere-astro[specutils]"
+
+The file here is the test suite's SDSS spectrum (plate 266, MJD 51602, fibre 1;
+``tests/data/README.md`` has its provenance)::
+
+    import astropy.units as u
+    from specutils import Spectrum      # Spectrum1D before specutils 2
+    from ampere.spectroscopy import from_specutils
+
+    loaded = Spectrum.read("tests/data/spec-0266-51602-0001.fits")
+    spectrum = from_specutils(loaded.with_flux_unit(u.Jy))
+
+The spectral axis comes out in micron whatever it went in as (a wavelength,
+frequency, wavenumber or photon energy, or a velocity with its rest value and
+convention). The flux keeps the unit it has. An SDSS spectrum is a flux per unit
+*wavelength*, while ampere's models emit Jy, and a problem that mixes the two is
+refused when it is composed; specutils' ``with_flux_unit``, as above, converts
+flux and uncertainty together. Inverse variances, variances and standard
+deviations all become standard deviations. The input's mask is kept, and a
+sample with no usable error (SDSS's ``ivar = 0``) is masked rather than given an
+infinite one. ``spectrum.meta`` counts what was masked and dropped;
+:func:`~ampere.spectroscopy.from_specutils` states the rules and the refusals.
+
+From there the spectrum goes into a problem like any other::
+
+    import numpy as np
+    import scipy.stats as st
+
+    from ampere.backends.reference import PowerLaw
+    from ampere.core import Dataset, FittingProblem, IndependentNoise, Instrument, Likelihood
+    from ampere.spectroscopy import GaussianFamily, Resample
+
+    model = PowerLaw(
+        np.geomspace(0.35, 1.0, 2000),
+        norm=st.loguniform(1e-6, 1e-2),
+        index=st.uniform(-4.0, 8.0),
+        reference_wavelength=0.6,
+    )
+    instrument = Instrument([Resample(spectrum.spectral_axis.values)])
+    likelihood = Likelihood(GaussianFamily(), IndependentNoise())
+    problem = FittingProblem(model, {"sdss": Dataset(spectrum, instrument, likelihood)})
+
+Choose the line-spread function
+(:class:`~ampere.backends.reference.LSFConvolution`) and the noise model for your
+science; the adapter carries no line-spread function over.
+
+.. _photometry-spectra-native-pixels:
+
+Fit the pixels that were observed
+---------------------------------
+
+A spectrum that has been resampled onto a new grid, or coadded from several
+exposures, has smoothed lines and noise that is correlated between neighbouring
+pixels, which a column of independent error bars does not say. Where you have
+the pixels as observed, fit those: give each epoch its own
+:class:`~ampere.core.Dataset`, with its own
+:class:`~ampere.backends.reference.Resample` onto that epoch's pixels and its own
+radial-velocity step, and let the model meet each one where it was measured.
+ampere ships no radial-velocity step yet, so that shift is a
+:class:`~ampere.core.Transformation` of your own (or part of your model). Data
+that only exist already resampled should carry their covariance, through
+:class:`~ampere.core.FixedCovarianceNoise` (:doc:`sed_composition`). Its matrix
+is *added* to the container's own error bars, so a spectrum fitted with its
+whole covariance must not carry the diagonal errors as well: build the
+``Spectrum`` without uncertainties, or keep only a further independent error on
+it. An SDSS
+``spec`` file is such a product, a coadd on a common logarithmic grid, and it
+publishes per-pixel inverse variances only.
+
 .. _photometry-spectra-reader:
 
 Reading a photometric table: the reader
@@ -648,7 +730,8 @@ See also
   backends.
 * :mod:`ampere.spectroscopy` — the front door's API page, and
   :func:`~ampere.spectroscopy.read_jwst`'s full statement of what it reads,
-  masks and refuses, and :func:`~ampere.spectroscopy.read_cassis`'s.
+  masks and refuses, :func:`~ampere.spectroscopy.read_cassis`'s and
+  :func:`~ampere.spectroscopy.from_specutils`'s.
 * :mod:`ampere.photometry` — the same for photometry: the reader, the filter
   library and every filter source in full.
 * :doc:`line_fluxes` — the same model compared with a table of integrated

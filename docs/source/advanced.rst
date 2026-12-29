@@ -171,22 +171,48 @@ Anything else is refused by name. Set ``fixed_grid=True`` on the output if it on
 You can declare one.
 ``jacobian="finite-difference"`` needs an explicit ``step=``, in each parameter's own unit (``{"temperature": 1e-3, "scale": 1e-5}``), and costs **one extra call per parameter per gradient**: a good trade for a millisecond routine with five parameters, and a bad one for a radiative-transfer code.
 If you have the derivatives, pass a function returning them by parameter name instead.
-The step is absolute, not a fraction of the value, and should be small beside the parameter's scale.
-A step that is too large biases the gradient and one that is too small drowns it in rounding, or in the routine's own convergence noise, so check it against a second step before trusting a NUTS run.
+A number is an absolute step, not a fraction of the value, and should be small beside the parameter's scale.
+A step that is too large biases the gradient and one that is too small drowns it in rounding, or in the routine's own convergence noise, so check it, as below, before trusting a NUTS run.
 A routine that works in float32 needs a larger step than you might expect: about 2e-5 of the parameter's own size is the smallest that is safe.
+
+There are two options for when a plain forward difference is not good enough:
+
+* ``jacobian="central-difference"`` steps both ways. It costs two calls per parameter instead of one, and its error falls with the square of the step: on the opacity routine below, with a step of 1e-4, it is wrong by 1.4e-7 where a forward difference is wrong by 4.9e-3.
+* :class:`~ampere.core.RelativeStep` makes the step a fraction of the value, for a parameter that ranges over decades. For ``sqrt(a)`` at ``a = 1e-8``, a step of 1e-4 gives a slope that is 98 per cent too small; ``RelativeStep(1e-4)`` is right to 3e-5. At zero a fraction of the value is no step at all, so give a ``smallest=`` if the parameter can pass through it. It can be given for one parameter among others: ``step={"temperature": 1e-3, "abundance": RelativeStep(1e-4)}``.
+
+**Check the slope before the fit.**
+:func:`~ampere.core.check_jacobian` takes the slope again with another step, or, if you wrote the Jacobian yourself, compares it with a central difference whose step you give:
+
+.. code-block:: python
+
+    from ampere.core import check_jacobian
+
+    print(check_jacobian(model, {"temperature": 60.0, "scale": 1.2}))
+
+It reports, by parameter, a slope that is zero, one that changes with the step, and a Jacobian that disagrees with the difference.
+Its verdict is on the largest disagreement of any output over the largest slope of any output, so it cannot see a slope that is badly wrong only in outputs that respond far less than the others: in a float32 routine where half the outputs responded 500 times less, theirs were up to 42 per cent wrong and the verdict was "ok, to 0.2 per cent".
+``worst_output`` on each of its ``slopes`` is the largest disagreement of a single output relative to its own slope, and the report mentions it when it is above the tolerance.
+A slope of zero is flagged although it can be right, at a minimum for instance; the message says whether the outputs responded.
+Try a few points, and some near the edges of the prior.
 
 **A step the routine cannot see.**
 Two faults stop the run, with an error naming the parameter, its value and the step: a step so small that adding it does not change the value (1e-5 on a value of 1e12), and a difference that is not finite although the routine's output is.
 A third gives a warning, once per parameter: the step left the whole output bit-identical, so the gradient there is exactly zero.
 That is right for a routine that is flat there, because it clips or saturates, and wrong for one that computes in float32, or reads a table or rounds its output, and never saw the step.
 If you were not expecting a flat routine, give a larger ``step=`` or a callable ``jacobian=`` before using the fit.
+A fourth is silent: a step that moves *some* of the outputs of such a routine and not the others gives a wrong slope and no warning, and only ``check_jacobian`` finds it.
 On jax the error arrives as a ``JaxRuntimeError`` with a long traceback inside it: the line that begins ``ForeignDerivativeError`` is the one to read.
 
-**The step can leave your prior.**
-A table valid on ``[0, 4]`` under a ``U(0, 4)`` prior is called at ``a + step``, so with ``step=1e-3`` a NUTS run stops with the table's own error once it reaches ``a = 3.9997``.
-A negative step differences backwards, which cures the upper bound and moves the problem to the lower one.
-Listing the exception in ``failures=`` keeps the run going, but the gradient is then NaN within one step of the bound, and the sampler tends to turn back before that last sliver.
-If you can, let the table reach one step further than the prior.
+**The step stays inside your prior.**
+A table valid on ``[0, 4]`` under a ``U(0, 4)`` prior can be differentiated up to its edges: where a ``ForeignModel``'s step would cross a bound of the parameter's prior, it is taken the other way.
+Which way depends on the parameter's value and on nothing else, so NUTS stays exact.
+At the value where a forward difference turns, its slope jumps by the step times the second derivative, twice the difference's own error: by 0.24 for ``a**3`` near 4 with a step of 1e-2.
+A central difference next to a bound stays second order, with twice the error it has away from one.
+A parameter that is derived, or whose hierarchical prior has bounds that move with its hyperparameters, has no fixed bounds to respect, also where you gave that prior a ``bijection=`` of your own.
+**An unbounded prior protects nothing**: if the routine is valid only on part of what the prior allows, as a table under a normal prior is, a step can leave its range. Give the parameter a prior that ends where the routine does.
+Nor has a bare ``ForeignFunction`` (``self.FOREIGN``, below), which does not know your priors: it is called at ``value + step``, and the routine's own error stops the run if that is outside its table.
+There, let the table reach one step further than the prior if you can.
+A negative step cures the upper bound and moves the problem to the lower one, and listing the exception in ``failures=`` keeps the run going with a gradient that is NaN within one step of the bound.
 
 **One foreign piece in a native model** is usually the better shape, because the native part then keeps its own exact gradient and only the routine's own arguments need a declared one.
 Inside a :class:`~ampere.core.PortableModel`, ``self.FOREIGN`` is the wrapper for whichever backend the model runs on:
@@ -207,16 +233,120 @@ Inside a :class:`~ampere.core.PortableModel`, ``self.FOREIGN`` is the wrapper fo
             return column(context) * self.opacity(grid, context) * planck(grid, context)
 
 The ``self.DIFFERENTIABLE`` line says that the model has a gradient when its routine does.
-If you forget it, assigning a routine with no ``jacobian=`` to the model already sets the flag to ``False``, so NUTS and VI still refuse the model by name.
-That works for a direct attribute only: for a routine inside a list or a helper object, on an instrument step or on a noise model, set the flag yourself.
-If all of the routine's arguments are held fixed no Jacobian is needed, and you can set the flag to ``True`` after assigning it.
+If you forget it nothing goes wrong: when the problem is composed, AMPERE looks for routines with no ``jacobian=`` in every model, instrument step and noise model and in the objects they hold, and NUTS and VI refuse the problem, naming the routine and where it is.
+
+**When the routine's arguments are all held fixed** no Jacobian is needed.
+A ``ForeignModel`` whose parameters are all fixed works that out for itself.
+If it is a part of another model, NUTS and VI also check that the outer model always passes it the same values, and stop, naming the argument, if it does not; emcee, dynesty and the other gradient-free engines do not need this and do not check it.
+They can only check a call that your model makes directly.
+NUTS and VI refuse the problem, when you build the engine, if they find the routine called in one of these ways:
+
+* from a helper that you compiled yourself with ``jax.jit``: leave it uncompiled, since AMPERE compiles the whole density;
+* on jax, from a function whose trace jax keeps although you compiled nothing, which is one wrapped in ``jax.checkpoint``, the body of a ``lax.scan`` or a branch of a ``lax.cond``, if you store it or define it at module level: write it as a lambda or a function inside ``_flux``;
+* from another thread: call it on the thread that runs your model;
+* by another fit that is running in another thread while you build the engine: build the engine first.
+
+Or wrap the routine with ``fixed_arguments=True`` as below, which works in all of them.
+If you use a compiled helper in an instrument step, the order of the fits matters as well: NUTS after emcee may be refused where NUTS before emcee runs.
+
+This is found at the problem's reference values only.
+A call of that kind that is made only elsewhere in the parameter space is not found, and its gradient would be wrong without an error; a stored ``lax.cond`` branch that is not taken at the reference values is enough for that.
+A call in another process is not found either: AMPERE warns that the routine was not called.
+
+If you apply one routine to several constants, use ``vmap`` over them; ``lax.scan``, ``lax.map`` and a Python ``if`` that reorders the calls are refused.
+Anywhere else, say so where you wrap the routine::
+
+    self.opacity = self.FOREIGN(grain_opacity, ["log_size"], fixed_arguments=True)
+
+AMPERE checks it as the fit runs: a call with other arguments than the first one's stops the run, naming the argument.
+For a second fit at another fixed value, wrap the routine again.
+
+.. warning::
+
+   ``fixed_arguments=True`` says nothing about the *grid*.
+   If your code shifts the grid by a fitted parameter, such as a redshift, and cuts it from the graph on the way (``detach``, ``stop_gradient``, or a copy into numpy), the gradient of that parameter is wrong and no error says so.
+   AMPERE warns once when such a routine has been called on more than 64 different grids.
+   Pass the parameter to the routine as an argument, with a ``jacobian=``, and shift the grid inside it.
 
 ``examples/foreign_opacity/`` is that model in full: a grain-size quadrature with a Fortran calling convention, its ``ctypes`` wrapper, one-line twins on both backends and a NUTS fit.
+
+**A fitted slope.**
+A callable ``jacobian=`` need not be the routine's own derivative.
+You can tabulate the routine beforehand, fit something smooth, and return the *fit's* derivative, while the routine itself still supplies every value:
+
+.. literalinclude:: ../../examples/foreign_opacity/surrogate.py
+   :language: python
+   :pyobject: fitted_slope
+
+.. code-block:: python
+
+    problem = build_problem("jax", jacobian=fitted_slope(GRID), approximate_jacobian=True)
+    run = NUTSEngine(problem).run(draws=500, warmup=500, initial=optimise(problem, method="scipy"))
+
+``python -m examples.foreign_opacity.surrogate jax`` runs this example in full. Its slope is about five per cent wrong at the answer, and its posterior agrees with emcee's.
+Change ``version=`` when you refit, because the hash of the function's source cannot see the fit's numbers.
+
+NUTS accepts or refuses each step on the density itself, so a poor slope costs calls and does not move the answer.
+**That holds on two conditions**: the routine is deterministic, and the fit is frozen before the first kept draw.
+Variational inference, ``optimise(method="map")`` and :class:`~ampere.inference.BlackjaxEngine` have no such step and inherit the slope's error.
+``approximate_jacobian=True`` tells AMPERE that the slope is not exact, and those engines then warn, naming the routine.
+Declaring it, like changing the step or its rule, changes the problem's hash: anything cached for the problem before is not found again, and is computed anew.
+
+We measured fitted slopes with numpyro's NUTS:
+
+* *The answer stays right.* At eight arguments the largest shift of a posterior mean was 0.011 standard deviations; a deliberately wrong target, for comparison, moved it by 0.85.
+* *It can pay.* At three arguments it took 13 calls of the routine per effective sample, against 52 for forward differences; with 24 native parameters beside them, 118 against 472. Both posteriors were nearly Gaussian.
+* *A wrong slope caps the acceptance rate, however small the step.* The cap was 1.00 at three arguments, 0.91 at eight, and 0.74 on an optical-depth degeneracy. Where it is below the sampler's target, the step size collapses. On that degeneracy a fitted slope took 138,000 calls per effective sample, against 4,230 for forward differences and 146 for emcee; on a sharp moving edge, 576,000 against 318 and 89.
+* *Raising the target makes it worse.* A ``target_accept_prob`` of 0.95, the usual answer to divergences, collapsed six of seven runs at eight arguments.
+
+**Use emcee, started from the optimiser's mode, instead** when the whole model is the routine and the posterior is curved, bounded or multimodal, or has about eight arguments.
+We have not measured pyro or the torch backend, AMPERE's default diagonal mass matrix, noisy routines, or a few foreign arguments among many native parameters with a *curved* posterior.
 
 **What it costs.** Every evaluation leaves the compiled computation.
 On a GPU the arguments are copied to the host, the device waits, and the result is copied back, so a foreign model is worth placing there (``device="cuda"``) only when something else in the likelihood, a large Gaussian process say, is what the GPU is for.
 On the CPU it is the routine's own running time that matters.
 A batched density hands the whole stack of parameter vectors over in one crossing and loops over your routine there; pass ``vectorised=True`` if the routine takes the stack itself, in which case every value arrives with a leading axis, of length one for a single evaluation, and the result must have one too.
+
+**Several calls at once.**
+You can have the calls of a finite difference, and the parameter sets of a batched density, made side by side by a pool of workers.
+Before you do, find out whether your routine is safe to run twice at the same time.
+
+.. warning::
+
+   **Threads can give wrong numbers with no error.**
+   :mod:`ctypes` releases Python's interpreter lock while a compiled routine runs, so a pool of threads really does run it several times at once, in the same memory.
+   A routine that keeps anything there (a Fortran ``COMMON`` block, a ``SAVE`` variable or one given a value where it is declared, a C ``static``, a scratch file with a fixed name) then mixes one call's numbers with another's.
+   Nothing can detect this, and the fit goes on with wrong values and slopes.
+   **If you do not know that the routine is thread-safe, use processes**: each has a memory of its own.
+   A scratch file with a fixed name is shared by processes too.
+   A routine that hands back its own buffer, the same memory at every call, is right in series and wrong under threads for the same reason.
+
+.. code-block:: python
+
+    from ampere.core import ProcessExecutor
+
+    if __name__ == "__main__":
+        with ProcessExecutor(8) as pool:
+            model = ForeignModel(
+                my_flux, output=..., parameters=[...],
+                jacobian="finite-difference", step={"temperature": 1e-3, "scale": 1e-5},
+                executor=pool,
+            )
+            ...                                    # compose the problem and run it in here
+
+The numbers are those of the calls made one after another, to the last bit (on jax with processes this needs a POSIX system if the routine computes with numbers below 1e-308, and AMPERE warns where it cannot promise it).
+For a routine that takes 0.1 s, with eight parameters, the density and its gradient took 0.90 s in series and 0.21 s with eight workers (1.71 s and 0.31 s for central differences), alike on the three backends.
+It pays for a routine that takes tens of milliseconds or more, because handing a call to a process costs a fraction of a millisecond.
+
+* **Processes need to import your routine**, so define it, a ``jacobian=`` function and the exceptions in ``failures=`` at the top level of a module, not in a notebook or as a lambda. In a script, keep the work under ``if __name__ == "__main__":``, as above. The function is sent afresh for each gradient, so let it read a large table from its module rather than carry it.
+* **A call that is lost stops the run.** If a worker dies, or passes the ``timeout=`` of the executor, you get a :class:`~ampere.core.ForeignCallLostError` naming the routine and the arguments, also where ``failures=`` lists every exception: a slope with that point missing would be wrong. An exception of the routine's own does what it does without a pool.
+* **A single call is made directly**, without the pool, so its ``timeout=`` does not apply and a crash is a crash of your run. That is every evaluation by emcee, and a forward difference of a routine with one scalar argument.
+* **A routine that calls another wrapped routine.** If the inner one has no ``jacobian=`` (a ``ForeignModel`` whose parameters are all fixed, say), NUTS and VI must check that it is always called with the same values, and cannot do so inside a pool. They refuse the problem, naming both, even if nothing varies. An inner one declared ``fixed_arguments=True`` is refused with any engine. Take the executor off, or call the inner routine itself, unwrapped, and make whatever varies in it an argument of the outer one that has a slope. Without an executor AMPERE does make this check, except on jax once the density is compiled, which is how NUTS and VI run it: there a value that you cut from the graph loses its slope and no error says so.
+* **The executor stays in its own process.** If you also give ``simulate_many`` a :class:`~ampere.core.ProcessExecutor`, or fork, or copy the wrapped routine with ``pickle``, ``copy.copy`` or ``copy.deepcopy``, the copies make their calls one after another, and AMPERE warns once.
+* **Interrupting a run** with Ctrl-C does not stop the calls that are under way. With processes you get the prompt back at once, but the workers finish those calls and the next gradient waits behind them; with threads the interrupt arrives only when they end.
+* **A pool of your own** from :mod:`concurrent.futures` works too. On jax, start its workers before the fit: one that starts during a compiled call goes on treating numbers below 1e-308 as zero in whatever else it does. AMPERE's own executors leave no such worker behind.
+* **It is recorded, and is not part of the run's identity.** A run says which class of executor each routine had (``executor``, and ``executor_workers`` where you gave AMPERE's own a ``max_workers=``, beside the routine in ``ampere_foreign_callables``; a routine without one has neither), so you can tell later which results were made under threads. No hash includes it: runs with and without a pool compare equal, and nothing cached is lost.
+* ``vectorised=True`` and ``executor=`` together are refused, since a vectorised routine is given all the rows in one call.
 
 **When it fails.** List the exceptions that mean "this point cannot be computed" in ``failures=``: they score as ``-inf``. Any other exception stops the run, because it is probably a bug.
 A routine that returns NaN or infinity without raising is treated as having failed at that point too. If only the stepped point of a finite difference fails, the density there stands and the gradient is NaN.
@@ -224,10 +354,13 @@ A routine that returns NaN or infinity without raising is treated as having fail
 **What the run records.** The routine's qualified name and a hash of its Python source, in ``ampere_foreign_callables``, and both enter the model hash a cached artefact is keyed on.
 A hash of a wrapper cannot see the compiled library behind it, so say which version it is with ``version=``.
 
-**This covers a routine held by the model itself**, as ``self.opacity`` is above, or in a list or dictionary the model holds.
-A routine inside an instrument step, a noise model or a helper object is *not* recorded: swapping it changes the fit and no hash, and ``version=`` does not help there.
-Hold the routine on the model.
-On a step or a noise model, where you cannot, register a number that you change with the routine, ``self.register_buffer("routine_version", 2.0)``, which the hashes do include.
+**It is found wherever you hold it**: on a model, an instrument step or a noise model, in a list or a dictionary, or in a helper object any of them holds.
+The record says where, as ``instrument.gain.helper.routine`` under the dataset's label.
+What is *not* found is a ``ForeignFunction`` that you build afresh inside a method, keep in a dictionary or an object at the top of a module (``ROUTINES["grain"]``) or in a ``pandas`` table, reach through another module's function, get from a mapping that makes its values on request, or attach to an array or a tensor, and a routine that you call without wrapping it.
+Swapping one of those changes the fit and no hash, and ``version=`` does not help there.
+When you compose the problem AMPERE warns, naming the place, about an object that it cannot look into, about a dictionary whose keys are objects of your own class (it then cannot record which key goes with which routine), and about a routine that belongs to another piece and is reached only through an object that points back to this one, such as a project that lists all your steps.
+It cannot warn about the cases in the list above, because nothing shows it that something was missed.
+Hold the wrapped routine on the piece that calls it, wrapped once for each place that uses it; if you cannot, register a number that you change with the routine, ``self.register_buffer("routine_version", 2.0)``, which the hashes do include.
 
 
 Very slow models

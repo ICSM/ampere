@@ -635,6 +635,29 @@ precomputed here against the live container and stored alongside them. §8 is
 where a plot resolves `coordinate=`/`component=` against what is stored
 here.)*
 
+*(**Amended W8.33**, ruled by Peter 2026-12-25: `component=` is applied to the
+complex datasets of a call, and the real ones are stored as they are, so one
+call covers a joint fit of visibilities and a real dataset. This holds for
+`add_posterior_predictive`, `add_residuals`, `add_predictions` and
+`gp_localisation` (which names `<label>_<component>_mean` and `_variance` for
+a complex dataset and `<label>_mean` and `_variance` for a real one). Refused:
+a complex dataset with no `component=`; a `component=` when the call holds no
+complex dataset; a call where a complex dataset's
+`<label>_<component>` is the label of a real dataset in it, since one variable
+would replace the other (two complex datasets whose names chain, `a` and
+`a_abs`, are both kept, in either order); and a call where a dataset's stored
+name is also another's axis or coordinate variable, such as `vis_index` beside
+a visibility dataset `vis`. A group made by a call holding both kinds, with
+`component=`, carries the attribute `ampere_uncomponented_datasets`, a JSON list
+of the real labels it holds bare. A reader takes each of those names as its own
+label, even one ending in `_real` or another view's suffix, and reads it without
+`component=`; `ampere.results.derived.base_label` takes the list as `real=`.
+`ampere.results.uncomponented_datasets(group)` returns the list.
+`average_predictives` carries the attribute onto the group it returns, and
+refuses runs whose groups differ in that list or in a variable's dimensions. A group
+over one kind has no such attribute and is as before, so no existing
+single-kind result changes. No schema bump.)*
+
 *(**Added W3.6**, 2026-09-09: a fourth group joins the three, on the same
 terms. `diagnostics.md` §11's family D — posterior calibration — writes
 `calibration`, and it is not stored by default for the reason none of these
@@ -672,6 +695,25 @@ posterior far too wide in one parameter usually passes (`diagnostics.md` §11).
 `predictive_excess`, `mean(D_obs) - min(D_obs)` over the draws, is reported for
 that case without a verdict, to be compared with
 `ampere_predictive_free_parameters`.)*
+
+*(**Added W8.25**: `predictive_excess_tail` over `predictive_dataset`, the
+fraction of simulated exact Gaussian posteriors, with a flat prior and the same
+numbers of free parameters and draws, whose excess is at least the observed one.
+It is given for `total`, and for a dataset's entry when it is the only one; NaN
+otherwise. Attributes: `ampere_predictive_excess_expected` (the mean of that
+reference), `ampere_predictive_effective_draws` (what the draws used are worth
+for a mean, from the whole run's stored discrepancies) and
+`ampere_predictive_excess_note`, empty or up to three parts joined by `; `:
+`inapplicable: ...` naming the latent Gaussian process, population or hierarchical
+prior that makes the count of free parameters the wrong one, with the tail and the
+expected value then NaN; `withheld: ...` for fewer than 100 usable draws or 20
+effective ones, with the tail NaN; and `caution: ...` for free noise parameters, a
+prior less than 10 times as wide as the posterior, or correlated draws, with the
+tail given. Not a verdict, and
+`predictive_verdict` does not depend on it: an informative prior, free
+noise parameters or a non-Gaussian posterior can make the tail small as well (`diagnostics.md` §11 has the
+measured rates). The reference is simulated from a fixed seed and touches none of
+the problem's streams. No schema bump: the variable list is open.)*
 
 *(**Added W3.4**, 2026-09-09: a fifth reserved group, `marginals`, and it is
 the one that does **not** follow the rule above — a TMNRE run stores it by
@@ -750,14 +792,35 @@ called. The rules a reader can rely on:
   `attach_evidence`, and an `Evidence` from `bridge_evidence` or
   `SavageDickey.evidence` (`Evidence.approximate_solvers` carries it), and those
   two functions warn when they compute on such a run; an `Evidence` constructed
-  by hand is not. The solver of a
-  `JointGaussianProcessNoise` is in no attribute of a run, so it is not marked
-  either.
+  by hand is not. A joint noise group's solver is read the same way from
+  `ampere_joint_noise` (§9), and is named under the group's label.
 - `bridge_evidence(run, problem)` needs `posterior`, `sample_stats.log_prior` and
   `sample_stats.log_likelihood`, the problem (by `ampere_problem_hash`) and
   `ampere_approximation == "none"`. `savage_dickey(run, problem, narrow)` needs
   `posterior`, the same two conditions, and a narrower problem over the same data
   whose likelihood and prior match the wider one's at the fixed values.
+- *(**Added W8.24**, 2026-12-29)* **A fixed value on the edge of its prior's
+  support** (or within four representable numbers of it) is accepted by
+  `savage_dickey` only under these further conditions, and each failure is refused
+  by name:
+  - the prior's density at the edge is finite and positive, and equals its limit
+    from inside. A density that is zero, unbounded or different at the edge itself
+    is refused;
+  - the wider model's likelihood is continuous at the edge. This is tested at up to
+    eight stored draws, one very small step inside (`1e-8` of the draws' width, or a
+    few representable numbers if that is larger), and a jump of more than `1e-3`
+    nats is refused; a jump further in is not seen;
+  - no draw lies on the edge, and at least `MIN_DRAWS_NEAR_POINT` (40) effective
+    draws lie within the kernel's reach of it;
+  - it is the only value fixed. An edge together with any other fixed value, on an
+    edge or not, is refused.
+
+  The density at the edge is then a one-sided, corrected log-linear estimate. Its
+  stated error combines the sampling error with the size of the correction, which
+  estimates the smoothing bias and does not bound it. `docs/source/compare.rst` gives
+  the measured limits: a prior steep at its edge, a likelihood small but not zero
+  there, a sharp feature close to it, and the roughly 1000 effective draws that the
+  warnings of a sharp feature need.
 - `average_predictives(table, runs)` returns a tree of its own, not a run: one
   chain of `posterior_predictive` or `predictions` in that group's usual layout,
   with a `model` coordinate along `draw` naming each draw's model, beside
@@ -840,7 +903,14 @@ byte-identical. A complex-valued dataset takes `component=` too — `"real"`,
 `add_posterior_predictive`/`add_residuals`/`gp_localisation` (§7) was called
 with for that dataset, since that is where the named view is actually
 derived, stored as `<label>_<component>`; `component=None` on a
-complex-valued dataset keeps refusing, naming the four choices.
+complex-valued dataset keeps refusing, naming the four choices. *(Amended
+W8.33)* A real dataset held beside complex ones in such a group is read by
+`plot_posterior_predictive`, `plot_residuals`, `plot_gp_localisation`,
+`residual_whiteness` and `gp_localisation_score` under the same `component=`,
+which does not apply to it (§7). The plots draw such a group when the datasets
+are named with `datasets=` (the readers take `dataset=`). A group over real
+datasets alone, for instance `gp_localisation` of a joint fit in which only the
+spectrum has a GP, is read without `component=`.
 `plot_anomaly_score` needs neither argument itself — the `AnomalyScore`
 family C hands it has already been reduced to one coordinate by
 `gp_localisation_score` (§7), using the same rule.
@@ -1141,7 +1211,7 @@ began, not what problem it was over — but the schema constant is, so
 
 **One conditional attribute, and the constant does not move** *(Added W8.0,
 2026-12-24; decision-log row "A host callable on the native path")*.
-**`ampere_foreign_callables`** is written only when a model holds a
+**`ampere_foreign_callables`** is written only when the problem holds a
 `ForeignFunction` (`lowering.md` §8.1): canonical JSON, per model label and
 attribute, of the callable's qualified name, source hash and `version=`, its
 declared arguments, shape and dtype, and where its derivative comes from. The
@@ -1149,6 +1219,100 @@ same record joins that model's fingerprint, so an edited routine moves
 `ampere_model_hash` and `ampere_problem_hash`. No run an earlier ampere could
 make carries one, so nothing that exists changes, as with
 `ampere_foreign_parts`.
+
+*(Amended W8.20, 2026-12-27; decision-log row "A foreign function, wherever it is
+held")* The record covers every `ForeignFunction` the problem holds and not only
+the models': its first key is the top-level component (a model, a dataset or a
+joint noise group) and its second the path within it, as
+`{"sed": {"instrument.gain.helper.routine": {...}}}`. A dataset's enter
+`dataset_fingerprint` under a `foreign` key and a joint group's enter
+`problem_fingerprint` and `model_hash_fingerprint` under `joint_foreign`, each
+present only where there is one, and `"fixed_arguments": true` appears in a
+function's own record only where declared. `PROVENANCE_SCHEMA_VERSION` therefore
+stays 12: the hashes of a problem with no foreign function, and of one whose
+models hold theirs directly and nowhere else, are byte for byte what they were
+(`tests/results/test_foreign_provenance.py` pins values computed before the
+change, and W8.0's own recipe for the models). **Whatever W8.0 recorded is recorded
+as W8.0 did**: an attribute of a model, and the items of a list, tuple or mapping
+that is one, each named by `str` of its key, whatever the type of the key and
+whoever wrote the mapping. The one exception had no hash to keep: a key whose text
+held a memory address, or listed a set of text, was a new one in every process, and
+is now named by its class or in a fixed order.
+
+The hashes that move are those of a problem with a function that **W8.0 did not
+record**, which is the correction, and no release has written any of them:
+
+- one in a step, a likelihood, a joint noise group or a helper object;
+- in a model, one in a `deque`, a set, a `UserList` or a list within a list; in a
+  class attribute; in a method's closure; or one that a method names as a module
+  global, where the model does not also hold that same function directly;
+- in a model, the first of two whose names read the same, as in `{"1": f, 1: g}`, or
+  `{"b": f}` as `held` beside an attribute called `held.b`: W8.0 kept the second only.
+  Both are recorded now, and the second still has the plain name, so such a mapping
+  written in the other order has another hash, as it had.
+
+In those new holdings two keys that read the same are told apart by their type, and a
+key with no lasting text (an object of the user's own class) is named by its class,
+with a warning that the pairing of key and function is not recorded.
+`lowering.md` §8.1 tabulates what is seen and what is not.
+
+**A record with a function in it is not always portable between Python versions.**
+The source hash is of whatever Python source the callable has, and that of a bare
+`ctypes` handle is a class inside Python's own `ctypes` module, which 3.12 and 3.13
+write differently: such a problem has one hash on 3.12 and another on 3.13 and
+3.14, and an artefact cached under the one is not found under the other. This is so
+since W8.0. A Python function round the handle, with a `version=`, does not have it.
+
+*(Amended W8.22, 2026-12-29; decision-log row "A foreign function's calls over a
+pool")* A function that had an `executor=` when the record was taken, which an engine does
+as its run ends, has two more keys in this attribute **and in no fingerprint**:
+`"executor"`, the executor's class as `module.qualname`, and `"executor_workers"`, the
+`max_workers=` of one of ampere's own where it was given. The
+fingerprints hash `ForeignFunction.describe()`, and these come from
+`describe_executor()`, merged in where the attribute is written; so no hash depends on
+the pool. As with `fixed_arguments`, they are absent where there is nothing to say: a function
+called one row after another, a pickled copy included, is recorded as it was before,
+and a reader takes absence to mean no executor or a run from before W8.22. The constant
+stays 12. It says which pool the function had, not that a call reached it: a
+single row is called directly.
+
+**Another conditional attribute, and again no schema bump** *(Added W8.27,
+2026-12-27; decision-log row "A joint noise group in provenance")*.
+**`ampere_joint_noise`** is written only when the collection declares a joint
+noise group: canonical JSON, by group label, of `members` (dataset labels in
+channel order), `noise` (the class), `parameters`, `buffers`, and where the noise
+model has them `kernel`, `coupling` (the class), `solver` (`name`, `class`,
+`exact` and, for a dataclass solver, `config`, as in `ampere_likelihoods`) and
+`solver_config` (the solver's `provenance_config()`). A user's own joint model
+(`JOINT = True`) may keep something else under `kernel` or `solver`: it is
+recorded by class with `"described": false`. A solver setting with no JSON form
+is refused, as on a dataset's solver. It is beside `ampere_likelihoods` and
+`ampere_solver_config` and not inside them, because a reader may take their keys
+for dataset labels; being conditional, it moves no other run's attributes.
+
+**It is recorded and not hashed, and that is a known fault to be repaired.** Inside a group,
+these are in no hash today: the kernel family (a `Sum` against a `Product` of
+the same kernels included), the coupling class, the solver and its settings,
+which datasets the group spans, and their channel order.
+`ampere_problem_hash`, `ampere_model_hash`, `ampere_spec_hash` and the artefact
+key agree between two problems that differ only in these, although they can
+score the same θ differently. Only the group's parameters reach the hashes,
+through the merged spec (and, since W8.20, its foreign functions, through
+`joint_foreign`). Ruled 2026-12-29 (Peter): the group's contents are to be
+hashed, in a follow-up item landing before `1.0.0b3`; the problem hash, model
+hash and artefact key of problems with a joint group will move then, and no
+others. Until it lands, do not rely on a hash to tell two such problems apart;
+in particular give each variant of a group its own artefact cache.
+
+**What compares the record instead.** Everything that takes a run and a problem
+(the `add_*` groups, `gp_localisation`, `predictive_check`, `bridge_evidence`,
+`savage_dickey`) refuses a problem whose group differs from the recorded one,
+`solver_config` apart, naming the group and what differs, and
+`append_training_set` does the same for a training set. A run or training set
+written before the record cannot be checked: the append warns, as do
+`evidence_table`, `bridge_evidence` and `savage_dickey` for such a run, whose
+solver they cannot mark. The trained-artefact cache goes by hashes alone and
+compares nothing.
 
 **The start's kind, and the constant is now 11** *(Amended W7.12,
 2026-10-07; decision-log row "The ensembles' default start")*. Since W7.12

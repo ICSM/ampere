@@ -2,12 +2,14 @@
 
 One import for everything a fit to spectra and photometry needs on the
 reference (numpy) path: the two container kinds, the likelihood families they
-are scored with, the reference backend's instrument steps, and the readers that
+are scored with, the reference backend's instrument steps, the readers that
 fill a ``Spectrum`` from a JWST pipeline product or a CASSIS *Spitzer*/IRS
-file::
+file, and the adapter that takes a specutils spectrum (every format specutils
+reads)::
 
     from ampere.spectroscopy import (
-        read_cassis, read_jwst, Spectrum, LSFConvolution, Resample, GaussianFamily,
+        from_specutils, read_cassis, read_jwst, Spectrum, LSFConvolution, Resample,
+        GaussianFamily,
     )
 
 **What this package is.** The front-door pattern of ``ampere.interferometry``
@@ -18,7 +20,9 @@ families stay in :mod:`ampere.core`, where every backend reads them; the steps
 stay in each backend, under the backend rule (one name per backend, a native
 problem composed entirely from one backend's pieces). What is defined here and
 nowhere else are the readers, :func:`read_jwst` (:mod:`ampere.spectroscopy.jwst`)
-and :func:`read_cassis` (:mod:`ampere.spectroscopy.cassis`).
+and :func:`read_cassis` (:mod:`ampere.spectroscopy.cassis`), and the adapter
+:func:`from_specutils` (:mod:`ampere.spectroscopy.specutils_adapter`), whose
+specutils dependency is imported only when it is called.
 
 **What is re-exported, and what is not.** The kinds :class:`~ampere.core.Spectrum`,
 :class:`~ampere.core.PhotometricPoints` and :class:`~ampere.core.LineFluxes`
@@ -69,6 +73,7 @@ from ampere.core import (
 
 from .cassis import CASSISError, read_cassis
 from .jwst import JWSTError, read_jwst
+from .specutils_adapter import SpecutilsError, from_specutils
 
 __all__ = [
     "CASSISError",
@@ -83,8 +88,10 @@ __all__ = [
     "PoissonFamily",
     "Resample",
     "Spectrum",
+    "SpecutilsError",
     "StudentTFamily",
     "SyntheticPhotometry",
+    "from_specutils",
     "read_cassis",
     "read_jwst",
 ]

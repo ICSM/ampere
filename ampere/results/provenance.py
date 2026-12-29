@@ -81,9 +81,14 @@ from typing import Any
 import astropy.units as u
 import numpy as np
 
-from ampere.core.dataset import Dataset, FittingProblem
-from ampere.core.foreign import foreign_callables
-from ampere.core.likelihood import Likelihood
+from ampere.core.dataset import Dataset, FittingProblem, foreign_holders
+from ampere.core.foreign import (
+    WalkNotes,
+    foreign_callables,
+    held_foreign_functions,
+    walking_once,
+)
+from ampere.core.likelihood import GPSolver, Kernel, Likelihood, describe_solver
 from ampere.core.parameter import HierarchicalPrior, describe_prior
 from ampere.core.results_schema import FunctionSamples
 from ampere.core.transform import Instrument
@@ -586,8 +591,14 @@ def _describe_instrument(instrument: Instrument) -> dict[str, Any]:
 
 
 def dataset_fingerprint(dataset: Dataset) -> dict[str, Any]:
-    """Everything about one :class:`~ampere.core.dataset.Dataset` a run depends on."""
-    return {
+    """Everything about one :class:`~ampere.core.dataset.Dataset` a run depends on.
+
+    ``foreign`` (W8.20) is present only where a step, the noise model, the family
+    or anything they hold runs a :class:`~ampere.core.ForeignFunction`: each by
+    where it is held. Conditional, as :func:`model_fingerprint`'s is, so the
+    fingerprint of a dataset with none is unchanged.
+    """
+    fingerprint = {
         "label": dataset.label,
         "model": dataset.model,
         "channel": dataset.channel,
@@ -596,6 +607,24 @@ def dataset_fingerprint(dataset: Dataset) -> dict[str, Any]:
         "likelihood": describe_likelihood(dataset.likelihood),
         "latent_size": None if dataset.latent is None else int(dataset.latent.size),
     }
+    if foreign := held_foreign_functions(foreign_holders(dataset), notes=WalkNotes()):
+        fingerprint["foreign"] = {path: held.describe() for path, held in foreign.items()}
+    return fingerprint
+
+
+def _joint_foreign(problem: FittingProblem) -> dict[str, Any]:
+    """``{"joint_foreign": ...}``, or nothing where no joint noise group runs a host callable.
+
+    A joint group belongs to no dataset, so no :func:`dataset_fingerprint` sees
+    it (W8.20).
+    """
+    found = problem.foreign_functions
+    described = {
+        group: {path: held.describe() for path, held in found[group].items()}
+        for group in problem.datasets.joint
+        if group in found
+    }
+    return {"joint_foreign": described} if described else {}
 
 
 #: Keys of :func:`model_fingerprint` that name the *implementation* rather than
@@ -621,9 +650,9 @@ def model_fingerprint(model: object) -> dict[str, Any]:
     returns ``None`` unless a model overrides it.
 
     ``foreign`` (W8.0) is present only for a model holding a
-    :class:`~ampere.core.ForeignFunction`: the host callables it runs, by
-    qualified name and source hash. Conditional, so every fingerprint taken
-    before it existed is unchanged.
+    :class:`~ampere.core.ForeignFunction`, itself or in anything it holds
+    (W8.20): the host callables it runs, by qualified name and source hash.
+    Conditional, so every fingerprint taken before it existed is unchanged.
     """
     parameters = getattr(model, "parameters", None)
     describe = getattr(model, "describe", None)
@@ -681,6 +710,7 @@ def problem_fingerprint(problem: FittingProblem) -> dict[str, Any]:
         "datasets": [dataset_fingerprint(problem.datasets[label]) for label in problem.datasets],
         "ties": [{"name": tie.name, "sites": list(tie.sites)} for tie in problem.ties],
         "sites": {name: list(paths) for name, paths in problem.sites().items()},
+        **_joint_foreign(problem),
     }
 
 
@@ -769,6 +799,7 @@ def model_hash_fingerprint(problem: FittingProblem) -> dict[str, Any]:
             }
             for label in problem.datasets
         ],
+        **_joint_foreign(problem),
     }
 
 
@@ -814,6 +845,8 @@ def package_versions(extra: Sequence[str] = ()) -> dict[str, str]:
 def solver_configs(problem: FittingProblem) -> dict[str, Any]:
     """Each dataset's GP solver configuration, by label. Recorded, never hashed.
 
+    A joint noise group's is in :func:`joint_noise_records`, not here.
+
     ``inference.md`` §10a fold-in 10 (W2.13). A solver's *declaration* — the
     jitter that changes the number a given θ scores — is in the spec and in
     the spec hash, where ``results.md`` §14 requires two backends to agree.
@@ -836,6 +869,89 @@ def solver_configs(problem: FittingProblem) -> dict[str, Any]:
         if config:
             configs[label] = config
     return configs
+
+
+def _undescribed(piece: object) -> dict[str, Any]:
+    """A user's own object in a joint noise model: its class, and that no more is known."""
+    return {"class": type(piece).__name__, "described": False}
+
+
+def joint_noise_records(problem: FittingProblem) -> dict[str, dict[str, Any]]:
+    """Each joint noise group's declaration and solver, by group label (**W8.27**).
+
+    A group belongs to the collection and to no dataset, so neither the
+    ``ampere_likelihoods`` nor the ``ampere_solver_config`` attribute sees it.
+    Each entry has ``members`` (dataset labels in channel order), ``noise`` (the
+    class), ``parameters`` and ``buffers``, and where the noise model has them
+    ``kernel``, ``coupling`` (the class), ``solver`` (as
+    :func:`ampere.core.likelihood.describe_solver`) and ``solver_config`` (its
+    :meth:`ampere.core.likelihood.GPSolver.provenance_config`). Recorded,
+    never hashed. Empty for a problem with no joint group.
+
+    A user's own joint noise model may keep something other than a
+    :class:``ampere.core.likelihood.Kernel` or
+    :class:``ampere.core.likelihood.GPSolver` under those names: it is recorded
+    by class, with ``"described": false``, and its contents are not.
+    """
+    records: dict[str, dict[str, Any]] = {}
+    for label, noise in problem.datasets.joint.items():
+        record: dict[str, Any] = {
+            "members": list(getattr(noise, "datasets", ())),
+            "noise": type(noise).__name__,
+            "parameters": noise.parameters.to_spec(),
+            "buffers": buffer_fingerprint(noise),
+        }
+        kernel = getattr(noise, "kernel", None)
+        if isinstance(kernel, Kernel):
+            record["kernel"] = kernel.spec().to_dict()
+        elif kernel is not None:
+            record["kernel"] = _undescribed(kernel)
+        coupling = getattr(noise, "coupling", None)
+        if coupling is not None:
+            record["coupling"] = type(coupling).__name__
+        solver = getattr(noise, "solver", None)
+        if isinstance(solver, GPSolver):
+            record["solver"] = describe_solver(solver)
+            record["solver_config"] = dict(solver.provenance_config())
+        elif solver is not None:
+            name = type(solver).__name__
+            record["solver"] = {"name": name, **_undescribed(solver)}
+            exact = getattr(solver, "EXACT", None)
+            if isinstance(exact, bool):
+                record["solver"]["exact"] = exact
+        records[label] = record
+    return records
+
+
+def joint_noise_mismatch(attrs: Mapping[str, Any], problem: FittingProblem) -> str | None:
+    """How *problem*'s joint noise groups differ from those *attrs* records, or ``None``.
+
+    The hashes do not see inside a group, so a comparison of hashes alone lets a
+    problem with another kernel or solver pass for the run's own. ``solver_config``
+    (device and dtype) is left out. ``None`` too where nothing was recorded: a run
+    with no group, or one written before the record existed.
+    """
+    recorded = attrs.get(f"{ATTR_PREFIX}joint_noise")
+    if recorded is None:
+        return None
+    theirs = json.loads(recorded)
+    ours = json.loads(canonical_json(joint_noise_records(problem)))
+    found: list[str] = []
+    for label in sorted(set(theirs) | set(ours)):
+        if label not in theirs or label not in ours:
+            where = "the record" if label in theirs else "the problem given"
+            found.append(f"joint noise group {label!r} is only in {where}")
+            continue
+        keys = sorted((set(theirs[label]) | set(ours[label])) - {"solver_config"})
+        differing = [
+            f"{key} (recorded {canonical_json(theirs[label].get(key))}, given "
+            f"{canonical_json(ours[label].get(key))})"
+            for key in keys
+            if theirs[label].get(key) != ours[label].get(key)
+        ]
+        if differing:
+            found.append(f"joint noise group {label!r} differs in " + "; ".join(differing))
+    return ". ".join(found) or None
 
 
 def free_priors(problem: FittingProblem) -> dict[str, dict[str, Any]]:
@@ -868,6 +984,7 @@ def free_priors(problem: FittingProblem) -> dict[str, dict[str, Any]]:
     return priors
 
 
+@walking_once()  # the record asks where the foreign functions are about six times
 def provenance_attrs(
     problem: FittingProblem,
     *,
@@ -1099,15 +1216,26 @@ def provenance_attrs(
     foreign = problem.foreign_part_names
     if foreign:
         attrs["foreign_parts"] = canonical_json(list(foreign))
-    # W8.0, conditional for the same reason: the host callables a native model
-    # runs, readable here as well as hashed into model_hash above.
+    # W8.0, conditional for the same reason: the host callables the problem runs,
+    # readable here as well as hashed into model_hash above. Since W8.20 those on
+    # steps, in likelihoods and in the objects any piece holds, by where they are.
+    # W8.22: and the executor of one that has one, which is merged in here and not in
+    # describe(), because that is what the fingerprints hash and a pool changes no identity.
     callables = {
-        label: found
-        for label, model in problem.models.items()
-        if (found := foreign_callables(model))
+        label: {
+            path: {**held.describe(), **held.describe_executor()}
+            for path, held in functions.items()
+        }
+        for label, functions in problem.foreign_functions.items()
     }
     if callables:
         attrs["foreign_callables"] = canonical_json(callables)
+    # W8.27, conditional on the problem having a joint group, so no schema bump
+    # and no other run's attributes move. Beside "likelihoods" and
+    # "solver_config" rather than inside them: those are keyed by dataset label.
+    joint = joint_noise_records(problem)
+    if joint:
+        attrs["joint_noise"] = canonical_json(joint)
     if problem.seed is None:
         attrs["seed_source"] = "entropy"
     else:
