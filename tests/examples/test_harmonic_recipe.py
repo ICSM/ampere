@@ -33,12 +33,13 @@ def small_run(chains: int = 8, *, apart: float = 0.0) -> tuple[Any, Any]:
 
 
 def displayed_block() -> str:
-    """What ``docs/source/compare.rst`` shows, by the markers its literalinclude names."""
+    """What the comparison page shows: the recipe between its two markers.
+
+    That the page names these markers is ``tests/results/test_harmonic_page.py``'s
+    to say, since only the ``core`` group runs on a change to the documentation.
+    """
     source = Path(recipe.__file__).read_text(encoding="utf-8")
-    page = Path(recipe.__file__).parents[2] / "docs" / "source" / "compare.rst"
-    text = page.read_text(encoding="utf-8")
     start, end = "# [recipe-start]", "# [recipe-end]"
-    assert f":start-after: {start}" in text and f":end-before: {end}" in text
     return source.split(start)[1].split(end)[0]
 
 
