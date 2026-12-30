@@ -776,10 +776,10 @@ et al. (2019, *A&A* 632, A31, `arXiv:1910.03393
 <https://arxiv.org/abs/1910.03393>`_), whose authors fitted the same observations
 with CANDID. ::
 
-    python -m examples.vlti_binary --published                       # no fit python -m
-examples.vlti_binary --split                           # by file, no sampling python -m
-examples.vlti_binary                                   # emcee python -m
-examples.vlti_binary --backend jax --arms independent  # NUTS
+    python -m examples.vlti_binary --published                       # no fit
+    python -m examples.vlti_binary --split                           # by file, no sampling
+    python -m examples.vlti_binary                                   # emcee
+    python -m examples.vlti_binary --backend jax --arms independent  # NUTS
 
 **The conventions agree.** The paper's offsets are the secondary's position
 relative to the primary, east and north, and its flux ratio is the secondary's
@@ -1291,8 +1291,8 @@ alone 0.044 mas from the paper; in file 2 they do not (4.4). So file 1's closure
 stand out, and the joint fit's 0.009 mas is an average of two discrepant files, with
 an interval that does not show it. The files do not say why; a calibration error is the
 obvious guess and only that. NN Del's files agree with each other (3.2 for three), and
-so do its observables. Two of its rows are in bold too, but
-each holds a third of the data or less, and their own errors are 0.006 to 0.013 mas.
+so do its observables. Two of its rows are in bold too, but each holds a third of the
+data or less, and their own errors are 0.006 to 0.013 mas.
 
 **That is also why the flexible likelihood moves KW Hya.** The *flexible* arm lets the
 squared visibilities be wrong and takes the closure phases at their word. Its process is
@@ -1304,9 +1304,8 @@ twice as wide in the east and a flux ratio two sigma low. When the closure phase
 wrong too, the process on file 1's has a median amplitude of 0.049 rad (0.033 to 0.069)
 and the one on file 2's 0.007 (0.002 to 0.021), and the companion comes back to within
 0.005 mas of the published place. The likelihood picks out the same closure phases as
-the fits by file do, without being told there are two files that disagree; that arm's
-ESS is 91, so read its digits loosely. A flexible likelihood on *some* of the data is
-not automatically the safer choice: it hands the answer to the data it still trusts. NN
+the fits by file do, without being told which data to doubt; that arm's ESS is 91, so
+read its digits loosely. A flexible likelihood on *some* of the data is not automatically the safer choice: it hands the answer to the data it still trusts. NN
 Del has no such conflict, and does not move.
 
 **The flexible rows mix slowly.** The Gaussian processes' amplitudes and length scales
@@ -1364,8 +1363,9 @@ Until ampere merges such requests into one even grid, fit several OIFITS files a
 adopt_grid=False)``, a field of at least twice the largest separation, and enough pixels
 that the step is at most 1.25 of the narrowest component's sigma (its ``component_fwhm``
 over 2.355). The error is then 2e-5 or less here. Check it by doubling the number of
-pixels: the predictions should not change. Second, *look for the companion before
-sampling*. The likelihood has a maximum at every fringe, and a chain started from the
+pixels: the predictions should not change.
+
+Second, *look for the companion before sampling*. The likelihood has a maximum at every fringe, and a chain started from the
 prior stays at the one it lands on. ``study.find_companion`` scores a grid of offsets
 first, as CANDID does, and the chains start at its best. Their R-hat then says that they
 agree about that maximum, not that there is no other: for that, the grid and the
