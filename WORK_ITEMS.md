@@ -6625,6 +6625,29 @@ package-named warning where it is not; `architecture.md` §5's rule that a
 float32 opt-out is visible in a run's record checked against the result;
 gates torch.
 
+### W8.64 — jax on small reduced-rank gradients with default BLAS threads [S; Opus] (drafted 2026-12-30; found by W8.7's agent, PR #113; ruled by Peter 2026-12-30: after `1.0.0b3`, unless the measurement shows it reaches the examples)
+W8.7's agent saw jax up to 30 times slower on the gradient of a small
+reduced-rank Gaussian process when OpenBLAS keeps its default thread count
+than with one thread. It is one observation: no table of which solvers, sizes
+or machines exists, and the test tasks hide it, because they pin
+`OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS` and `MKL_NUM_THREADS` to 1. A new
+user on a laptop would meet it as a slow first fit with no visible cause.
+**The item measures first.** **Questions the record does not settle:** the
+cause (oversubscription between jax's own thread pool and BLAS's, or
+something in the solver); which of `HilbertSpaceGP`, `EquispacedFourierGP`
+and the dense solver show it, and from what size it stops; whether torch or
+the reference backend have a like fault; whether the remedy is a documented
+setting, a loud warning, or a default ampere sets (which touches a process's
+environment and is Peter's to rule). **Depends:** W8.7 (PR #113), W8.37 (PR
+#120, whose `nufft_threads` is a neighbouring setting). **Accept:** a table
+with every quantity for every arm — solver, backend, size, thread setting,
+seconds per value and per gradient — over the reduced-rank solvers and the
+dense one, on this machine and one other; the shipped examples timed with
+default threads and with one, and the item moved before `1.0.0b3` if any is
+slower by more than twice; the cause named or what was ruled out; then the
+remedy put to Peter with its cost, nothing changed in the package before his
+ruling; gates dev and jax.
+
 **Named, evidence not found.** Two faults on the drafting list are not items,
 because the handoff has no record that supports them. **"The ensembles'
 default start can miss a mode":** no entry says so; the nearest is W8.23's
