@@ -93,6 +93,48 @@ ruled by Peter Scicluna on 2026-12-27.
 **Verifying.** `sha256sum tests/data/casa_simulated.*` must print the checksums
 above; the test checks them too.
 
+## `pionier_kw_hya_1.fits`, `pionier_kw_hya_2.fits`, `pionier_nn_del_1.fits`, `pionier_nn_del_2.fits`
+
+| | |
+|---|---|
+| What | Calibrated VLTI/PIONIER H-band data (OIFITS revision 1) of the eclipsing binaries KW Hya and NN Del, two consecutive observations of each on one night: the ESO archive's reduced products (`SCIENCE.VISIBILITY`), written by `pndrs` v3.53 and v3.74. Four telescopes (stations A0, G1, J2, J3), so each file has `OI_VIS2` (6 baselines) and `OI_T3` (4 triangles) in 6 channels, 1.52–1.76 µm for KW Hya and 1.52–1.77 µm for NN Del; no `OI_VIS`, and no flagged sample. **Committed exactly as downloaded, headers included**, as ESO's policy requires; do not trim or rewrite them. |
+| Read by | `tests/interferometry/test_vlti_binaries.py` and `examples/vlti_binary` (W8.36) |
+| Known truth | Gallenne et al. 2019, *A&A* 632, A31 (<https://arxiv.org/abs/1910.03393>), Table 1: the secondary's offset from the primary, east and north, and the flux ratio, secondary over primary. KW Hya at HJD 2457482.575: 1.332 and 0.365 mas, 46.0 ± 0.2 per cent. NN Del at HJD 2458016.615: 0.113 and 4.637 mas, 59.0 ± 0.4 per cent. |
+| Downloaded | 2026-12-30, from the ESO Science Archive Facility, without a login: `https://dataportal.eso.org/dataPortal/file/<product id>` |
+
+| File | ESO product id | Programme | Mid-exposure MJD | Size (bytes) | SHA-256 of the committed copy |
+|---|---|---|---|---|---|
+| `pionier_kw_hya_1.fits` | `ADP.2017-04-04T14:22:19.917` | 097.D-0025(A) | 57482.0661 | 83 520 | `92c64e015ec5f441ddc3683656c78d2e2e0c7cb7bf2a49a4258f68fe673e69a7` |
+| `pionier_kw_hya_2.fits` | `ADP.2017-04-04T14:22:19.923` | 097.D-0025(A) | 57482.0845 | 83 520 | `459f16d4091b5bf4cd9aa1f492b82f1805e837559346240536db5e4ac4594bbe` |
+| `pionier_nn_del_1.fits` | `ADP.2017-10-13T01:36:26.658` | 097.D-0025(A) | 58016.1067 | 86 400 | `7b25ff6401377a6e437b5f2c3c4da4822442d264f57880a077e1dc2320311704` |
+| `pionier_nn_del_2.fits` | `ADP.2017-10-13T01:36:26.661` | 097.D-0025(A) | 58016.1241 | 86 400 | `7622c8ab2661c9a7bd0cdd5ae7e66fad0da08b72608a95121ed81a76933f5cd5` |
+
+**Credit.** Based on observations collected at the European Organisation for
+Astronomical Research in the Southern Hemisphere under ESO programme
+097.D-0025(A), and/or processed data created thereof. Based on data obtained
+from the ESO Science Archive Facility with DOI
+<https://doi.org/10.18727/archive/48>. Work that uses PIONIER data should cite
+Le Bouquin et al. 2011, *A&A* 535, A67.
+
+**Redistribution basis.** ESO's data access policy
+(<https://archive.eso.org/cms/eso-data-access-policy.html>) puts the archive's
+data, "both raw and processed", under the Creative Commons Attribution 4.0
+International licence (CC BY 4.0,
+<https://creativecommons.org/licenses/by/4.0/>) and lets third parties
+distribute them, provided that ESO is credited and "the file headers
+preserved". Nothing in the files was changed. Vendoring them was ruled by Peter
+Scicluna on 2026-12-30. The files come from ESO and nowhere else: the copies in
+the JMMC's OiDB are under a non-commercial licence (CC BY-NC-SA 4.0) and must
+not be used here, and PIONIER products added to ESO's archive since September
+2023 come through OiDB, so they would need a licence check of their own.
+
+**Verifying.** `sha256sum tests/data/pionier_*.fits` must print the checksums
+above; the tests check them too. **A fresh download never matches**: ESO writes
+the time of the download into the last `COMMENT` card of the primary header
+(`processed by hotfly version 2.0 on …`), so every copy has its own checksum.
+To compare one with these, compare the tables, not the bytes. No test downloads
+them.
+
 ## `filters.csv`
 
 | | |
