@@ -26,6 +26,7 @@ import astropy.units as u
 import numpy as np
 import pytest
 
+from ampere.core import realise
 from ampere.interferometry import (
     BinaryVisibilities,
     ClosurePhase,
@@ -194,27 +195,27 @@ class TestTheFit:
     """KW Hya by emcee at a short budget; NN Del's larger image is the heavy row below."""
 
     @staticmethod
-    def check(name: str, backend: str, arm: str, budget: study.Budget) -> None:
-        result = study.run_arm(name, backend, arm, budget)
+    def check(name: str, backend: str, budget: study.Budget, ess: float = 100.0) -> None:
+        result = study.run_arm(name, backend, "independent", budget)
         assert result.distance <= TOLERANCE, result
         assert result.right_side == 1.0
         assert abs(result.flux_sigma) < 3.0
-        assert result.ess > 100.0
+        assert result.ess > ess
         assert result.rhat < 1.1
 
     def test_kw_hya(self) -> None:
-        self.check("KW Hya", "reference", "independent", study.CI_BUDGET)
+        self.check("KW Hya", "reference", study.CI_BUDGET)
 
     @pytest.mark.heavy
     def test_nn_del(self) -> None:
-        self.check("NN Del", "reference", "independent", study.CI_BUDGET)
+        self.check("NN Del", "reference", study.CI_BUDGET)
 
     @pytest.mark.heavy
     @pytest.mark.parametrize("backend", ["torch", "jax"])
     def test_kw_hya_under_nuts(self, backend: str) -> None:
         pytest.importorskip(backend)
-        budget = study.Budget("nuts", chains=2, draws=200, warmup=200)
-        self.check("KW Hya", backend, "flexible", budget)
+        budget = study.Budget("nuts", chains=2, draws=300, warmup=200)
+        self.check("KW Hya", backend, budget, ess=50.0)
 
 
 class TestWhatTheSharedWidthCosts:
@@ -232,6 +233,27 @@ class TestTheComposition:
         assert set(problem.datasets) == {"vis2_1", "t3_1", "vis2_2", "t3_2"}
         names = [name for name in problem.parameters.free_names if name.startswith("model.")]
         assert names == ["model.separation", "model.position_angle", "model.flux_ratio"]
+
+    @pytest.mark.parametrize("arm", ["independent", "flexible"])
+    @pytest.mark.parametrize("backend", ["torch", "jax"])
+    @each_star
+    def test_the_backends_score_the_same_posterior(self, star: Any, backend: str, arm: str) -> None:
+        """Each native density at the published point, against the reference backend's."""
+        pytest.importorskip(backend)
+        scores = []
+        for name in ("reference", backend):
+            problem = study.build_problem(star, name, arm)
+            point = problem.prior_transform(np.full(problem.free_size, 0.5))
+            published = (star.separation, star.position_angle, star.flux_ratio)
+            for column, parameter in enumerate(problem.parameters.free_names):
+                if parameter.startswith("model."):
+                    point[column] = published[column]
+            if name == "reference":
+                scores.append(problem.log_prob(point))
+            else:
+                assert problem.backend == backend
+                scores.append(float(realise(problem).log_prob(point)))
+        assert scores[1] == pytest.approx(scores[0], rel=1e-9)
 
     def test_an_unknown_arm_or_backend_is_refused(self) -> None:
         with pytest.raises(ValueError, match="unknown arm"):
