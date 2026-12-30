@@ -5750,7 +5750,29 @@ recorded as the first visibility-domain disc once W8.2 lands, HD 107146 the
 later showpiece. JMMC OiDB files (CC BY-NC-SA) stay out of the repository.
 The survey is kept in `~/.cache/ampere-gates/w8.36-survey/` and is being
 verified independently; where the verification corrects it, the correction
-rules. **Still open:** what independent result R Scl is compared with.
+rules. **Corrected by the verification (2026-12-30,
+`/tmp/claude-1000/w8.36-verify/REPORT.md`; an Opus agent's, recomputed with
+its own script: 0.607, 1.664 and 4075 confirmed; ESO's policy read as CC BY
+4.0 for "both raw and processed data"):** (i) ESO writes the download time
+into a header comment, so each download hashes differently: commit one copy
+and pin that copy's hash, never a fetched one; (ii) a least-squares fit lands
+0.009 mas from the published KW Hya offset, 3.0 sigma on the paper's ellipse
+(whose printed axes cannot contain the whole 0.35 per cent wavelength term)
+and about 2 combined, so "within 2 sigma" could fail a correct reader: **the
+tolerance is fixed beforehand (proposed 0.02 mas on the offset; for Peter)
+and NN Del is fitted too**; (iii) an inverted flux ratio equals a mirrored
+companion, so a swap of components looks like a sign fault; (iv) the files
+come from ESO only and are the 2017 products (ESO's PIONIER products since
+September 2023 come through OiDB and need their own licence check), with the
+credit, programme, DOI 10.18727/archive/48, the licence link and Le Bouquin
+et al. 2011 in the README; (v) Mira B's 2.50 mJy is at 89.06 GHz, not 94.2
+(about 2.69 there); the supplied Mira data do not yet have self-calibration
+applied; the absolute flux is uncertain by about 5 per cent; the A–B offset
+to compare with is 0.4722 arcsec at 98.79 deg; (vi) ALMA's Cycle 13 policy
+neither grants nor forbids redistribution: derived files stay local until
+its helpdesk answers in writing; (vii) ARKS' quoted offsets predate its
+correction, and its file layout is still unread.
+**Still open:** what independent result R Scl is compared with.
 **Accept for the VLTI part:** KW Hya's separation, position angle and flux
 ratio agreeing with Gallenne et al. 2019 within the combined uncertainties, on
 each backend, and a mirrored companion rejected; R Scl's comparison put to
