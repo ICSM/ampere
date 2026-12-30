@@ -34,7 +34,8 @@ Unreleased
 * **Two real binaries, fitted from the telescope's files.** ``examples/vlti_binary``
   reads the VLTI/PIONIER files of KW Hya and NN Del with ``read_oifits``, fits them
   on every backend, and finds each companion within 0.02 mas of where Gallenne et
-  al. (2019) published it; see :doc:`interferometry`.
+  al. (2019) published it. KW Hya's two files disagree, and one of them alone would
+  not pass; see :doc:`interferometry`.
 * **A run records its joint noise groups.** ``ampere_joint_noise`` names each
   group's members, kernel, solver, whether the solver is exact, and its
   settings, so an evidence computed with an approximate solver in a group is
