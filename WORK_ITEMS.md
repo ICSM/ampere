@@ -5751,7 +5751,7 @@ later showpiece. JMMC OiDB files (CC BY-NC-SA) stay out of the repository.
 The survey is kept in `~/.cache/ampere-gates/w8.36-survey/` and is being
 verified independently; where the verification corrects it, the correction
 rules. **Corrected by the verification (2026-12-30,
-`/tmp/claude-1000/w8.36-verify/REPORT.md`; an Opus agent's, recomputed with
+kept in `~/.cache/ampere-gates/w8.36-verify/`; an Opus agent's, recomputed with
 its own script: 0.607, 1.664 and 4075 confirmed; ESO's policy read as CC BY
 4.0 for "both raw and processed data"):** (i) ESO writes the download time
 into a header comment, so each download hashes differently: commit one copy
@@ -5759,8 +5759,8 @@ and pin that copy's hash, never a fetched one; (ii) a least-squares fit lands
 0.009 mas from the published KW Hya offset, 3.0 sigma on the paper's ellipse
 (whose printed axes cannot contain the whole 0.35 per cent wavelength term)
 and about 2 combined, so "within 2 sigma" could fail a correct reader: **the
-tolerance is fixed beforehand (proposed 0.02 mas on the offset; for Peter)
-and NN Del is fitted too**; (iii) an inverted flux ratio equals a mirrored
+tolerance is fixed beforehand at 0.02 mas on the offset and NN Del is a
+required second case, not a fallback (Peter, 2026-12-30)**; (iii) an inverted flux ratio equals a mirrored
 companion, so a swap of components looks like a sign fault; (iv) the files
 come from ESO only and are the 2017 products (ESO's PIONIER products since
 September 2023 come through OiDB and need their own licence check), with the
