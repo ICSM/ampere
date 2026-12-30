@@ -202,6 +202,7 @@ def check_jacobian(
     for index in chosen:
         name, value = function.arguments[index], stacks[index][0]
         event, size = value.shape, value.size
+        message = ""
         try:
             if differenced:
                 pair = (difference(index, None, None), difference(index, steps, None))

@@ -74,6 +74,8 @@ from .exceptions import DatasetError
 from .results_schema import FunctionSamples, ModelResult
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from numpy.typing import DTypeLike
+
     from .dataset import Failure, Simulation
 
 __all__ = [
@@ -393,8 +395,8 @@ def _warm_up(pool: concurrent.futures.Executor, workers: int) -> None:
 
 def _windowed_map[Item, Result](
     source: _PoolSource,
-    fn: Callable[[_Item], _Result],
-    items: Sequence[_Item],
+    fn: Callable[[Item], Result],
+    items: Sequence[Item],
     *,
     timeout: float | None,
     recover: bool,
@@ -418,8 +420,8 @@ def _windowed_map[Item, Result](
 
 def _windowed_loop[Item, Result](
     source: _PoolSource,
-    fn: Callable[[_Item], _Result],
-    items: Sequence[_Item],
+    fn: Callable[[Item], Result],
+    items: Sequence[Item],
     *,
     timeout: float | None,
     recover: bool,
@@ -475,7 +477,11 @@ def _windowed_loop[Item, Result](
                     # 2026-10-01, run 36935963691). The draw never left this
                     # process, so it heads the survivors exactly as an
                     # awaited draw would.
-                    survivors = [index, *(entry[0] for entry in inflight), *queue[cursor:]]
+                    survivors = [
+                        queue[cursor - 1],
+                        *(entry[0] for entry in inflight),
+                        *queue[cursor:],
+                    ]
                     broken = True
                     settle_broken(survivors)
                     inflight.clear()
@@ -525,8 +531,8 @@ def _windowed_loop[Item, Result](
 
 def _rerun_alone[Item, Result](
     source: _PoolSource,
-    fn: Callable[[_Item], _Result],
-    items: Sequence[_Item],
+    fn: Callable[[Item], Result],
+    items: Sequence[Item],
     results: list[Any],
     survivors: Sequence[int],
     timeout: float | None,
@@ -1361,7 +1367,7 @@ class ContainerBatch:
         )
 
 
-def _blank(count: int, shape: tuple[int, ...], dtype: np.dtype[Any]) -> np.ndarray:
+def _blank(count: int, shape: tuple[int, ...], dtype: DTypeLike) -> np.ndarray:
     """An array whose "this draw produced nothing" value says so where it can."""
     array = np.empty((count, *shape), dtype=dtype)
     array[...] = np.nan if array.dtype.kind in "fc" else 0

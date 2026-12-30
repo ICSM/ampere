@@ -59,7 +59,7 @@ import enum
 import functools
 import math
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any, ClassVar, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 import astropy.units as u
 import numpy as np
@@ -247,7 +247,7 @@ def _cho_solve(factor: tuple[np.ndarray, Any], rhs: Any) -> np.ndarray:
         or not matrix.flags.c_contiguous
         or matrix.flags.f_contiguous
     ):
-        return scipy.linalg.cho_solve(factor, rhs)
+        return cast("np.ndarray", scipy.linalg.cho_solve(factor, rhs))
     right = np.asarray_chkfinite(rhs)
     if (
         right.size == 0
@@ -255,7 +255,7 @@ def _cho_solve(factor: tuple[np.ndarray, Any], rhs: Any) -> np.ndarray:
         or np.iscomplexobj(right)
         or right.shape[0] != matrix.shape[0]
     ):
-        return scipy.linalg.cho_solve(factor, rhs)
+        return cast("np.ndarray", scipy.linalg.cho_solve(factor, rhs))
     (potrs,) = scipy.linalg.get_lapack_funcs(("potrs",), (matrix, right))
     solution, info = potrs(matrix.T, right, lower=not bool(lower))
     if info != 0:  # pragma: no cover - potrs reports only an illegal argument
@@ -982,7 +982,7 @@ class DenseGP(GPSolver):
                 "own scale."
             )
         try:
-            return scipy.linalg.cho_factor(total, lower=True)
+            return cast("tuple[np.ndarray, bool]", scipy.linalg.cho_factor(total, lower=True))
         except scipy.linalg.LinAlgError as error:
             raise LikelihoodError(
                 f"the covariance matrix K + diag(sigma^2) is not positive definite, so its "
@@ -1389,7 +1389,7 @@ class QuasisepGP(GPSolver):
 
         # celerite2.driver is the compiled extension: no stubs, so pyrefly
         # cannot resolve it. The name is public and documented.
-        from celerite2.driver import LinAlgError  # type: ignore[missing-import]
+        from celerite2.driver import LinAlgError  # pyrefly: ignore[missing-import] -- compiled, no stubs
 
         # celerite2's factorisation does not itself notice a diagonal that
         # cannot belong to a covariance: it returns NaN quietly, where
@@ -1780,7 +1780,9 @@ class HilbertSpaceGP(GPSolver):
             )
         return diagonal
 
-    def _factor(self, scaled: np.ndarray, diagonal: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def _factor(
+        self, scaled: np.ndarray, diagonal: np.ndarray
+    ) -> tuple[np.ndarray, tuple[np.ndarray, bool]]:
         r"""``(D⁻¹ tilde-Phi, cho_factor(M))`` — the one factorisation everything uses."""
         weighted = scaled / diagonal[:, None]
         capacitance = np.eye(scaled.shape[1], dtype=DTYPE) + scaled.T @ weighted
@@ -1793,7 +1795,7 @@ class HilbertSpaceGP(GPSolver):
                 f"every admissible hyperparameter, so this is a numerical rather than a "
                 f"structural failure: reduce basis_size, or raise the jitter."
             ) from error
-        return weighted, factor
+        return weighted, cast("tuple[np.ndarray, bool]", factor)
 
     def _solve(
         self,
@@ -1873,7 +1875,9 @@ class HilbertSpaceGP(GPSolver):
         weighted, factor = self._factor(scaled, diagonal)
         alpha = self._solve(scaled, diagonal, weighted, factor, residuals)
         # ``weighted`` is D^-1 tilde-Phi, whose rows are the u_i above.
-        triangular = scipy.linalg.solve_triangular(factor[0], weighted.T, lower=True)
+        triangular = cast(
+            "np.ndarray", scipy.linalg.solve_triangular(factor[0], weighted.T, lower=True)
+        )
         precision_diagonal = 1.0 / diagonal - np.sum(triangular * triangular, axis=0)
         rows = np.shape(residuals)[0]
         columns = _components(residuals)
@@ -1922,7 +1926,9 @@ class HilbertSpaceGP(GPSolver):
             target = _as_points(at, "conditioning grid", dimensions=points.shape[1])
             target_scaled = self._scaled_basis(kernel, basis, target, values)
         mean = target_scaled @ (scaled.T @ alpha)
-        triangular = scipy.linalg.solve_triangular(factor[0], target_scaled.T, lower=True)
+        triangular = cast(
+            "np.ndarray", scipy.linalg.solve_triangular(factor[0], target_scaled.T, lower=True)
+        )
         posterior = np.sum(triangular * triangular, axis=0)
         return GPConditional(mean=mean, variance=np.asarray(posterior, dtype=DTYPE))
 
@@ -2305,6 +2311,9 @@ class GaussianProcessNoise(NoiseModel):
     """
 
     CORRELATED: ClassVar[bool] = True
+
+    # Set only on the copy with_fixed_covariance() makes; absent otherwise.
+    _fixed_component: FixedCovarianceNoise | None
 
     def __init__(
         self,

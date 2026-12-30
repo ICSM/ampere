@@ -69,7 +69,7 @@ import operator
 import types
 import warnings
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, cast, runtime_checkable
 
 import astropy.units as u
 import numpy as np
@@ -773,7 +773,7 @@ def _evaluate_derived(node: ast.expr, ops: Any, bound: Mapping[str, Any]) -> Any
     if isinstance(node, ast.Name):
         return bound[node.id]
     if isinstance(node, ast.Constant):
-        return float(node.value)
+        return float(cast("float", node.value))  # the check let only real numbers through
     if isinstance(node, ast.BinOp):
         return _DERIVED_BINARY[type(node.op)](
             _evaluate_derived(node.left, ops, bound), _evaluate_derived(node.right, ops, bound)
@@ -1518,7 +1518,7 @@ class Parameter:
             return False
         if self.prior is not None and not _priors_equal(self.prior, other.prior):
             return False
-        return (
+        return bool(
             self.name == other.name
             and self.fixed == other.fixed
             and self.shape == other.shape
@@ -1661,7 +1661,7 @@ class Buffer:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Buffer):
             return NotImplemented
-        return (
+        return bool(
             self.name == other.name
             and self.unit == other.unit
             and self.description == other.description
@@ -2982,7 +2982,8 @@ class ParameterSet:
                 resolved[name] = _derived_value(parameter, resolved)
                 continue
             prior = parameter.prior
-            frozen = prior.bind(resolved) if isinstance(prior, HierarchicalPrior) else prior
+            # Any: the Prior protocol does not declare rvs, which this draw needs.
+            frozen: Any = prior.bind(resolved) if isinstance(prior, HierarchicalPrior) else prior
             size = parameter.shape if parameter.shape else None
             drawn = np.asarray(frozen.rvs(size=size, random_state=generator), dtype=float)
             resolved[name] = drawn if parameter.shape else float(drawn)
@@ -3322,7 +3323,7 @@ def _native_derived_value(parameter: Parameter, resolved: Mapping[str, Value]) -
         return np.broadcast_to(np.asarray(value, dtype=float), parameter.shape).copy()
     namespace = getattr(value, "__array_namespace__", None)
     if callable(namespace):
-        return namespace().broadcast_to(value, parameter.shape)
+        return cast("Any", namespace()).broadcast_to(value, parameter.shape)
     return value.broadcast_to(parameter.shape)
 
 

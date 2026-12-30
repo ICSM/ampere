@@ -49,7 +49,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, cast, runtime_checkable
 
 
 from .exceptions import LoweringError, ParameterError
@@ -135,7 +135,9 @@ def log_likelihood_terms_of(realised: Realisation) -> Callable[[Any], Mapping[st
     :func:`realise` uses to give a backend a legible error.
     """
     terms = getattr(realised, "log_likelihood_terms", None)
-    return terms if callable(terms) else None
+    if not callable(terms):
+        return None
+    return cast("Callable[[Any], Mapping[str, Any]]", terms)
 
 
 def simulate_batched_of(realised: Realisation) -> Callable[..., Any] | None:

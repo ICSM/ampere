@@ -113,7 +113,7 @@ import functools
 import itertools
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any, ClassVar, Protocol
+from typing import Any, ClassVar, Protocol, cast
 
 import numpy as np
 import scipy.linalg
@@ -1084,13 +1084,23 @@ class EquispacedFourierGP(GPSolver):
                 f"EquispacedFourierGP's jitter must be finite and >= 0, got {self.jitter!r}."
             )
 
+    @property
+    def _assembly(self) -> str:
+        """``assembly``, typed: a checker sees an InitVar as no attribute at all."""
+        return self.assembly  # pyrefly: ignore[missing-attribute] -- InitVar kept by __post_init__
+
+    @property
+    def _threads(self) -> int | None:
+        """``nufft_threads``, typed, for the same reason."""
+        return self.nufft_threads  # pyrefly: ignore[missing-attribute] -- as ``assembly`` above
+
     def __repr__(self) -> str:
         """The fields, and the two InitVars, which are not fields, where they were chosen."""
         shown = {field.name: getattr(self, field.name) for field in dataclasses.fields(self)}
-        if self.assembly != "auto":
-            shown["assembly"] = self.assembly
-        if not isinstance(self.nufft_threads, DefaultThreads):
-            shown["nufft_threads"] = self.nufft_threads
+        if self._assembly != "auto":
+            shown["assembly"] = self._assembly
+        if not isinstance(self._threads, DefaultThreads):
+            shown["nufft_threads"] = self._threads
         return f"{type(self).__name__}({', '.join(f'{k}={v!r}' for k, v in shown.items())})"
 
     @property
@@ -1112,9 +1122,9 @@ class EquispacedFourierGP(GPSolver):
         config: dict[str, Any] = {
             "basis_size": [int(count) for count in self.counts],
             "boundary_factor": float(self.boundary_factor),
-            "assembly": self.assembly,
+            "assembly": self._assembly,
         }
-        if self.assembly == "direct":
+        if self._assembly == "direct":
             return config
         library = self._transform_library()
         return {
@@ -1123,7 +1133,7 @@ class EquispacedFourierGP(GPSolver):
             "transform_tolerance": TRANSFORM_TOLERANCE,
             "transform_library": library.name,
             "transform_version": library.version,
-            "nufft_threads": recorded_threads(self.nufft_threads),
+            "nufft_threads": recorded_threads(self._threads),
         }
 
     def provenance_at(self, n_samples: int) -> Mapping[str, Any]:
@@ -1167,7 +1177,7 @@ class EquispacedFourierGP(GPSolver):
         size of its own. See :func:`~ampere.core._nufft.choose_assembly`.
         """
         return choose_assembly(
-            self.assembly,
+            self._assembly,
             rows,
             self.counts,
             self._transform_library,
@@ -1204,9 +1214,7 @@ class EquispacedFourierGP(GPSolver):
         if self._path(int(points.shape[0])) == "nufft":
             coordinates = transform_coordinates(points, grid.centre, grid.spacing)
             shape = [2 * count - 1 for count in grid.counts]
-            generator = type1(
-                coordinates, 1.0 / diagonal, shape, sign=-1, threads=self.nufft_threads
-            )
+            generator = type1(coordinates, 1.0 / diagonal, shape, sign=-1, threads=self._threads)
         else:
             generator = toeplitz_generator(grid, points, 1.0 / diagonal)
         root = np.sqrt(weights)
@@ -1222,7 +1230,7 @@ class EquispacedFourierGP(GPSolver):
                 f"every admissible hyperparameter, so this is a numerical rather than a "
                 f"structural failure: reduce basis_size, or raise the jitter."
             ) from error
-        return root, factor
+        return root, cast("tuple[np.ndarray, bool]", factor)
 
     def _right_hand_side(
         self,
@@ -1236,7 +1244,7 @@ class EquispacedFourierGP(GPSolver):
         if self._path(int(points.shape[0])) == "nufft":
             coordinates = transform_coordinates(points, grid.centre, grid.spacing)
             weighted = residuals.T / diagonal
-            modes = type1(coordinates, weighted, grid.counts, sign=-1, threads=self.nufft_threads)
+            modes = type1(coordinates, weighted, grid.counts, sign=-1, threads=self._threads)
             projected = modes.reshape((*residuals.shape[1:], grid.size)).T
             return projected * (root if residuals.ndim == 1 else root[:, None])
         if residuals.ndim == 1:
@@ -1299,7 +1307,7 @@ class EquispacedFourierGP(GPSolver):
         if self._path(rows, tables=False) == "nufft":
             coordinates = transform_coordinates(target, grid.centre, grid.spacing)
             scaled = (coefficients.T * root).reshape((-1, *grid.counts))
-            mean = real_type2(coordinates, scaled, threads=self.nufft_threads).T
+            mean = real_type2(coordinates, scaled, threads=self._threads).T
             inverse = _cho_solve(factor, np.eye(grid.size, dtype=CDTYPE))
             inverse = inverse * root[:, None] * root[None, :]
             index = _difference_index(grid).reshape(-1)
@@ -1309,7 +1317,7 @@ class EquispacedFourierGP(GPSolver):
                 index, inverse.imag.reshape(-1), size
             )
             sums = sums.reshape((1, *shape))
-            posterior = real_type2(coordinates, sums, threads=self.nufft_threads)[0]
+            posterior = real_type2(coordinates, sums, threads=self._threads)[0]
             # A sum of squares, which the transform returns to its tolerance only.
             return mean.reshape((rows, *coefficients.shape[1:])), np.maximum(posterior, 0.0)
         mean = np.zeros((rows, *coefficients.shape[1:]), dtype=DTYPE)
@@ -1470,5 +1478,5 @@ class EquispacedFourierGP(GPSolver):
         real, imaginary = mode_coefficients(layout, (draws.T * root).T, NumpyOps())
         modes = (real + 1j * imaginary).T.reshape((-1, *grid.counts))
         coordinates = transform_coordinates(selected, grid.centre, grid.spacing)
-        latent = real_type2(coordinates, modes, threads=self.nufft_threads)
+        latent = real_type2(coordinates, modes, threads=self._threads)
         return latent.T.reshape((-1, *draws.shape[1:]))
