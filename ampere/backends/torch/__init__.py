@@ -274,7 +274,7 @@ from .sharding import DistributedSharder, SingleDeviceSharder, available_devices
 # drivers get a differentiable density without importing a backend.
 from ampere.core import register_realisation as _register_realisation
 
-_register_realisation(BACKEND, lower_problem, builtin=True)  # pyrefly: ignore[bad-argument-type] -- argument named otherwise
+_register_realisation(BACKEND, lower_problem, builtin=True)
 
 __all__ = [
     "BACKEND",

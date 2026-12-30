@@ -109,8 +109,11 @@ class Realisation(Protocol):
     def free_size(self) -> int:
         """Length of the unconstrained free vector; must equal the problem's."""
 
-    def log_prob_unconstrained(self, theta: Any) -> Any:
-        """``log p(θ) + log p(data | θ)`` plus the change of variables, natively."""
+    def log_prob_unconstrained(self, theta: Any, /) -> Any:
+        """``log p(θ) + log p(data | θ)`` plus the change of variables, natively.
+
+        Positional-only: the argument's name is the backend's own choice.
+        """
 
 
 def log_likelihood_terms_of(realised: Realisation) -> Callable[[Any], Mapping[str, Any]] | None:
