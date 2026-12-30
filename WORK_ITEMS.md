@@ -6343,7 +6343,7 @@ gates dev, torch and jax.
 reported and left alone by the work named in its heading. Thresholds in their
 Accept lines are the drafter's proposals.
 
-### W8.46 — `optimise(method="vi")` with a differentiated foreign function [S; Sonnet] (drafted 2026-12-29; found by W8.21's agent, PR #121; not ruled: for Peter to order)
+### W8.46 — `optimise(method="vi")` with a differentiated foreign function [S; Sonnet] (drafted 2026-12-29; found by W8.21's agent, PR #121; ruled by Peter 2026-12-30: before `1.0.0b3`)
 `optimise(method="vi")` fails on any problem with a differentiated foreign
 function, on torch and jax, with a raw `ForeignDerivativeError` that does not
 mention `method="map"`, which works. **Questions the record does not
@@ -6357,7 +6357,7 @@ stated tolerance with one `HessianFallbackWarning`; the same for
 `VIEngine(guide="laplace")`; problems with no foreign function unchanged; a
 changelog line; gates dev, torch and jax.
 
-### W8.47 — Copies of a solver that lose its device, dtype or provider [S; Sonnet] (drafted 2026-12-29; found on PRs #114 and #120, and at W7.10; not ruled: for Peter to order)
+### W8.47 — Copies of a solver that lose its device, dtype or provider [S; Sonnet] (drafted 2026-12-29; found on PRs #114 and #120, and at W7.10; ruled by Peter 2026-12-30: before `1.0.0b3`)
 Confirmed on master. **torch:** `configured(device=…)` then
 `configured(dtype=…)` returns the solver to the CPU, and the reverse order
 loses the dtype, on `DenseGP` and `HilbertSpaceGP`. **jax:**
@@ -6371,7 +6371,7 @@ which edits the same files. **Accept:** for every solver on both backends,
 both orders of `configured` and a `replace` of each public field keep every
 other setting; no hash moved; a changelog line; gates dev, torch and jax.
 
-### W8.48 — `HilbertSpaceGP`: NaN gradients, and float32 far from the origin [S; Opus] (drafted 2026-12-29; found by the review of PR #113; not ruled: for Peter to order)
+### W8.48 — `HilbertSpaceGP`: NaN gradients, and float32 far from the origin [S; Opus] (drafted 2026-12-29; found by the review of PR #113; ruled by Peter 2026-12-30: before `1.0.0b3`)
 Two faults on master. **(1)** Once the spectral density underflows, the value
 is finite and the gradient NaN: on jax from a length scale of 2 (the data's
 half-extent) at a basis of 64, well inside ordinary priors. **(2)** On torch,
@@ -6385,7 +6385,7 @@ half-extents and bases to 256 on both backends; the Julian-date case within
 1e-2 nats of float64; float64 values unchanged to 1e-12 relative; no hash
 moved; a changelog line; gates dev, torch and jax.
 
-### W8.49 — jax: the Student-t tails' second derivative at zero residual [S; Opus] (drafted 2026-12-29; found by W8.38's agent, PR #126; not ruled: for Peter to order)
+### W8.49 — jax: the Student-t tails' second derivative at zero residual [S; Opus] (drafted 2026-12-29; found by W8.38's agent, PR #126; ruled by Peter 2026-12-30: before `1.0.0b3`)
 The second derivatives of `_student_t_logcdf` and `_student_t_logsf`
 (`ampere/backends/jax/families.py`) are NaN at a residual of exactly 0.
 **Questions the record does not settle:** which fits meet it (these are the
@@ -6396,7 +6396,7 @@ with a high-precision reference to 1e-8 relative for ν from 1 to 100; values
 and first derivatives bit-identical; the first case above run before and
 after; a changelog line if a fit could meet it; gates dev and jax.
 
-### W8.50 — jax `QuasisepGP(provider="scan")`: the value alone is not linear on the CPU [S; Opus] (drafted 2026-12-29; found by W8.7's agent and the review of PR #113; not ruled: for Peter to order)
+### W8.50 — jax `QuasisepGP(provider="scan")`: the value alone is not linear on the CPU [S; Opus] (drafted 2026-12-29; found by W8.7's agent and the review of PR #113; ruled by Peter 2026-12-30: after `1.0.0b3`)
 On the CPU the scan provider's value alone scales between N^1.5 and N²: 74 s
 at 10⁶ points against 2 s for the value with its gradient. Engines that take
 no gradient evaluate exactly that. **Questions the record does not settle:**
@@ -6407,7 +6407,7 @@ agreeing to 1e-12 relative and gradients unchanged; a row in `tests/scaling`;
 if the cause is in jax itself, a line in `solvers.rst` instead; gates dev and
 jax.
 
-### W8.51 — `predictive_check` with every parameter fixed [XS; Sonnet] (drafted 2026-12-29; found by the review of PR #124; not ruled: for Peter to order)
+### W8.51 — `predictive_check` with every parameter fixed [XS; Sonnet] (drafted 2026-12-29; found by the review of PR #124; ruled by Peter 2026-12-30: before `1.0.0b3`)
 On master too, it raises a bare `KeyError('chain')`. **Questions the record
 does not settle:** whether the check has a meaning there (the replicated data
 are still drawn at one θ) or is refused by name. **Depends:** W8.25 (PR
@@ -6415,7 +6415,7 @@ are still drawn at one θ) or is refused by name. **Depends:** W8.25 (PR
 form, or a `ResultsError` naming the cause; `plot_predictive_check` the same;
 other runs unchanged; gates dev.
 
-### W8.52 — Plots on joint runs and on visibilities [S; Sonnet] (drafted 2026-12-29; found by the review of PR #111 and by W8.33's agent, PR #119; not ruled: for Peter to order)
+### W8.52 — Plots on joint runs and on visibilities [S; Sonnet] (drafted 2026-12-29; found by the review of PR #111 and by W8.33's agent, PR #119; ruled by Peter 2026-12-30: before `1.0.0b3`)
 **(1)** `plot_residuals` gives no GP warning for a joint run and titles its
 members "structure detected", because `gp_datasets` reads only
 `ampere_likelihoods`; its whiteness test so treats members the group
@@ -6430,7 +6430,7 @@ with its own GP is; every plot that takes `datasets=` run with `None` on
 visibilities, closure phases and a mixed group; other plots' drawn numbers
 unchanged; a changelog line; gates dev.
 
-### W8.53 — `gp_localisation(at=…)` off a spectrum, and `arviz.loo` with masks [S; Sonnet] (drafted 2026-12-29; found on PR #116; not ruled: for Peter to order)
+### W8.53 — `gp_localisation(at=…)` off a spectrum, and `arviz.loo` with masks [S; Sonnet] (drafted 2026-12-29; found on PR #116; ruled by Peter 2026-12-30: before `1.0.0b3`)
 **(1)** `gp_localisation(at=…)` raises a raw xarray error on images and
 visibilities. **(2)** `arviz.loo` on the pointwise group returns NaN as soon
 as one sample is masked, spectra included, and its warning does not name the
@@ -6444,7 +6444,7 @@ with those samples removed, by the documented route; groups with no mask
 byte-identical; `results.md` amended with a decision-log row if a stored
 group changes; a changelog line; gates dev.
 
-### W8.54 — Two things a problem does not see: a joint group's capabilities and a step's settings [S; Opus] (drafted 2026-12-29; found by W8.20's agent, PR #108; not ruled: for Peter to order)
+### W8.54 — Two things a problem does not see: a joint group's capabilities and a step's settings [S; Opus] (drafted 2026-12-29; found by W8.20's agent, PR #108; ruled by Peter 2026-12-30: after `1.0.0b3`)
 **(1)** `FittingProblem._labelled_capability_parts` lists the models and each
 dataset's parts but no joint noise group, so a group's own capabilities are
 not asked about. **(2)** An instrument step is fingerprinted by its class
@@ -6461,7 +6461,7 @@ shipped step and the settings that reach no hash, with a pair of problems
 that share a hash and differ in log-density if one exists; gates dev, torch
 and jax.
 
-### W8.55 — `LSFConvolution`'s bare `TypeError` [XS; Sonnet] (drafted 2026-12-29; found on PR #114; not ruled: for Peter to order)
+### W8.55 — `LSFConvolution`'s bare `TypeError` [XS; Sonnet] (drafted 2026-12-29; found on PR #114; ruled by Peter 2026-12-30: before `1.0.0b3`)
 A list, an array or a function given as `resolving_power` is refused with a
 bare `TypeError`. The step takes one number for the whole spectrum (a
 constant R or a constant FWHM), and a user with a resolution curve is not
@@ -6471,7 +6471,7 @@ varying R is a feature, not asked for here. **Depends:** W8.13 (PR #114).
 it takes and the constant-FWHM form; valid values unchanged; gates dev, torch
 and jax.
 
-### W8.56 — A radial-velocity step [S; Opus] (drafted 2026-12-29; found by W8.11's agent, PR #125; not ruled: for Peter to order)
+### W8.56 — A radial-velocity step [S; Opus] (drafted 2026-12-29; found by W8.11's agent, PR #125; ruled by Peter 2026-12-30: after `1.0.0b3`, a feature; W8.11's documentation reworded meanwhile)
 W8.11's text assumes a dataset can carry "its own `Resample` and
 radial-velocity step", and ampere ships no such step. `from_specutils` does
 not apply a redshift or convert air wavelengths, as ruled, so a user has no
@@ -6487,7 +6487,7 @@ enough at the prior's extremes; the step in the conformance suite and in
 `photometry_spectra.rst`; a decision-log row if a contract names the steps;
 a changelog line; gates dev, torch and jax.
 
-### W8.57 — ν under masking in `FixedCovarianceNoise` [S; Opus] (drafted 2026-12-29; found by the review of W8.28's derivation; not ruled: for Peter to order)
+### W8.57 — ν under masking in `FixedCovarianceNoise` [S; Opus] (drafted 2026-12-29; found by the review of W8.28's derivation; ruled by Peter 2026-12-30: before `1.0.0b3`)
 With `family="student_t"` the degrees of freedom depend on how a sample is
 left out: a row struck by the mask keeps ν = n − p_full, while an excised
 sample gives n − p_retained. So one retained data set has two likelihoods.
@@ -6501,7 +6501,7 @@ then either one rule on the three backends, with a decision-log row and the
 values that move stated, or the documented difference with an example; a
 changelog line if values move; gates dev, and torch and jax if they do.
 
-### W8.58 — Test-suite housekeeping from the Phase 8 reviews [S; Sonnet] (drafted 2026-12-29; found on PRs #113, #120, #121 and #126; not ruled: for Peter to order)
+### W8.58 — Test-suite housekeeping from the Phase 8 reviews [S; Sonnet] (drafted 2026-12-29; found on PRs #113, #120, #121 and #126; ruled by Peter 2026-12-30: after `1.0.0b3`)
 **(1)** `test_nuts_from_the_map_adapts_faster_than_from_the_prior[torch]`
 takes about 10 minutes and is not marked `heavy`. **(2)** `tests/scaling` and
 `tests/gpu` each hold a `test_solver_table.py`; one is renamed. **(3)** No
@@ -6518,7 +6518,7 @@ script that names the renamed one updated; (3) a `heavy` row on torch and jax
 pinning recovery and an ESS ratio, not a divergence count; (4) the sentence
 with the measured difference; gates dev, torch and jax.
 
-### W8.59 — `Fatal Python error: gilstate_tss_set` when a torch process exits [S; Opus] (drafted 2026-12-29; found on PRs #121 and #122; not ruled: for Peter to order)
+### W8.59 — `Fatal Python error: gilstate_tss_set` when a torch process exits [S; Opus] (drafted 2026-12-29; found on PRs #121 and #122; ruled by Peter 2026-12-30: after `1.0.0b3`)
 A torch process that runs emcee, NUTS, VI and `optimise("map")` in turn ends
 with this error at interpreter exit (code 134), after every result is
 printed; seen twice, with and without an executor, and caused by no open PR.
@@ -6582,7 +6582,7 @@ reproduces legacy's widening factors along both arms to the precision PR
 #112's table gives them, and a recommendation for Peter; nothing under
 `ampere/` changed without his ruling on the memo.
 
-### W8.63 — torch: a noise model's `dtype` that a lowered fit does not use [S; Opus] (drafted 2026-12-30; found by W8.28's agent, PR #129; not ruled: for Peter to order)
+### W8.63 — torch: a noise model's `dtype` that a lowered fit does not use [S; Opus] (drafted 2026-12-30; found by W8.28's agent, PR #129; ruled by Peter 2026-12-30: before `1.0.0b3`)
 On torch, `dtype=torch.float32` on a `FixedCovarianceNoise` beside
 uncertainties has no effect on how a lowered fit scores it: the residual
 arrives in float64 whatever the noise model was given (the agent recorded
