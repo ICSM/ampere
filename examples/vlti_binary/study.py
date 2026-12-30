@@ -20,11 +20,11 @@ scored by a Gaussian family, closure phases by a von Mises.
     phase brings one latent value and the fit needs a gradient: torch and jax only.
 
 **The width.** ``Binary`` gives both stars one Gaussian width; the paper gives them
-two uniform discs. A disc of diameter ``d`` and a Gaussian of full width ``w`` have
-the same visibility to second order in the baseline when ``w = d sqrt(ln 2 / 2)``, so
-the width is **fixed** (it is a buffer) at that of the flux-weighted mean square of
-the paper's diameters (:func:`equivalent_width`). :func:`width_cost` measures what the
-shared width does to the answer.
+two discs, whose limb darkening is ignored here. A uniform disc of diameter ``d`` and a
+Gaussian of full width ``w`` have the same visibility to second order in the baseline
+when ``w = d sqrt(ln 2 / 2)``, so the width is **fixed** (it is a buffer) at that of
+the flux-weighted mean square of the paper's diameters (:func:`equivalent_width`).
+:func:`width_cost` measures what the shared width does to the answer.
 
 **Where the chains start.** The likelihood of a binary on six baselines has a local
 maximum at every fringe, and nearly all of them are hopeless, so a chain started from
@@ -34,8 +34,14 @@ published number, and polishes the best. Chains start around that point; their R
 therefore says that they agree about *that* maximum, and the grid, with the nested
 sampler that draws from the whole prior, says that no other is worth having.
 
-Nothing here reads the published offset except :func:`compare`, and the width, which
-is the paper's assumption and not its result.
+**What is taken from the paper.** Only :func:`compare` reads the published offset.
+The width takes the paper's two diameters, which it held fixed, and weights them by the
+flux ratio it *found*: a result, then, though one that hardly matters
+(:func:`equivalent_width`).
+
+**One file at a time.** A star's two files are two measurements of one companion.
+:func:`split` fits each file, and each observable in it, by least squares, and
+:func:`run_arm` takes a ``files`` argument to sample one alone.
 """
 
 from __future__ import annotations
@@ -79,6 +85,7 @@ __all__ = [
     "find_companion",
     "fit",
     "offsets",
+    "split",
     "unequal_pair",
     "width_cost",
 ]
@@ -168,11 +175,14 @@ def _modules(backend: str) -> tuple[Any, Any]:
 
 
 def equivalent_width(star: Star) -> float:
-    """The one Gaussian FWHM, mas, that stands for the paper's two uniform discs.
+    """The one Gaussian FWHM, mas, that stands for the paper's two discs.
 
-    To second order a disc's visibility is ``1 - (pi d rho)^2 / 8`` and a Gaussian's
-    ``1 - (pi w rho)^2 / (4 ln 2)``; the pair's envelope takes the flux-weighted mean
-    of the squared diameters.
+    To second order a uniform disc's visibility is ``1 - (pi d rho)^2 / 8`` and a
+    Gaussian's ``1 - (pi w rho)^2 / (4 ln 2)``; the pair's envelope takes the
+    flux-weighted mean of the squared diameters. The paper's diameters are
+    limb-darkened ones, taken here as uniform. The weight is the *published* flux
+    ratio, which the paper fitted; any
+    weight from 0.05 to one moves the fitted offset by at most 0.0002 mas.
     """
     first, second = star.diameters
     ratio = star.flux_ratio
@@ -210,9 +220,13 @@ def build_problem(
     arm: str = "independent",
     *,
     width: float | None = None,
+    files: Sequence[int] = (1, 2),
     seed: int = SEED,
 ) -> FittingProblem:
-    """One shared ``Binary`` and the star's four datasets, on *backend*, under *arm*."""
+    """One shared ``Binary`` and the star's four datasets, on *backend*, under *arm*.
+
+    *files* keeps only the datasets of those files, numbered from one.
+    """
     pieces, itf = _modules(backend)
     fwhm = equivalent_width(star) if width is None else float(width)
     # The model keeps its own, evenly spaced grid. The four instruments ask only for the
@@ -230,7 +244,9 @@ def build_problem(
     )
     datasets = {}
     for label, container in read(star).items():
-        kind = label.split("_")[0]
+        kind, number = label.split("_")
+        if int(number) not in files:
+            continue
         family = GaussianFamily() if kind == "vis2" else VonMisesFamily()
         datasets[label] = Dataset(
             container,
@@ -264,7 +280,7 @@ def _residuals(observed: Mapping[str, Any], predicted: Mapping[str, Any]) -> dic
             difference = np.angle(np.exp(1j * difference))
         keep = np.ones(difference.shape, bool) if data.mask is None else ~np.asarray(data.mask)
         collected[kind].append((difference / np.asarray(data.uncertainty))[keep])
-    return {kind: np.concatenate(parts) for kind, parts in collected.items()}
+    return {kind: np.concatenate(parts) for kind, parts in collected.items() if parts}
 
 
 def _predict(
@@ -355,6 +371,35 @@ def width_cost(star: Star) -> dict[str, np.ndarray]:
     return found
 
 
+def split(star: Star) -> dict[tuple[str, str], tuple[np.ndarray, np.ndarray, float]]:
+    """Least squares on parts of the data, keyed by (files, observables).
+
+    Each value is ``(east, north, flux ratio)``, the covariance the files' errors imply,
+    and chi-square per sample. Every part starts from the best fit to all the data, so a
+    part is asked where *it* would move the companion, not whether it could find it.
+    """
+    observed = read(star)
+    problem = build_problem(star)
+    start = find_companion(star, problem=problem)
+    found = {}
+    for files in ("1 and 2", "1", "2"):
+        for kinds in ("both", "vis2", "t3"):
+            chosen = {
+                label: data
+                for label, data in observed.items()
+                if label.split("_")[1] in files and kinds in ("both", label.split("_")[0])
+            }
+
+            def residual(point: np.ndarray, chosen: dict[str, Any] = chosen) -> np.ndarray:
+                predicted = _predict(problem, star, tuple(point), False)
+                return np.concatenate(list(_residuals(chosen, predicted).values()))
+
+            result = scipy.optimize.least_squares(residual, start, x_scale=1e-2, diff_step=1e-4)
+            covariance = np.linalg.inv(result.jac.T @ result.jac)
+            found[files, kinds] = (result.x, covariance, float(np.mean(result.fun**2)))
+    return found
+
+
 # ---------------------------------------------------------------------------
 # Finding the companion
 # ---------------------------------------------------------------------------
@@ -423,19 +468,20 @@ def fit(
     *,
     budget: Budget | None = None,
     best: np.ndarray | None = None,
+    files: Sequence[int] = (1, 2),
 ) -> tuple[Any, float]:
     """Sample one arm; the run, and its wall time in seconds (sampling only)."""
     from ampere.inference import DynestyEngine, EmceeEngine, NUTSEngine
 
     if budget is None:
         budget = BUDGETS["emcee" if backend == "reference" else "nuts"]
-    problem = build_problem(star, backend, arm)
+    problem = build_problem(star, backend, arm, files=files)
     if budget.engine == "dynesty":
         started = time.perf_counter()
         run = DynestyEngine(problem, live_points=budget.draws).run()
         return run, time.perf_counter() - started
     if best is None:
-        best = find_companion(star)
+        best = find_companion(star, problem=build_problem(star, files=files))
     starts = _starts(problem, best, budget.chains)
     started = time.perf_counter()
     if budget.engine == "emcee":
@@ -488,6 +534,8 @@ class Comparison:
     flux_sigma: float
     #: The fraction of draws nearer the published offset than its mirror image.
     right_side: float
+    #: Which of the star's files were fitted.
+    files: tuple[int, ...] = (1, 2)
 
     @property
     def passes(self) -> bool:
@@ -495,7 +543,14 @@ class Comparison:
 
 
 def compare(
-    star: Star, run: Any, *, backend: str, arm: str, budget: Budget, seconds: float
+    star: Star,
+    run: Any,
+    *,
+    backend: str,
+    arm: str,
+    budget: Budget,
+    seconds: float,
+    files: Sequence[int] = (1, 2),
 ) -> Comparison:
     """Summarise *run* and set it beside the published row."""
     import arviz
@@ -532,15 +587,21 @@ def compare(
         distance=distance,
         flux_sigma=(quantiles["flux_ratio"][1] - star.flux_ratio) / flux_error,
         right_side=float(np.mean(side)),
+        files=tuple(files),
     )
 
 
 def run_arm(
-    name: str, backend: str, arm: str, budget: Budget | None = None, best: np.ndarray | None = None
+    name: str,
+    backend: str,
+    arm: str,
+    budget: Budget | None = None,
+    best: np.ndarray | None = None,
+    files: Sequence[int] = (1, 2),
 ) -> Comparison:
     """:func:`fit` and :func:`compare` for the star called *name*."""
     star = STARS[name]
     if budget is None:
         budget = BUDGETS["emcee" if backend == "reference" else "nuts"]
-    run, seconds = fit(star, backend, arm, budget=budget, best=best)
-    return compare(star, run, backend=backend, arm=arm, budget=budget, seconds=seconds)
+    run, seconds = fit(star, backend, arm, budget=budget, best=best, files=files)
+    return compare(star, run, backend=backend, arm=arm, budget=budget, seconds=seconds, files=files)

@@ -218,6 +218,25 @@ class TestTheFit:
         self.check("KW Hya", backend, budget, ess=50.0)
 
 
+class TestTheTwoFiles:
+    def test_kw_hyas_files_disagree(self) -> None:
+        """File 1 alone misses the tolerance; the pass rests on the two together.
+
+        Least squares, so there are no draws to pin. The offsets are 0.025, 0.008 and
+        0.009 mas from the paper's and the files 0.032 mas apart, northward.
+        """
+        star = STARS["KW Hya"]
+        parts = study.split(star)
+        distance = {
+            files: float(np.hypot(*(parts[files, "both"][0][:2] - (star.east, star.north))))
+            for files in ("1", "2", "1 and 2")
+        }
+        assert distance["1"] > TOLERANCE
+        assert max(distance["2"], distance["1 and 2"]) < 0.75 * TOLERANCE
+        north = parts["1", "both"][0][1] - parts["2", "both"][0][1]
+        assert north == pytest.approx(0.032, abs=0.005)
+
+
 class TestWhatTheSharedWidthCosts:
     def test_far_less_than_the_tolerance(self) -> None:
         found = study.width_cost(STARS["KW Hya"])
