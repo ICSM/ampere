@@ -7,12 +7,15 @@ from the covariance under test.
 
 from __future__ import annotations
 
+import itertools
+import logging
 import math
 import warnings
 from typing import Any
 
 import numpy as np
 import pytest
+import scipy.integrate
 import scipy.signal
 import scipy.stats as st
 
@@ -30,6 +33,7 @@ from ampere.core import (
     realise,
     registered_realisations,
 )
+from ampere.core.scale_mixture import largest_step
 
 from .backends.reference import ReferenceBackend
 from .composition import COORDINATE_UNIT, FLUX_UNIT
@@ -83,18 +87,23 @@ def score(noise: Any, predicted: Spectrum, observed: Spectrum) -> float:
     return likelihood.log_prob(predicted, observed)
 
 
-def moment_matched(p: int, scale: np.ndarray, extra: np.ndarray, nu: float) -> Any:
-    """Heavens, Whiteway & Sellentin (2026), eqs. 11-14, with an explicit inverse."""
-    total = extra + nu / (nu - 2.0) * scale
-    ratio = np.linalg.inv(total) @ scale
-    kappa = (
-        2.0
-        * nu**2
-        / ((nu - 2.0) ** 2 * (nu - 4.0))
-        * (np.trace(ratio) ** 2 + 2.0 * np.trace(ratio @ ratio))
-    )
-    matched = 4.0 + 2.0 * p * (p + 2) / kappa
-    return st.multivariate_t(np.zeros(p), (matched - 2.0) / matched * total, df=matched)
+def convolved(scale: np.ndarray, rest: np.ndarray, nu: float) -> float:
+    """``log int Gamma(l; nu/2, nu/2) N(RESIDUAL; 0, rest + scale / l) dl``, by adaptive quadrature.
+
+    A Student-t of scale matrix *scale* plus a normal of covariance *rest*, with a
+    dense factorisation at every point the rule asks for.
+    """
+    prior = st.gamma(nu / 2, scale=2 / nu)
+
+    def integrand(v: float) -> float:
+        normal = st.multivariate_normal(np.zeros(len(scale)), rest + scale * math.exp(-v))
+        return math.exp(normal.logpdf(RESIDUAL[: len(scale)]) + prior.logpdf(math.exp(v)) + v)
+
+    pieces = [
+        scipy.integrate.quad(integrand, a, b, epsabs=0.0, epsrel=1e-12)[0]
+        for a, b in itertools.pairwise(np.linspace(-6.0, 2.0, 5))
+    ]
+    return math.log(sum(pieces))
 
 
 class TestTheDensity:
@@ -162,16 +171,98 @@ class TestTheDensity:
         assert got == pytest.approx(dense.logpdf(RESIDUAL), abs=tolerances.exact)
         assert got == pytest.approx(published, abs=tolerances.exact)
 
-    def test_an_estimated_covariance_with_uncertainties_is_the_moment_matched_t(
-        self, backend: ConformanceBackend, tolerances: Tolerances
+    @pytest.mark.parametrize("beside", ["errors", "gp", "gp+errors"])
+    def test_an_estimated_covariance_beside_other_noise_is_the_convolution(
+        self, backend: ConformanceBackend, beside: str, tolerances: Tolerances
     ) -> None:
+        """The exact density of the sum (**W8.28**), whatever is in it."""
         noise = backend.fixed_covariance_noise(
             given(COVARIANCE), family="student_t", n_realisations=REALISATIONS
         )
+        rest = np.zeros((SIZE, SIZE))
+        if "gp" in beside:
+            noise = noise + backend.gp_noise(
+                backend.kernel(KERNEL), backend.gp_solver(SolverKind.DENSE)
+            )
+            rest = rest + covariance_matrix(KERNEL, GRID)
+        if "errors" in beside:
+            rest = rest + np.diag(SIGMA**2)
         nu = REALISATIONS - SIZE
-        scale = COVARIANCE * (REALISATIONS - 1) / nu
-        expected = moment_matched(SIZE, scale, np.diag(SIGMA**2), nu).logpdf(RESIDUAL)
+        expected = convolved(COVARIANCE * (REALISATIONS - 1) / nu, rest, nu)
+        got = score(noise, *pair(sigma=SIGMA if "errors" in beside else None))
+        assert got == pytest.approx(expected, abs=tolerances.linear_algebra)
+
+    def test_estimated_blocks(self, backend: ConformanceBackend, tolerances: Tolerances) -> None:
+        """Beside uncertainties each block is its own integral; beside a GP they are not."""
+        blocks = [COVARIANCE[:3, :3], COVARIANCE[3:, 3:]]
+        noise = backend.fixed_covariance_noise(
+            given(blocks), family="student_t", n_realisations=REALISATIONS
+        )
+        expected = 0.0
+        for block, where in zip(blocks, (slice(0, 3), slice(3, None)), strict=True):
+            alone = backend.fixed_covariance_noise(
+                given(block), family="student_t", n_realisations=REALISATIONS
+            )
+            expected += score(alone, *pair(RESIDUAL[where], SIGMA[where]))
         assert score(noise, *pair(sigma=SIGMA)) == pytest.approx(expected, abs=tolerances.exact)
+        gp = backend.gp_noise(backend.kernel(KERNEL), backend.gp_solver(SolverKind.DENSE))
+        with pytest.raises(LikelihoodError, match="with 2 blocks cannot be summed with"):
+            noise + gp
+
+    @pytest.mark.filterwarnings("ignore:.*quadrature_step=.* is coarser:UserWarning")
+    @pytest.mark.parametrize(
+        ("setting", "value"),
+        [
+            ("quadrature_tolerance", lambda bound: bound),
+            ("quadrature_step", lambda bound: largest_step(0.5 * REALISATIONS, bound)),
+        ],
+    )
+    def test_a_given_quadrature_spacing_is_the_same_on_every_backend(
+        self, setting, value, backend: ConformanceBackend, tolerances: Tolerances
+    ) -> None:
+        """One coarse enough to change the value changes it alike."""
+        estimated = {"family": "student_t", "n_realisations": REALISATIONS}
+        coarse = {setting: value(0.99e-6)}
+        values = [
+            score(
+                other.fixed_covariance_noise(given(COVARIANCE), **estimated, **step),
+                *pair(sigma=SIGMA),
+            )
+            for other, step in (
+                (backend, coarse),
+                (ReferenceBackend(), coarse),
+                (backend, {}),
+            )
+        ]
+        assert values[0] == pytest.approx(values[1], abs=tolerances.exact)
+        assert abs(values[0] - values[2]) > 1e-9
+
+    def test_the_quadrature_is_set_and_shown_alike_on_every_backend(
+        self, backend: ConformanceBackend, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def made(which: ConformanceBackend, **setting):
+            return which.fixed_covariance_noise(
+                given(COVARIANCE), family="student_t", n_realisations=REALISATIONS, **setting
+            )
+
+        with caplog.at_level(logging.INFO, logger="ampere"):
+            noise = made(backend, quadrature_tolerance=1e-8)
+        assert sum("quadrature spacing" in r.getMessage() for r in caplog.records) == 1
+        reference = made(ReferenceBackend(), quadrature_tolerance=1e-8)
+        assert repr(noise) == repr(reference)
+        for name in ("spacing", "nodes", "bound", "tolerance", "step"):
+            assert getattr(noise, f"quadrature_{name}") == getattr(reference, f"quadrature_{name}")
+        step = noise.quadrature_spacing
+        assert step is not None
+        with pytest.warns(UserWarning, match="is coarser"):
+            by_step = made(backend, quadrature_step=step)
+        assert score(by_step, *pair(sigma=SIGMA)) == score(noise, *pair(sigma=SIGMA))
+        with pytest.raises(LikelihoodError, match="Pass one"):
+            made(backend, quadrature_tolerance=1e-8, quadrature_step=step)
+        with pytest.raises(LikelihoodError, match="too loose"):
+            made(backend, quadrature_tolerance=1e-5)
+        with pytest.raises(LikelihoodError, match="quadrature_tolerance is the most"):
+            made(backend, quadrature_tolerance=-1.0)
 
     def test_a_masked_sample_struck_from_the_matrix_is_excised(
         self, backend: ConformanceBackend, tolerances: Tolerances
@@ -208,7 +299,15 @@ def native_problem(
     return FittingProblem(backend.model(model), [dataset], seed=11)
 
 
-CASES = ["matrix", "matrix+sigma", "matrix+gp", "student_t", "student_t+sigma"]
+CASES = [
+    "matrix",
+    "matrix+sigma",
+    "matrix+gp",
+    "student_t",
+    "student_t+sigma",
+    "student_t+gp",
+    "student_t+gp+sigma",
+]
 
 
 def case(backend: ConformanceBackend, name: str) -> FittingProblem:
@@ -290,7 +389,7 @@ class TestOnAProblem:
             return
         assert st.kstest(form, reference.cdf).pvalue > 1e-3
 
-    @pytest.mark.parametrize("name", ["student_t", "student_t+sigma"])
+    @pytest.mark.parametrize("name", ["student_t", "student_t+sigma", "student_t+gp"])
     def test_an_estimated_covariance_drawn_by_numpy_says_so(
         self, backend: ConformanceBackend, name: str
     ) -> None:

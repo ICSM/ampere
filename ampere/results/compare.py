@@ -46,9 +46,11 @@ from .derived import (
     COMPONENTS,
     POSTERIOR_PREDICTIVE_GROUP,
     PREDICTIONS_GROUP,
+    UNCOMPONENTED_ATTR,
     _require_same_problem,
     _stored_thetas,
     component_variable,
+    uncomponented_datasets,
 )
 from .diagnostics import _resolve_seed, require_scored
 from .emission import (
@@ -122,6 +124,24 @@ MIN_DRAWS_NEAR_POINT = 40.0
 #: runs measured on normal posteriors, against 0.73 or more beside a cliff.
 MAX_ONE_SIDED = 0.7
 
+#: The bandwidth of the estimate at a prior's edge, in units of the draws' width times
+#: ``n_eff ** -0.2``. Wider than in the interior, because a one-sided kernel has half
+#: the draws and a local fit of the slope to pay for. At 2 the error was 10 to 17 per
+#: cent smaller on smooth marginals and still honest, but up to two fifths of the runs
+#: on a rising one drew the smoothing warning for nothing, and a cliff near the edge
+#: cost twice as many stated errors (6 against 3).
+EDGE_BANDWIDTH = 1.5
+
+#: How many of its own standard errors the estimate at a prior's edge may move by when
+#: the bandwidth is halved before ``savage_dickey`` warns. On smooth marginals at most
+#: one run in a hundred did; beside a cliff or a very narrow spike 59 to 100 did.
+MAX_EDGE_SHIFT = 3.0
+
+#: The change of a prior's log density over one kernel width, in nats, above which
+#: ``savage_dickey`` warns at that prior's edge. The estimate follows an exponential
+#: exactly, but not the 1/x of a log-uniform prior that starts near zero.
+MAX_PRIOR_CHANGE = 1.0
+
 #: Largest disagreement, in nats, allowed between the two problems' densities
 #: when ``savage_dickey`` checks that one is nested in the other.
 NESTING_TOLERANCE = 1e-3
@@ -165,8 +185,9 @@ class Evidence:
         The run's ``ampere_problem_hash``, which identifies the model.
     approximate_solvers
         The approximate GP solvers that evaluated the likelihood behind the
-        number, by dataset label: what the run's ``ampere_likelihoods`` records
-        of each. Read by :meth:`from_run`, :func:`bridge_evidence` and
+        number, by dataset or joint noise group label: what the run's
+        ``ampere_likelihoods`` or ``ampere_joint_noise`` records of each. Read
+        by :meth:`from_run`, :func:`bridge_evidence` and
         :meth:`SavageDickey.evidence`, and what :func:`evidence_table` marks. An
         ``Evidence`` constructed by hand has no run to read, so it is empty and
         stays unmarked unless given.
@@ -415,14 +436,17 @@ def _approximate_note(solvers: Sequence[str]) -> str:
 
 
 def _approximate_solvers(run: Any) -> Mapping[str, Mapping[str, Any]]:
-    """The approximate solvers a run's likelihood was evaluated with, by dataset.
+    """The approximate solvers a run's likelihood was evaluated with, by dataset or group.
 
     Each solver class declares whether it is exact (``GPSolver.EXACT``), and
-    ``ampere_likelihoods`` records that with the solver's name and settings.
-    ``ampere_solver_config`` holds the settings alone.
+    ``ampere_likelihoods`` records that with the solver's name and settings, as
+    ``ampere_joint_noise`` does for a joint noise group's.
+    ``ampere_solver_config`` holds the datasets' settings alone.
     """
     attrs = getattr(run, "attrs", {})
     likelihoods = json.loads(attrs.get(f"{ATTR_PREFIX}likelihoods", "{}"))
+    # A group's label is never a dataset's: the collection refuses that.
+    likelihoods |= json.loads(attrs.get(f"{ATTR_PREFIX}joint_noise", "{}"))
     solvers = {label: described.get("solver") for label, described in likelihoods.items()}
     return types.MappingProxyType(
         {
@@ -430,6 +454,34 @@ def _approximate_solvers(run: Any) -> Mapping[str, Mapping[str, Any]]:
             for label, solver in solvers.items()
             if solver is not None and not solver.get("exact", True)
         }
+    )
+
+
+def _unrecorded_groups(run: Any) -> tuple[str, ...]:
+    """The joint noise groups of a run written before their solver was recorded.
+
+    A group's term stands in the ``log_likelihood`` group under its own label,
+    which is how such a run is told from one with no group.
+    """
+    attrs = getattr(run, "attrs", {})
+    labels = attrs.get(f"{ATTR_PREFIX}dataset_labels")
+    if labels is None or f"{ATTR_PREFIX}joint_noise" in attrs or "log_likelihood" not in run:
+        return ()
+    terms = {str(name) for name in run["log_likelihood"].data_vars}
+    return tuple(sorted(terms - set(json.loads(labels))))
+
+
+def _warn_unrecorded_solver(groups: Sequence[str], what: str) -> None:
+    """Say that *what* cannot be marked, the solver of *groups* never having been recorded."""
+    if not groups:
+        return
+    warnings.warn(
+        f"ampere: the solver of joint noise group(s) {', '.join(map(repr, groups))} was not "
+        f"recorded (the run was written before ampere recorded it), so whether it is exact is "
+        f"unknown and {what} is not marked either way. Refit to record it, or check the solver "
+        f"by hand: DenseGP and QuasisepGP are exact and need no mark.",
+        ResultsWarning,
+        stacklevel=3,
     )
 
 
@@ -508,6 +560,15 @@ def evidence_table(
         else Evidence.from_run(entry, name=f"run {str(name)!r}")
         for name, entry in runs.items()
     }
+    _warn_unrecorded_solver(
+        [
+            f"{name}: {group}"
+            for name, entry in runs.items()
+            if not isinstance(entry, Evidence)
+            for group in _unrecorded_groups(entry)
+        ],
+        "the table",
+    )
     names = list(evidences)
     first = evidences[names[0]]
     known = {**EVIDENCE_METHODS, **PLANNED_EVIDENCE_METHODS}
@@ -705,6 +766,7 @@ def bridge_evidence(
     _require_exact(run, "bridge sampling")
     approximate = _approximate_solvers(run)
     _warn_approximate_likelihood(approximate, "the bridge's ln Z")
+    _warn_unrecorded_solver(_unrecorded_groups(run), "the bridge's ln Z")
     log_q = _stored_log_density(run, "bridge sampling")
     theta, _ = _stored_thetas(run, problem, 1)
     y, log_jacobian = _unconstrained(problem, theta)
@@ -973,7 +1035,7 @@ class SavageDickey:
         What was compared.
     approximate_solvers
         The approximate GP solvers of the run the ratio was computed from, by
-        dataset label, as in :attr:`Evidence.approximate_solvers`.
+        dataset or group label, as in :attr:`Evidence.approximate_solvers`.
     """
 
     log_bayes_factor: float
@@ -1047,7 +1109,24 @@ def savage_dickey(
     below), and results near the refusal floor
     (:data:`MIN_DRAWS_NEAR_POINT`) lean towards the fixed model.
 
-    The posterior density is a Gaussian kernel estimate with a normal start
+    **At the edge of a prior** (an amplitude of zero under a half-normal) the draws
+    lie on one side, and the density is that of a local log-linear fit with a
+    one-sided Gaussian kernel of width
+    :data:`EDGE_BANDWIDTH` :math:`\times\, s\, n_\mathrm{eff}^{-1/5}`, for draws of
+    width :math:`s`, in the parameter's own coordinate. The error has the same two
+    parts as below. It was honest (root mean square 0.8 to 1.1 stated errors over
+    200 runs) where the marginal is flat at the edge, falls steeply from it, or
+    rises from it. It is too small, and the ratio too favourable to the narrower
+    model, where the likelihood nearly vanishes at the edge (a few counts over a
+    small background), often without a warning; and the ratio is too favourable to the
+    wider model under a prior steep at its edge (a log-uniform's lower end), which
+    warns. The ratio exists there only if the prior's density at the edge is
+    finite and not zero and the wider model's likelihood tends to the narrower's.
+    Both are checked, the second one small step inside the edge, so that a jump
+    further in is not seen. Only one value can be fixed. A value within four
+    representable numbers of the edge is taken to be the edge.
+
+    In the interior, the posterior density is a Gaussian kernel estimate with a normal start
     (Hjort and Glad 1995), made in the unconstrained coordinates after whitening
     the draws: the kernel smooths the ratio of the posterior to its fitted
     normal rather than the posterior itself, so a nearly normal posterior is
@@ -1095,9 +1174,11 @@ def savage_dickey(
         If the problem is not the run's; if the draws are from an approximation;
         if the two problems are over different data or are not nested; if a
         fixed parameter has a hierarchical prior, whose density at a point is
-        not available; if the value lies outside the prior's support or on its
-        edge (an estimate at an edge is later work); if more than three values are
-        fixed at once; or if fewer than
+        not available; if the value lies outside the prior's support; if it lies on
+        the edge of that support and the prior's density there is zero or unbounded,
+        the wider model's likelihood jumps there, a draw lies exactly on it, or
+        another value is fixed too; if more than three values are fixed at once; or
+        if fewer than
         :data:`MIN_DRAWS_NEAR_POINT` effective draws lie near the value. The floor
         is that high because a run passes a low one partly by luck: the runs
         that pass are those with a chance excess of draws near the value, and
@@ -1112,7 +1193,11 @@ def savage_dickey(
         the draws are from an unadjusted sampler (MCLMC); or if the smoothing
         part of the error exceeds the sampling part, or more than
         :data:`MAX_ONE_SIDED` of the density estimate comes from one side of the
-        value, where the error may be too small.
+        value, where the error may be too small. At a prior's edge the last test is
+        replaced: it warns if halving the kernel's width moves the estimate by more
+        than :data:`MAX_EDGE_SHIFT` of the difference's standard errors. It also
+        warns there if the prior's log density changes by more than
+        :data:`MAX_PRIOR_CHANGE` within one kernel width.
     """
     from scipy.special import logsumexp
 
@@ -1122,6 +1207,7 @@ def savage_dickey(
     _require_exact(run, "a Savage-Dickey ratio")
     approximate = _approximate_solvers(run)
     _warn_approximate_likelihood(approximate, "the Savage-Dickey ratio")
+    _warn_unrecorded_solver(_unrecorded_groups(run), "the Savage-Dickey ratio")
     identity = _identity(run)
     narrow_identity = _problem_identity(narrow)
     if narrow_identity["data_hash"] != identity["data_hash"]:
@@ -1132,6 +1218,19 @@ def savage_dickey(
     fixed = _fixed_values(problem, narrow, at)
 
     parameters = problem.parameters
+    edge = _fixed_at_an_edge(problem, fixed)
+    if edge is not None:
+        theta, _ = _stored_thetas(run, problem, 1)
+        _require_nested(problem, narrow, theta.reshape(-1, theta.shape[-1]), fixed)
+        return SavageDickey(
+            **_edge_ratio(problem, theta, fixed, edge),
+            fixed=types.MappingProxyType(fixed),
+            wide_problem_hash=identity["problem_hash"],
+            narrow_problem_hash=narrow_identity["problem_hash"],
+            data_hash=identity["data_hash"],
+            data_hashes=identity["data_hashes"],
+            approximate_solvers=approximate,
+        )
     log_prior = 0.0
     y0_parts, columns = [], []
     for name, value in fixed.items():
@@ -1154,9 +1253,9 @@ def savage_dickey(
             y0 = np.asarray(bijection.unconstrain(flat), dtype=float).reshape(-1)
         if not np.all(np.isfinite(y0)):
             raise ResultsError(
-                f"{name!r} = {value} is on the edge of its prior's support, where a kernel "
-                f"estimate of the density cannot be trusted. Estimate both evidences instead "
-                f"(bridge_evidence, or a nested engine)."
+                f"{name!r} = {value} has no finite unconstrained coordinate, though it is not on "
+                f"the edge its prior declares, so its density cannot be estimated. Estimate both "
+                f"evidences instead (bridge_evidence, or a nested engine)."
             )
         # ln |dphi/dy| takes the prior's density to the coordinate y, where the
         # posterior's is estimated; the ratio of the two is the same in either.
@@ -1197,6 +1296,7 @@ def savage_dickey(
     weights = np.exp(terms - terms.max())
     near = float(weights.sum() ** 2 / np.sum(weights**2)) * draws / terms.size
     if near < MIN_DRAWS_NEAR_POINT:
+        _refuse_beside_an_edge(problem, fixed, theta, draws, near)
         raise ResultsError(
             f"only {near:.1f} effective draw(s) of the wider model lie near {dict(fixed)}, too few "
             f"for a density there. The data either disfavour these values strongly or the run is "
@@ -1252,6 +1352,287 @@ def savage_dickey(
         data_hashes=identity["data_hashes"],
         approximate_solvers=approximate,
     )
+
+
+@dataclasses.dataclass(frozen=True)
+class _Edge:
+    """A fixed value on the edge of its prior's support."""
+
+    name: str
+    #: The value given, which may be a rounding error away from ``bound``.
+    value: float
+    #: +1 for the lower edge of the support, -1 for the upper one.
+    side: int
+    #: The parameter's column in a free vector.
+    column: int
+    log_prior: float
+    #: The end of the prior's support itself.
+    bound: float
+    prior: Any
+
+
+def _fixed_at_an_edge(problem: FittingProblem, fixed: Mapping[str, Any]) -> _Edge | None:
+    """The fixed value that is on its prior's edge, if one is; refuses what has no ratio there."""
+    from ampere.core.parameter import log_density
+
+    for name, value in fixed.items():
+        parameter = problem.parameters[name]
+        support = getattr(parameter.prior, "support", None)
+        if parameter.is_hierarchical or support is None:
+            continue
+        lower, upper = (float(bound) for bound in support())
+        flat = np.asarray(value, dtype=float).reshape(-1)
+        at_lower, at_upper = _is_edge(flat, lower), _is_edge(flat, upper)
+        if not np.any(at_lower | at_upper):
+            continue
+        what = f"{name!r} = {value} is on the edge of its prior's support"
+        instead = "Estimate both evidences instead (bridge_evidence, or a nested engine)."
+        count = sum(np.size(other) for other in fixed.values())
+        if count > 1:
+            raise ResultsError(
+                f"{what}, and {count} values are fixed at once: the estimate of a density at an "
+                f"edge is for one value alone. {instead}"
+            )
+        value = float(flat[0])
+        side, bound = (1, lower) if at_lower[0] else (-1, upper)
+        # The density in the limit, from two points just inside: at a zero or a
+        # pole it is still changing, whatever the prior says of the edge itself.
+        step = side * 1e-6 * abs(float(parameter.prior.ppf(0.5)) - bound)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            near, nearer = log_density(parameter.prior, bound + step * np.array([1.0, 1e-2]))
+            density = float(log_density(parameter.prior, value))
+        if density == math.inf or nearer - near > NESTING_TOLERANCE:
+            raise ResultsError(
+                f"{what}, where the prior's density is unbounded, so there is no Savage-Dickey "
+                f"ratio. {instead}"
+            )
+        if nearer == -math.inf or near - nearer > NESTING_TOLERANCE:
+            raise ResultsError(
+                f"{what}, where the prior's density is zero, so there is no Savage-Dickey ratio: "
+                f"the wider model gives the narrower one no weight. {instead}"
+            )
+        if not abs(density - nearer) <= NESTING_TOLERANCE:
+            raise ResultsError(
+                f"{what}, and the prior's log density there ({density:.4g}) is not its limit from "
+                f"inside ({nearer:.4g}), so there is no Savage-Dickey ratio. {instead}"
+            )
+        column = problem.parameters.free_slice(name).start
+        return _Edge(name, value, side, column, density, bound, parameter.prior)
+    return None
+
+
+def _is_edge(values: np.ndarray, bound: float) -> np.ndarray:
+    """Which *values* are *bound*, but for rounding: 0.3 is the end of ``uniform(0.1, 0.2)``."""
+    if not math.isfinite(bound):
+        return np.zeros(values.shape, dtype=bool)
+    return np.abs(values - bound) <= 4.0 * np.spacing(abs(bound))
+
+
+def _refuse_beside_an_edge(
+    problem: FittingProblem, fixed: Mapping[str, Any], theta: np.ndarray, draws: float, near: float
+) -> None:
+    """Refuse, naming the edge, a value too close to its prior's edge for the interior's kernel."""
+    from ampere.core.parameter import log_density
+
+    if len(fixed) != 1 or np.size(next(iter(fixed.values()))) != 1:
+        return
+    ((name, value),) = fixed.items()
+    parameter = problem.parameters[name]
+    support = getattr(parameter.prior, "support", None)
+    if support is None:
+        return
+    where = float(np.asarray(value).reshape(-1)[0])
+    bound = min((float(b) for b in support()), key=lambda b: abs(where - b))
+    if not math.isfinite(bound):
+        return
+    drawn = theta[..., problem.parameters.free_slice(name).start]
+    reach = EDGE_BANDWIDTH * _width(np.abs(drawn - bound)) * draws**-0.2
+    with np.errstate(divide="ignore", invalid="ignore"):
+        usable = math.isfinite(float(log_density(parameter.prior, bound)))
+    if abs(where - bound) < reach and usable:
+        raise ResultsError(
+            f"{name!r} = {value} is only {abs(where - bound):.3g} from the edge of its prior's "
+            f"support ({bound}), closer than the kernel can resolve: only {near:.1f} effective "
+            f"draw(s) lie near it. Fix it at {bound}, where the density has a "
+            f"one-sided estimate, or estimate both evidences instead (bridge_evidence, or a "
+            f"nested engine)."
+        )
+
+
+def _edge_ratio(
+    problem: FittingProblem, theta: np.ndarray, fixed: Mapping[str, Any], edge: _Edge
+) -> dict[str, float]:
+    """The numbers of a :class:`SavageDickey` whose value is on its prior's edge.
+
+    *theta* holds the wider model's draws, ``(chain, draw, parameter)``.
+    """
+    distance = edge.side * (theta[..., edge.column] - edge.bound)
+    if np.any(distance <= 0.0):
+        raise ResultsError(
+            f"{np.count_nonzero(distance <= 0.0)} draw(s) of {edge.name!r} lie exactly on the edge "
+            f"of its prior's support, where a continuous posterior has none, so its density there "
+            f"cannot be estimated. Estimate both evidences instead (bridge_evidence, or a nested "
+            f"engine)."
+        )
+    width = _width(distance)
+    if width == 0.0:
+        raise ResultsError("this run's draws do not vary, so they have no density.")
+    # At least a few representable numbers away, or a bound far from zero hides the step.
+    step = max(1e-8 * width, 8.0 * float(np.spacing(abs(edge.bound))))
+    _require_continuous(problem, theta.reshape(-1, theta.shape[-1]), edge, step)
+
+    draws = _effective_size(distance, theta)
+    bandwidth = EDGE_BANDWIDTH * width * draws**-0.2
+    log_density, influence, near = _log_density_at_edge(distance, bandwidth)
+    near *= draws
+    if near < MIN_DRAWS_NEAR_POINT:
+        raise ResultsError(
+            f"only {near:.1f} effective draw(s) of the wider model lie near {dict(fixed)}, too few "
+            f"for a density there. The data either disfavour this value strongly or the run is "
+            f"short. Estimate both evidences instead (bridge_evidence, or a nested engine)."
+        )
+    # As in the interior, the bias is c h^2 to leading order: doubling h^2 adds another.
+    wider, wide_influence, _ = _log_density_at_edge(distance, math.sqrt(2.0) * bandwidth)
+    correction = log_density - wider
+    influence = 2.0 * influence - wide_influence
+    log_posterior = log_density + correction
+
+    def standard_error(series: np.ndarray) -> float:
+        return math.sqrt(float(np.var(series)) / _effective_size(series, theta))
+
+    sampling = standard_error(influence)
+    smoothing = abs(correction)
+    steepness = _prior_change(edge, bandwidth)
+    if steepness > MAX_PRIOR_CHANGE:
+        warnings.warn(
+            f"ampere's Savage-Dickey ratio at {dict(fixed)}: the prior's log density changes by "
+            f"{steepness:.2g} within one kernel width of its edge, too steep for the estimate "
+            f"there to follow, so the ratio may be off by many times its error. More draws help "
+            f"little. Fit a parameter in which the prior is flat (the logarithm, for a log-uniform "
+            f"prior), or estimate both evidences instead (bridge_evidence, or a nested engine).",
+            ResultsWarning,
+            stacklevel=3,
+        )
+    elif smoothing > sampling:
+        warnings.warn(
+            f"ampere's Savage-Dickey ratio at {dict(fixed)}: the smoothing part of its error "
+            f"({smoothing:.2g}) exceeds the sampling part ({sampling:.2g}), and it estimates a "
+            f"bias rather than bounding it, so the ratio may be off by more than its error. Run "
+            f"the sampler for longer, or estimate both evidences instead (bridge_evidence, or a "
+            f"nested engine).",
+            ResultsWarning,
+            stacklevel=3,
+        )
+    # All the draws are on one side here, so the interior's test for a cliff says nothing.
+    # A feature narrower than the kernel shows as an estimate that moves with it.
+    finer, fine_influence, _ = _log_density_at_edge(distance, 0.5 * bandwidth)
+    shift = finer - log_posterior
+    if abs(shift) > MAX_EDGE_SHIFT * standard_error(fine_influence - influence):
+        warnings.warn(
+            f"ampere's Savage-Dickey ratio at {dict(fixed)}: halving the kernel's width moves it "
+            f"by {shift:+.2g}, more than its sampling error allows, so the posterior changes "
+            f"sharply close to the edge of the prior and the ratio may be off by several times its "
+            f"error. More draws help only slowly; estimate both evidences instead "
+            f"(bridge_evidence, or a nested engine).",
+            ResultsWarning,
+            stacklevel=3,
+        )
+    return {
+        "log_bayes_factor": log_posterior - edge.log_prior,
+        "log_bayes_factor_err": math.hypot(sampling, smoothing),
+        "log_posterior_density": log_posterior,
+        "log_prior_density": edge.log_prior,
+        "sampling_err": sampling,
+        "smoothing_err": smoothing,
+        "n_effective": near,
+    }
+
+
+def _width(distance: np.ndarray) -> float:
+    """The smaller of two measures of width, so that a long tail does not widen the kernel."""
+    quartiles = np.quantile(distance, [0.25, 0.75])
+    return min(float(np.std(distance)), float(np.ptp(quartiles)) / 1.349)
+
+
+def _prior_change(edge: _Edge, h: float) -> float:
+    """The change of the prior's log density over *h* from its edge."""
+    from ampere.core.parameter import log_density
+
+    return abs(float(log_density(edge.prior, edge.bound + edge.side * h)) - edge.log_prior)
+
+
+def _log_density_at_edge(distance: np.ndarray, h: float) -> tuple[float, np.ndarray, float]:
+    r"""The log density of non-negative draws at zero, by a local log-linear fit.
+
+    Near the edge the density is taken as :math:`e^{a + bx}`, with ``a`` and
+    ``b`` maximising the kernel-weighted local likelihood (Loader 1996). With a
+    Gaussian kernel :math:`K_h` the two equations are
+
+    .. math::
+
+        m_0 = \overline{K_h(x)} = e^{a + t^2/2}\,\Phi(t), \qquad
+        r = \overline{x K_h(x)} / (h m_0) = t + \phi(t)/\Phi(t), \qquad t = bh,
+
+    so the slope follows from the weighted mean distance and the density at the
+    edge from the slope. The estimate is positive whatever the draws, exact for an
+    exponential, and its leading bias is of order :math:`h^2`.
+
+    Returns the log density, each draw's influence on it (the first-order change,
+    with mean zero), and the share of the draws within the kernel's reach.
+    """
+    from scipy.optimize import brentq
+    from scipy.special import erfcx, log_ndtr
+
+    u = distance / h
+    weight = np.exp(-0.5 * u**2)
+    mean_weight = float(weight.mean())
+    if mean_weight == 0.0:
+        return -math.inf, np.zeros_like(u), 0.0
+    weight /= mean_weight
+    r = float(np.mean(weight * u))
+    if r < 1e-3:
+        raise ResultsError(
+            "nearly all the draws near the prior's edge lie within a thousandth of the kernel's "
+            "width of it, so the density there cannot be estimated. Estimate both evidences "
+            "instead (bridge_evidence, or a nested engine)."
+        )
+
+    def hazard(t: float) -> float:
+        return math.sqrt(2.0 / math.pi) / float(erfcx(-t / math.sqrt(2.0)))
+
+    # The mean of a unit normal about t, cut at zero, lies above t, and below 1/|t| for
+    # negative t: those bracket the root.
+    t = float(brentq(lambda t: t + hazard(t) - r, -2.0 / r - 2.0, r))
+    spread = 1.0 - hazard(t) * (t + hazard(t))
+    log_density = (
+        math.log(mean_weight / (h * math.sqrt(2.0 * math.pi))) - 0.5 * t**2 - float(log_ndtr(t))
+    )
+    influence = weight * (1.0 - r / spread * (u - r)) - 1.0
+    return log_density, influence, float(1.0 / np.mean(weight**2))
+
+
+def _require_continuous(
+    problem: FittingProblem, theta: np.ndarray, edge: _Edge, step: float
+) -> None:
+    """Check that the likelihood at the edge is its limit from inside.
+
+    The ratio is of densities in that limit, and the narrower model has the
+    likelihood of the edge itself.
+    """
+    for index in np.unique(np.linspace(0, len(theta) - 1, 8).astype(int)):
+        row = theta[index].copy()
+        row[edge.column] = edge.value
+        at = problem.evaluate(row).log_likelihood
+        row[edge.column] = edge.value + edge.side * step
+        inside = problem.evaluate(row).log_likelihood
+        if math.isfinite(at) and abs(at - inside) > NESTING_TOLERANCE:
+            raise ResultsError(
+                f"the wider model's likelihood jumps by {abs(at - inside):.3g} nats between "
+                f"{edge.name!r} = {edge.value} and the values just inside its prior's edge, so "
+                f"the narrower model is not the limit of the wider one and there is no "
+                f"Savage-Dickey ratio. Estimate both evidences instead (bridge_evidence, or a "
+                f"nested engine)."
+            )
 
 
 def _problem_identity(problem: FittingProblem) -> dict[str, Any]:
@@ -1438,6 +1819,7 @@ def average_predictives(
         )
     pools: dict[str, tuple[Any, np.ndarray]] = {}
     variables: list[str] | None = None
+    layout: tuple[Any, ...] | None = None
     for name in names:
         run = runs[name]
         if _identity(run, f"run {name!r}")["problem_hash"] != table.evidences[name].problem_hash:
@@ -1457,6 +1839,17 @@ def average_predictives(
                 f"the runs' {group!r} groups hold different variables ({variables} in run "
                 f"{names[0]!r}, {held} in run {name!r}). Compute each with the same datasets= "
                 f"and component=."
+            )
+        # A name alone does not say what it holds: ``vis_abs`` may be a view of
+        # ``vis`` in one run and a real dataset in another.
+        held_as = (uncomponented_datasets(stored), tuple(stored[v].dims for v in held))
+        if layout is None:
+            layout = held_as
+        if held_as != layout:
+            raise ResultsError(
+                f"the runs' {group!r} groups hold {held} differently in run {names[0]!r} and "
+                f"run {name!r} (other dimensions, or other datasets stored beside component "
+                f"views). Compute each with the same datasets= and component=."
             )
         flat = stored.stack(_pool=(CHAIN_DIM, DRAW_DIM)).transpose("_pool", ...)
         usable = np.zeros(flat.sizes["_pool"], dtype=bool)
@@ -1517,7 +1910,10 @@ def average_predictives(
             "model": (DRAW_DIM, np.repeat(np.asarray(names), counts)),
         }
     )
-    averaged.attrs = {}
+    # The one attribute the readers need: which names are not component views.
+    averaged.attrs = {
+        key: value for key, value in template.attrs.items() if key == UNCOMPONENTED_ATTR
+    }
 
     source = runs[names[0]]
     groups = {group: averaged}

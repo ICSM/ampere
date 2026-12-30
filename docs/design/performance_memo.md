@@ -1049,6 +1049,136 @@ at 10⁵ and 74 s at 10⁶, against 0.2 s and 2.0 s with the gradient. The cause
 not looked for. It does not touch `provider="auto"`, which picks celerite2 on the
 CPU.
 
+### 10.2a Both assemblies of `EquispacedFourierGP` (W8.37)
+
+*W8.37, 2026-12-28, Opus.* §10.2 is W8.7's measurement, when the solver had the direct
+sums alone. This is the whole table again at 10³ to 10⁶ points with its non-uniform FFT
+beside them (`finufft` 2.6.0, `jax-finufft` 1.4.0, one thread a transform), on the
+same machine and the same shared, noisy terms: **indicative only**, one-minute load 3.7
+to 9.7. `OMP_NUM_THREADS` was 4. Milliseconds unless marked "s"; the best of five. The
+`EquispacedFourierGP` rows come from a second run, after the change to one thread
+described below, and torch's `QuasisepGP` rows at 10⁴ and 10⁵ were repeated because
+another job had disturbed them (19 ms and 1.30 s for the gradient in the first run).
+
+**jax, spectrum**
+
+| N | solver | assembly | value | value + gradient | value × 32 | value + gradient × 32 | compile, one / 32 (s) | peak RSS, one / 32 (MB) |
+|---|---|---|---|---|---|---|---|---|
+| 10³ | `DenseGP` | — | 10.5 | 93.0 | > 3 GB | > 3 GB | 0.4 / — | 566 / — |
+| 10³ | `QuasisepGP` (celerite2) | — | 0.21 | 0.32 | not batchable | not batchable | 0.5 / — | 369 / — |
+| 10³ | `QuasisepGP` (scan) | — | 0.63 | 2.2 | 2.5 | 18.0 | 2.0 / 2.9 | 414 / 491 |
+| 10³ | `HilbertSpaceGP` | — | 3.1 | 7.6 | 46.4 | 110 | 1.0 / 1.2 | 395 / 632 |
+| 10³ | `EquispacedFourierGP` | direct | 2.1 | 2.5 | 2.8 | 9.4 | 1.1 / 1.1 | 403 / 448 |
+| 10³ | `EquispacedFourierGP` | nufft | 0.53 | 1.3 | 4.9 | 16.6 | 1.1 / 1.2 | 410 / 450 |
+| 10⁴ | `DenseGP` | — | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — / — | — / — |
+| 10⁴ | `QuasisepGP` (celerite2) | — | 0.77 | 2.3 | not batchable | not batchable | 0.4 / — | 369 / — |
+| 10⁴ | `QuasisepGP` (scan) | — | 13.2 | 23.8 | 27.5 | 221 | 2.0 / 2.7 | 427 / 770 |
+| 10⁴ | `HilbertSpaceGP` | — | 13.5 | 22.1 | 512 | 994 | 1.1 / 1.3 | 452 / 1800 |
+| 10⁴ | `EquispacedFourierGP` | direct | 5.6 | 7.0 | 10.9 | 21.7 | 0.8 / 0.8 | 438 / 583 |
+| 10⁴ | `EquispacedFourierGP` | nufft | 1.1 | 2.0 | 23.2 | 44.2 | 0.8 / 0.9 | 410 / 477 |
+| 10⁵ | `QuasisepGP` (celerite2) | — | 10.1 | 29.6 | not batchable | not batchable | 1.2 / — | 434 / — |
+| 10⁵ | `QuasisepGP` (scan) | — | 973 | 258 | > 3 GB | > 3 GB | 1.5 / — | 549 / — |
+| 10⁵ | `HilbertSpaceGP` | — | 115 | 251 | > 3 GB | > 3 GB | 0.9 / — | 856 / — |
+| 10⁵ | `EquispacedFourierGP` | direct | 86.0 | 95.0 | 135 | 200 | 1.0 / 1.0 | 592 / 1314 |
+| 10⁵ | `EquispacedFourierGP` | nufft | 7.5 | 14.9 | 254 | 581 | 1.1 / 0.9 | 457 / 909 |
+| 10⁶ | `EquispacedFourierGP` | direct | 1.41 s | 1.58 s | > 3 GB | > 3 GB | 2.7 / — | 2246 / — |
+| 10⁶ | `EquispacedFourierGP` | nufft | 78.2 | 143 | > 3 GB | > 3 GB | 2.0 / — | 1017 / — |
+
+**jax, image**
+
+| N | solver | assembly | value | value + gradient | value × 32 | value + gradient × 32 | compile, one / 32 (s) | peak RSS, one / 32 (MB) |
+|---|---|---|---|---|---|---|---|---|
+| 1 024 | `DenseGP` | — | 19.7 | 167 | > 3 GB | > 3 GB | 0.6 / — | 580 / — |
+| 1 024 | `HilbertSpaceGP` | — | 24.0 | 71.4 | 613 | 2.04 s | 0.8 / 0.7 | 515 / 2325 |
+| 1 024 | `EquispacedFourierGP` | direct | 7.1 | 31.7 | 284 | 1.35 s | 1.4 / 2.1 | 473 / 2050 |
+| 1 024 | `EquispacedFourierGP` | nufft | 5.8 | 31.5 | 260 | 1.29 s | 1.2 / 1.1 | 479 / 2124 |
+| 10 000 | `DenseGP` | — | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — / — | — / — |
+| 10 000 | `HilbertSpaceGP` | — | 208 | 485 | > 3 GB | > 3 GB | 0.6 / — | 757 / — |
+| 10 000 | `EquispacedFourierGP` | direct | 10.4 | 54.8 | 317 | 1.28 s | 1.4 / 1.1 | 559 / 2334 |
+| 10 000 | `EquispacedFourierGP` | nufft | 6.8 | 29.4 | 274 | 1.18 s | 0.8 / 0.7 | 478 / 1873 |
+| 99 856 | `HilbertSpaceGP` | — | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — / — | — / — |
+| 99 856 | `EquispacedFourierGP` | direct | 106 | 205 | > 3 GB | > 3 GB | 1.4 / — | 900 / — |
+| 99 856 | `EquispacedFourierGP` | nufft | 31.8 | 83.6 | 691 | 2.90 s | 1.3 / 0.8 | 535 / 2088 |
+| 10⁶ | `EquispacedFourierGP` | direct | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — / — | — / — |
+| 10⁶ | `EquispacedFourierGP` | nufft | 365 | 732 | > 3 GB | > 3 GB | 2.4 / — | 1010 / — |
+
+**torch, spectrum**
+
+| N | solver | assembly | value | value + gradient | value × 32 | value + gradient × 32 | peak RSS, one / 32 (MB) |
+|---|---|---|---|---|---|---|---|
+| 10³ | `DenseGP` | — | 32.4 | 119 | 955 | 6.51 s | 444 / 2576 |
+| 10³ | `QuasisepGP` (celerite2) | — | 0.84 | 1.6 | not batchable | not batchable | 329 / — |
+| 10³ | `HilbertSpaceGP` | — | 0.99 | 2.7 | not batchable | not batchable | 334 / — |
+| 10³ | `EquispacedFourierGP` | direct | 1.5 | 3.5 | 5.0 | 17.2 | 332 / 348 |
+| 10³ | `EquispacedFourierGP` | nufft | 3.1 | 5.9 | 12.4 | 26.2 | 334 / 349 |
+| 10⁴ | `DenseGP` | — | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — / — |
+| 10⁴ | `QuasisepGP` (celerite2) | — | 1.4 | 2.9 | not batchable | not batchable | 331 / — |
+| 10⁴ | `HilbertSpaceGP` | — | 6.8 | 38.0 | not batchable | not batchable | 386 / — |
+| 10⁴ | `EquispacedFourierGP` | direct | 14.1 | 17.2 | 18.0 | 26.8 | 346 / 373 |
+| 10⁴ | `EquispacedFourierGP` | nufft | 2.5 | 5.4 | 31.6 | 68.2 | 335 / 372 |
+| 10⁵ | `QuasisepGP` (celerite2) | — | 11.7 | 18.8 | not batchable | not batchable | 364 / — |
+| 10⁵ | `HilbertSpaceGP` | — | 159 | 485 | not batchable | not batchable | 741 / — |
+| 10⁵ | `EquispacedFourierGP` | direct | 77.1 | 107 | 222 | 402 | 486 / 685 |
+| 10⁵ | `EquispacedFourierGP` | nufft | 12.8 | 22.5 | 277 | 586 | 347 / 613 |
+| 10⁶ | `EquispacedFourierGP` | direct | 2.58 s | 2.33 s | > 3 GB | > 3 GB | 1871 / — |
+| 10⁶ | `EquispacedFourierGP` | nufft | 208 | 358 | 4.62 s | 10.3 s | 465 / 2610 |
+
+**torch, image**
+
+| N | solver | assembly | value | value + gradient | value × 32 | value + gradient × 32 | peak RSS, one / 32 (MB) |
+|---|---|---|---|---|---|---|---|
+| 1 024 | `DenseGP` | — | 43.5 | 155 | 1.11 s | 7.60 s | 458 / 2670 |
+| 1 024 | `HilbertSpaceGP` | — | 21.7 | 157 | not batchable | not batchable | 397 / — |
+| 1 024 | `EquispacedFourierGP` | direct | 7.6 | 37.7 | 383 | 2.02 s | 384 / 1195 |
+| 1 024 | `EquispacedFourierGP` | nufft | 19.0 | 66.5 | 546 | 1.99 s | 376 / 1125 |
+| 10 000 | `DenseGP` | — | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — / — |
+| 10 000 | `HilbertSpaceGP` | — | 143 | 607 | not batchable | not batchable | 720 / — |
+| 10 000 | `EquispacedFourierGP` | direct | 24.5 | 87.1 | 722 | 2.01 s | 401 / 1185 |
+| 10 000 | `EquispacedFourierGP` | nufft | 14.6 | 55.6 | 438 | 1.59 s | 382 / 1151 |
+| 99 856 | `HilbertSpaceGP` | — | > 3 GB | > 3 GB | > 3 GB | > 3 GB | — / — |
+| 99 856 | `EquispacedFourierGP` | direct | 235 | 376 | 3.17 s | 7.22 s | 507 / 1919 |
+| 99 856 | `EquispacedFourierGP` | nufft | 57.1 | 124 | 1.48 s | 4.00 s | 388 / 1291 |
+| 10⁶ | `EquispacedFourierGP` | direct | 3.31 s | 5.34 s | > 3 GB | > 3 GB | 1585 / — |
+| 10⁶ | `EquispacedFourierGP` | nufft | 366 | 728 | 10.0 s | 31.7 s | 496 / 3019 |
+
+The rows at 10⁶ are a third run, the same day, of this solver alone, at a load of 4 to 7;
+§10.2 has the others at that size. The million-pixel image is 1000 × 1000.
+
+**reference** (numpy; it has no gradient and no batch), from the same data, load 7 to 8:
+
+| N | assembly | spectrum: value | peak RSS (MB) | image: value | peak RSS (MB) |
+|---|---|---|---|---|---|
+| 10³ | direct | 11.9 | 116 | 37.0 | 136 |
+| 10³ | nufft | 1.4 | 116 | 41.0 | 139 |
+| 10⁴ | direct | 98.6 | 162 | 144 | 141 |
+| 10⁴ | nufft | 2.7 | 117 | 47.7 | 140 |
+| 10⁵ | direct | 914 | 609 | 913 | 408 |
+| 10⁵ | nufft | 19.3 | 124 | 86.5 | 145 |
+| 10⁶ | direct | > 3 GB | > 3 GB | 8.37 s | 2806 |
+| 10⁶ | nufft | 249 | 215 | 582 | 218 |
+
+What it says:
+
+1. **One evaluation: the transform wins from 10⁴ points up in every cell**, by 1.6 to
+   3.5 times for a gradient at 10⁴, 2.5 to 6.4 at 10⁵ and 6.5 to 11 at 10⁶, where its
+   memory is also a half to a quarter of the direct sums'. At 10³ it wins or is level on
+   jax and loses on torch, whose eager wrapper has more overhead. That is what
+   `ASSEMBLY_THRESHOLD = 10 000` rests on, provisionally.
+2. **A batch of 32 on one axis: the direct sums win everywhere**, by 1.5 to 2.9 times
+   for a gradient. One matrix product serves the batch, where the transform spreads
+   every member's strengths separately. The rule counts points and cannot see a
+   `vmap`, so `solvers.rst` tells the reader to ask for `assembly="direct"`.
+3. **A batch of 32 on an image: the transform is level at 10³ and ahead from 10⁴** for a
+   gradient, and jax's fits in 3 GB at 10⁵, where the direct sums' does not.
+
+**Threads: one, by default.** The first run left the count to the library. On this machine,
+with other jobs running and `OMP_NUM_THREADS` unset, a type-1 transform of 10³ points
+then took 28 ms instead of 0.25, and one of 10⁴ in two dimensions 432 ms instead of
+2.2: twelve OpenMP threads waiting for one another. With `OMP_NUM_THREADS=4` one
+transform of 10⁶ points took 17 ms (one axis) and 54 ms (two) on four threads against
+50 and 127 on one, which is what the default gives up. `nufft_threads=` and
+`AMPERE_NUFFT_THREADS` ask for more (`likelihoods.md` §7).
+
 ### 10.3 The GPU column: pending the cluster run
 
 **Not measured.** This machine has no usable accelerator. The rows are
@@ -1057,18 +1187,22 @@ both backends' tables at the end of the job's log. With the branch or tag pushed
 from a checkout that has `scripts/cluster/config.yaml`:
 
 ```sh
+scripts/cluster/run.sh nufft                     # once: the CUDA libraries (W8.37)
 scripts/cluster/run.sh submit <tag-or-commit>
 scripts/cluster/run.sh fetch <tag-or-commit>
 ```
 
 The job runs the whole of `tests/gpu`, these rows included; its time limit is now
-two and a half hours. There is no torch `QuasisepGP` row, because it is CPU-only,
+three hours. `EquispacedFourierGP`'s transform rows skip, by name, without
+`cufinufft` (torch) and a CUDA build of `jax-finufft` (jax), which `run.sh nufft`
+installs; `tests/gpu/test_fourier_assembly.py` checks their numbers against the CPU.
+`ASSEMBLY_THRESHOLD` is to be set again from this column. There is no torch `QuasisepGP` row, because it is CPU-only,
 and no batched torch `HilbertSpaceGP`. When the log is back, paste its two tables
 here and write the accelerator paragraph of `docs/source/solvers.rst` §4.
 
 | Device | jax | torch |
 |---|---|---|
-| CPU | §10.2 | §10.2 |
+| CPU | §10.2, §10.2a | §10.2, §10.2a |
 | GPU | **pending the cluster run** | **pending the cluster run** |
 
 ## Appendix A. The harness

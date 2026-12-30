@@ -14,8 +14,9 @@ names in its docstring the driver it reproduces. They run at a **docs
 budget**, short enough that the whole page builds in a couple of minutes, so
 a figure's chain is shorter than the one behind the numbers in the prose. The
 prose quotes the full-budget numbers, from the tables of
-:doc:`m2_misspecification` (the "M2 page") and, for the first case, from the
-user-journeys memo's Appendix B.2 ("B.2"); the captions say which is which.
+:doc:`m2_misspecification` (the "M2 page") and, for the first case, from
+``docs/source/plots/_gross_converged.py``, whose docstring states the budgets;
+the captions say which is which.
 
 The gross case: what "absorbing a lot of power" looks like
 -----------------------------------------------------------
@@ -30,7 +31,7 @@ silicate emission at 10 and 18 µm, which a power law cannot have, so the model
 is wrong in a way that is hard to miss.
 
 Fitted with independent noise, the power law reports an index of
-1.111 ± 0.003 (B.2). That is a precise answer to a question the data do not
+1.111 ± 0.003. That is a precise answer to a question the data do not
 support, and the residuals say so:
 
 .. plot:: plots/gross_residuals.py
@@ -42,9 +43,10 @@ support, and the residuals say so:
       panel's title reports a whiteness statistic that rejects white noise at
       the test's floor, p = 0.005.
    :caption: The power law's standardised residuals, with the whiteness test
-      (``plot_residuals``). B.2's full-budget run: Q = 1490, p = 0.005, the
-      residuals "thread the silicate hump at ±10σ". This figure is the same fit
-      at the docs budget (24 walkers, 300 steps).
+      (``plot_residuals``). The converged run (``_gross_converged.py``, emcee,
+      32 walkers, 3000 steps): Q about 1490, p = 0.005, standardised residuals from
+      −11 to +12. This figure is the same fit at the docs budget (24 walkers,
+      300 steps).
 
 *It supports:* these residuals are not white, they are ten standard deviations
 from zero, and the model leaves the silicate bumps in the data. *It does not
@@ -59,34 +61,55 @@ the GP carry whatever it must".) The GP does exactly that:
 .. plot:: plots/gross_localisation.py
    :alt: The conditioned Gaussian-process mean of a power-law fit with a
       permissive kernel prior, plotted against wavelength from 5 to 37 microns
-      with its 68 per cent band. It is a smooth curve of several microns'
-      length scale that peaks near 20 microns and is negative below 9 microns,
-      the outline of the silicate emission the power law lacks. The caveat text
-      is printed below the axis.
+      with its 68 per cent band. It is a smooth curve that is negative below 10
+      microns, has a small rise near 12 microns and a peak of about 0.025 Jy
+      near 20 microns, and falls back to about zero beyond 30 microns. The band
+      contains zero over much of the range. The caveat text is printed below
+      the axis.
    :caption: The conditioned GP mean from the same fit with the permissive
-      kernel prior (``plot_gp_localisation``), at the docs budget. B.2's
-      full-budget runs: a GP of 0.033 Jy at a length scale of 9.4 µm from the
-      optimiser, 0.022 Jy at 7.1 µm from the prior (the chains were not
-      converged, R-hat 1.4); the conditioned mean is the 10 and 18 µm silicate
-      emission, +0.02 Jy at 18-20 µm, with a trough below 9 µm. The caveat
-      quoted under the axis is the plot's own.
+      kernel prior (``plot_gp_localisation``), at the docs budget (24 walkers,
+      300 steps). A chain that short has not converged on this posterior; the
+      shape agrees with the converged run's, which is where the numbers below
+      come from. The caveat quoted under the axis is the plot's own.
 
-Read B.2's numbers against the independent fit's. The GP carries about a third
-of the flux, at a length scale of several microns (it is not noise in any
-sense; it is the spectrum's shape). The power law's index loses two orders of
-magnitude of precision, from ±0.003 to about ±1 (0.9 ± 1.0, from the
-optimiser). And under the permissive prior the normalisation is all but lost
-while the GP carries the lot. In B.2's run the walkers sat on
-``model.norm``'s lower bound. Today's optimiser finds a value inside the
-prior, so ampere does not warn that the optimum is at a bound, but the
-posterior is broad and reaches down to that bound. A GP this large is not a
-robust correction to your model. It is the model.
+The numbers are from NUTS on the jax backend, 4 chains of 4000 draws after 1000
+warm-up (``_gross_converged.py --seed 1``): R-hat at most 1.003 and an effective
+sample size above 1100, bulk and tail, on all four parameters, with 6 divergences
+in 16000 draws. A second seed and a long emcee run (32 walkers, 12000 steps) give
+the same medians to about the precision quoted here. The posterior has long tails
+in two directions, so these are medians with 16 to 84 per cent intervals. In one,
+``norm`` falls to its prior's lower bound of 0.001 Jy. In the other, ``norm`` rises
+to about 4 Jy (4.7 % of the draws are above 0.03 Jy) while ``index`` falls to its
+prior's lower bound of −3 (2.2 % of the draws are below 0). The chains visit that
+second tail unevenly: from 0.2 to 4.9 % of a chain's draws have ``index`` below 0.
+
+==================== ================= ========================
+parameter            independent noise GP, permissive prior
+==================== ================= ========================
+``index``            1.111 ± 0.003     0.75 (0.53 to 0.99)
+``norm`` (Jy)        0.00288 ± 0.00003 0.0078 (0.0034 to 0.016)
+GP amplitude (Jy)    —                 0.017 (0.012 to 0.026)
+GP length scale (µm) —                 6.1 (4.5 to 8.5)
+==================== ================= ========================
+
+The GP's amplitude is more than a quarter of the median flux (0.059 Jy), at a
+length scale of several microns (it is not noise in any sense; it is the
+spectrum's shape). Its conditioned mean is about −0.015 Jy near 7.6 µm, where
+the data are only 0.021 Jy, and +0.027 Jy near 20 µm, about a quarter of the
+0.10 Jy measured there. The power law's index is about 77 times less precise
+than under independent noise, and the normalisation, which independent noise
+gave to 1 %, is now uncertain by about a factor of two, with a tail down to the
+prior's lower bound of 0.001 Jy (3 % of the draws lie below 0.0015 Jy). The
+optimiser's mode is inside the prior and the chains converge, so ampere raises
+no warning about either: the width of the posterior is the message. A GP this
+large is not a robust correction to your model. It is doing the model's work.
 
 *The decision here is to fix the model*, in this case by adding the silicate
 features (a dust component, a template), and not to report the GP's amplitude as
-a result. The GP told you where to look, and what it found at 9.4 and 18 µm is
-what the model is missing. Ampere cannot make a wrong model right; it can show
-you how wrong it is.
+a result. The GP told you where to look: the deficit below 10 µm, the rise
+through the 10 µm feature and the excess around 20 µm are what a power law
+cannot follow. Ampere cannot make a wrong model right; it can show you how
+wrong it is.
 
 The mild case, where the GP is doing its job, is the rest of this page; the
 four plots below are read on the M2 study's scenarios, a four-parameter toy
@@ -316,13 +339,14 @@ per cent of the median flux says "the model should be nearly right; a GP bigger
 than that is a surprise", and a large fitted amplitude then stands out. A scale
 comparable to the flux says "let the GP carry whatever it must", and it will:
 it is the permissive prior of the gross case above (0.05 Jy against a median
-flux of 0.059 Jy). A good default is the size of the deficiency you would be
+flux of 0.059 Jy), and the GP took 0.017 Jy of it. A good default is the size of the deficiency you would be
 willing to tolerate without comment: the M2 study's fringing was 2.5 % of the
 flux and the GP found 0.0248 Jy on a ~1 Jy continuum, which a prior at a few
 per cent of the flux contains with room to spare. If your prior is much wider
 than the amplitude you find, the amplitude is not constrained by the prior, and
-the fit will tell you so; if the fitted amplitude is near the *prior's* scale
-or hugs a bound, the GP is doing the model's job, which is the gross case.
+the fit will tell you so; if the fitted amplitude presses against the *prior's*
+scale or a bound, or is a large fraction of the flux, the GP is doing the
+model's job, which is the gross case.
 
 **The length scale, against the features' widths and the data's span.** Three
 regimes.
@@ -337,9 +361,10 @@ regimes.
   structure at the 10 µm silicate feature a scale of a micron or so would do.
 * *Above the span*, a length scale longer than the wavelength range is a
   continuum offset, degenerate with the model's normalisation, and the fit will
-  trade one against the other. The gross case's permissive prior (5 µm on a
-  32 µm span) is already near this, which is part of why the GP and the
-  normalisation traded freely.
+  trade one against the other. A GP need not be that long to do it: the gross
+  case's fitted length scale, about 6 µm on a 32 µm span, is short of the span,
+  and a GP that large still leaves the normalisation uncertain by a factor of
+  two.
 * *In between*, the length scale should be about the width of the structure you
   expect the model to miss. The M2 study's fringing has a 0.0028 µm period and
   the fitted length scale settled at a fraction of it (0.00089 µm); the 12 %
@@ -347,11 +372,18 @@ regimes.
 
 A worked example on this page's IRS spectrum: a grid spacing of about 0.06 µm
 and a span of 32 µm give a range from 0.06 to 32 µm. The silicate emission
-that the power law misses spans several microns (the gross case's GP found
-length scales of 7 to 9 µm), so a half-normal of scale 1 to 3 µm covers the
-features of that width and everything narrower, with an amplitude scale of about 0.003 Jy (5 % of the
-median flux of 0.059 Jy). If the fit then reports an amplitude near 0.03 Jy,
-the model is missing something large, and you should go back and fix it. A
+that the power law misses spans several microns (the gross case's GP found a
+length scale of about 6 µm), so a half-normal of scale 3 µm admits features of
+that width and everything narrower, with an amplitude scale of about 0.003 Jy
+(5 % of the median flux of 0.059 Jy). Fitted with those priors
+(``_gross_converged.py --seed 1 --prior advised``: NUTS at the budget above, R-hat
+at most 1.001, effective sample size above 7000, no divergences), the amplitude is
+0.0083 (0.0071 to 0.0097) Jy at a length scale of 3.5 (3.0 to 4.2) µm, with
+``index`` 0.75 (0.66 to 0.86) and ``norm`` 0.0082 (0.0058 to 0.0114) Jy. That
+amplitude is 2.8 times its prior's scale and 14 % of the median flux: the model is
+missing something large, and you should go back and fix it. The values themselves
+depend on the prior (the permissive fit above found 0.017 Jy at about 6 µm), so
+read them as a signal and not as a measurement of what is missing. A
 spectrum whose structure spans several scales is the case for a sum of two
 kernels, or for a warped kernel, whose input map is built from the data's own
 quantiles with :func:`~ampere.core.quantile_knots`.

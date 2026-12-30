@@ -60,7 +60,8 @@ micron, then a :class:`~ampere.backends.reference.CalibrationScale` nuisance par
 the instrument's own flux calibration. ``"catalogue"`` —
 :meth:`~ampere.backends.reference.SyntheticPhotometry.from_library`, five
 bundled mid/far-infrared filters (WISE W3/W4, IRAS 60, Spitzer MIPS 70,
-Herschel PACS 100) tabulated on a 500-point grid. Both bind channel ``"sed"``.
+Herschel PACS 100) tabulated on a 530-point grid that reaches 130 micron, far
+enough that every one of the five keeps at least 99 per cent of its response. Both bind channel ``"sed"``.
 
 **Two datasets**, one per instrument, each with its own
 :class:`~ampere.core.Likelihood` — :class:`~ampere.core.GaussianFamily` over
@@ -82,8 +83,7 @@ returns its covariance are all this case. Adding it to a
 :class:`~ampere.core.GaussianProcessNoise` with ``+`` keeps the flexible
 likelihood as well, and a covariance *estimated* from a finite number of
 realisations says so with ``family="student_t", n_realisations=N``, which widens
-the likelihood accordingly (with few realisations *and* uncertainties on the
-container, trust it for parameters but not for model comparison).
+the likelihood accordingly; see :ref:`estimated-covariance` below.
 
 **One fitting problem.** :class:`~ampere.core.dataset.FittingProblem` binds
 the model and the :class:`~ampere.core.DatasetCollection`, and does
@@ -111,13 +111,13 @@ does something less obvious:
     Traceback (most recent call last):
         ...
     ampere.core.exceptions.SchemaError: axis 'spectral_axis' has no coordinate
-    within COORDINATE_RTOL (1e-12) of 1.0092715146305713, 1.0186289902446874,
-    1.0280732238308652, 1.0376050197669118, 1.0472251898884348 (and 494 more).
+    within COORDINATE_RTOL (1e-12) of 1.0092438512884936, 1.018573151363631,
+    1.0279886901012885, 1.0374912646788381, 1.0470816796426403 (and 524 more).
     The axis spans [1, 200] over 2000 point(s). A step should only ask for
     coordinates it published as a points= requirement, so this is a
     negotiation defect rather than a usage error.
 
-The photometry step tabulated its filter responses on 500 particular
+The photometry step tabulated its filter responses on 530 particular
 wavelengths and asks for exactly those back
 (:meth:`~ampere.core.Axis.locate`); the model's own 2000-point
 fallback grid does not contain them, so the lookup fails, correctly — "a
@@ -157,7 +157,7 @@ demands turned into. Running the example prints exactly this::
 
     negotiated channels: ['sed']
     sources asking of channel 'sed': ('irs', 'catalogue')
-      axis spectral_axis: <AxisRequirement 'spectral_axis' micron [4.89383,35.7432]@R>=706.446 [5,35]@step<=0.12605 500 point(s)>
+      axis spectral_axis: <AxisRequirement 'spectral_axis' micron [4.89383,35.7432]@R>=706.446 [5,35]@step<=0.12605 530 point(s)>
     free parameters: ('model.temperature', 'model.beta', 'model.scale', 'irs.instrument.calibration_scale.scale')
 
 One requirement, three clauses, each contributed by a different step:
@@ -172,8 +172,8 @@ One requirement, three clauses, each contributed by a different step:
 - ``[5,35]@step<=0.12605`` is :class:`~ampere.backends.reference.Resample`'s own density
   requirement: cover its target range, sampled finer than half its coarsest
   output bin.
-- ``500 point(s)`` is :class:`~ampere.backends.reference.SyntheticPhotometry`'s exact
-  tabulation — the same 500 wavelengths the previous section's failure was
+- ``530 point(s)`` is :class:`~ampere.backends.reference.SyntheticPhotometry`'s exact
+  tabulation — the same 530 wavelengths the previous section's failure was
   about.
 
 Negotiation takes the union: the coverage from every clause, the sampling
@@ -196,7 +196,7 @@ the two instruments the way a first attempt might, without ``label=``:
     >>> import numpy as np
     >>> from ampere.backends.reference import LSFConvolution, Resample, SyntheticPhotometry
     >>> from ampere.core import Dataset, DatasetCollection, Instrument
-    >>> grid, tabulation = np.linspace(5.0, 35.0, 120), np.geomspace(1.0, 100.0, 500)
+    >>> grid, tabulation = np.linspace(5.0, 35.0, 120), np.geomspace(1.0, 130.0, 530)
     >>> spectrograph = Instrument([LSFConvolution(resolving_power=100.0), Resample(grid)], channel="sed")
     >>> camera = Instrument([SyntheticPhotometry.from_library(["WISE_RSR_W3"], tabulation)], channel="sed")
     >>> spectrograph.label, camera.label
@@ -244,29 +244,33 @@ overhead, so ``python -m examples.sed_composition`` restricts every BLAS
 thread pool to one thread before numpy is imported (see
 ``examples/sed_composition/__main__.py``'s docstring) — measured, that
 roughly halves the per-evaluation time. With that restriction, 16 walkers x
-450 steps (180 discarded as burn-in — 7 200 evaluations) finished in one to
-under two minutes on the reference backend (65-100 s across a few runs on a
-machine shared with other work — see the branch report for one specific
-run's numbers), and recovered all four parameters inside their central 95 %
+450 steps (180 discarded as burn-in — 7 200 evaluations) finished in about a
+minute on the reference backend (53 s on 2026-12-27, the whole command, on a
+machine shared with other work), and recovered all four parameters inside their central 95 %
 interval:
 
 .. code-block:: text
 
     emcee on reference: 16 chain(s) x 270 draw(s)
       posterior (truth in brackets, 95 % coverage flagged):
-        irs.instrument.calibration_scale.scale        +0.997 +- 0.034   95%[+0.937, +1.080]  (truth +1.02)  ok
-        model.beta                                    +1.526 +- 0.431   95%[+0.508, +2.202]  (truth +1.6)  ok
-        model.scale                                   +0.0151 +- 0.0175   95%[+0.00290, +0.0549]  (truth +0.00675)  ok
-        model.temperature                             +177.9 +- 26.6   95%[+87.2, +216.4]  (truth +180)  ok
+        irs.instrument.calibration_scale.scale        +0.999 +- 0.020   95%[+0.960, +1.042]  (truth +1.02)  ok
+        model.beta                                    +1.625 +- 0.018   95%[+1.590, +1.661]  (truth +1.6)  ok
+        model.scale                                   +0.00660 +- 0.00025   95%[+0.00611, +0.00711]  (truth +0.00675)  ok
+        model.temperature                             +179.0 +- 0.5   95%[+178.0, +180.1]  (truth +180)  ok
 
-(``model.scale``'s line is in Jy at 250 µm since W7.15, 2026-10-09: the W4.11
-run's numbers, recorded in steradian, multiplied by :math:`B_\nu` (180 K,
-250 µm); the run was not repeated.) (Figures are rounded here; the branch report for W4.11 has the exact values
-from one specific run — every random draw is seeded, so re-running the
-script reproduces them exactly.) ``model.temperature``, ``model.beta`` and
-``model.scale`` are the classic modified-blackbody degeneracy — wide, and
-correlated with each other — which is exactly why the interval, not the
-point estimate, is what this page's acceptance criterion is about.
+(Figures are rounded here, from a run of 2026-12-27; every random draw is
+seeded, so re-running the script reproduces them. They are much narrower than
+those this page quoted before, mainly because the walkers now start at the
+optimiser's mode, the default since 1.0.0b2, rather than from prior draws, from
+which five of the sixteen had stuck; the longer tabulation's own effect is below
+sampling noise.) The temperature is a borderline pass: its 95 % interval only
+just contains the truth, and a converged NUTS run on the jax backend gives
+[177.95, 179.94], which just misses 180 K. ``model.temperature``,
+``model.beta`` and ``model.scale`` are the classic modified-blackbody
+degeneracy, correlated with each other, which is why this page reads the
+interval and not the point estimate. At this budget the run's own convergence
+check still warns (R-hat between 1.14 and 1.33), so treat these numbers as
+showing that the composition fits, and run longer before quoting a result.
 
 The NUTS variant: one flag
 ------------------------------
@@ -294,6 +298,194 @@ are backend-neutral, so none of that code changes at all — only
 ``examples.sed_composition.sed_composition.build_model`` and
 ``examples.sed_composition.sed_composition.build_instruments``, which
 this example already routes through one backend-name flag.
+
+.. _estimated-covariance:
+
+A covariance estimated from realisations
+----------------------------------------
+
+A covariance measured from ``N`` simulations, or from ``N`` repeats, is itself
+uncertain, and a Gaussian likelihood that takes it as exact is over-confident.
+Say where it came from::
+
+    noise = FixedCovarianceNoise(
+        matrix * u.Jy**2, family="student_t", n_realisations=N
+    )
+    noise = noise + GaussianProcessNoise(kernel)  # optional
+
+and the likelihood is averaged over the true covariance. Alone it is a
+Student-t with ``N - p`` degrees of freedom for ``p`` samples. With uncertainties
+on the container, a Gaussian process, or both, the sum is no longer a Student-t;
+its density is a one-dimensional integral, which ampere computes to a proved
+relative error of 1e-12. It works on every backend. The torch and jax ones give
+its gradient and Hessian, so NUTS, VI and ``optimise`` use it as they would any
+other likelihood (on torch in reverse mode only: ``torch.func.hessian`` and
+``jacfwd`` are not available through it); the reference backend has values only.
+
+**When to use it.** Whenever ``N`` is known and is not many times ``p``. In 150
+synthetic data sets of 30 samples with 35 realisations, treating the matrix as
+known gave 68 per cent intervals on a kernel's amplitude that held the truth in 8
+to 58 per cent of cases. The Student-t cannot repair a matrix from barely
+enough realisations, however: when the true covariance is thought of as fixed,
+intervals on the *data* are then too wide, and a kernel's amplitude can come out
+too large (by a factor 1.5 on average in the worst case measured, with ``N - p``
+of 5). With ``N - p`` of 30 its 68 per cent intervals held the truth in 70 per cent
+of cases when the matrix and the process had the same standard deviation, and in
+62 when the matrix's was twice the process's. Prefer more realisations or fewer bins.
+
+**What it costs.** Beside a Gaussian process, one eigendecomposition per
+evaluation: about 4 to 15 times the Gaussian likelihood's value and 2 to 4 times
+its value and gradient, for 50 to 400 samples (on two CPU threads, about 1 ms at 50
+samples and 15 to 50 ms at 400). Beside uncertainties alone the decomposition is done once and an
+evaluation takes 0.1 to 2 ms.
+
+**What it refuses.** A Gaussian process beside a matrix given in several blocks
+(give one matrix, or leave the process out: beside uncertainties alone, blocks
+are fine); any solver but
+:class:`~ampere.core.DenseGP`; complex data; no more realisations than
+samples; and single precision. float32 can be wrong by tens of nats here, and how
+wrong depends on the parameters, so it cannot be checked before a fit; use float64,
+which is the default.
+
+**A warning you may see.** If, relative to the other noise, one matrix is some
+fifteen orders of magnitude smaller for some samples than for others,
+floating-point arithmetic cannot follow the smaller part, and an outlier among
+those samples meets a Gaussian's tail instead of the Student-t's: the
+log-likelihood can then be too low by many units. ampere says so once per noise
+model. If the matrix really is negligible there, set those samples' rows and
+columns to zero, which says so exactly; otherwise check their units, and the upper
+end of the kernel's amplitude prior. (A matrix that is small everywhere loses
+nothing.) A second warning says that a residual of ten thousand standard
+deviations or more made the integral too long to finish; start the fit nearer the
+data.
+
+.. _estimated-covariance-quadrature:
+
+Controlling the integral's accuracy and time
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**You can leave this alone.** The default computes the integral to the last digits
+float64 has, and the tables below show that a looser setting saves little time.
+What there is to control is the *spacing* of the integral's nodes, in the logarithm
+of the Student-t's scale: a wider spacing means fewer nodes, less time and a larger
+error. Two keywords set it, and passing both is an error, because they set the same
+thing:
+
+* ``quadrature_tolerance=`` says how much the integral may move the log-likelihood,
+  in nats, and ampere finds the widest spacing that guarantees it. This is the one
+  to use. It accepts anything above zero and up to 1e-6.
+* ``quadrature_step=`` gives the spacing itself, for reproducing a run or for
+  studying the method. ampere warns when it is wider than the default, and refuses
+  one whose guaranteed relative error is above 1e-6.
+
+With neither, the spacing is the widest that guarantees 1e-12, which is below
+float64's rounding for most log-likelihoods. Whatever was set, the noise model shows
+what came of it::
+
+    >>> noise = FixedCovarianceNoise(
+    ...     matrix * u.Jy**2, family="student_t", n_realisations=35,
+    ...     quadrature_tolerance=1e-8,
+    ... )
+    >>> noise
+    FixedCovarianceNoise(30x30, student_t from 35, quadrature_spacing=0.210603,
+                         quadrature_nodes=98, quadrature_bound=1e-08 nats)
+
+The three are attributes too: ``noise.quadrature_spacing``,
+``noise.quadrature_nodes`` (for a residual of zero and no sample masked; an outlier adds some) and
+``noise.quadrature_bound``. The same numbers are logged once, when the noise model
+is made, whichever keyword was used or none. To see them, turn on the ``INFO`` level
+of Python's logging, for example with ``logging.basicConfig(level=logging.INFO)``.
+A spacing other than the default is part of the run's hash; a tolerance and the
+spacing it leads to give the same hash, and ``quadrature_tolerance=1e-12`` with one
+block is the default. (Spacings from a tolerance are rounded down to six digits, so
+that every machine finds the same one.)
+
+**The tolerance is a bound, and the actual error can be anything up to it.** The bound
+is proved for every matrix, kernel and residual. In the tables below, the error at the
+loosest setting is at least twenty thousand times smaller. Where the matrix dominates
+the uncertainties and the process it comes close to the bound: with uncertainties a
+tenth of the matrix's own standard deviations, it reached half to all of the
+tolerance. So ask for what you can accept, not for less in the hope of the
+difference. The bound is on the spacing's error alone: rounding in float64, which is
+about 1e-13 here, is not in it, and a tolerance below that buys nothing.
+
+The tables time one evaluation of the log-likelihood, without its gradient, at
+settings ampere accepts. "Actual error" is the difference from the same likelihood at a
+quarter of the default spacing, on the reference backend; "below 1e-13" means that only
+rounding is left. "Relative" is the time over the default's on the same backend. First, 30
+samples with a covariance from 35 realisations, beside uncertainties and a Gaussian
+process:
+
+.. csv-table::
+   :file: plots/quadrature_small.csv
+   :header-rows: 1
+
+The same with 400 samples and 450 realisations:
+
+.. csv-table::
+   :file: plots/quadrature_large.csv
+   :header-rows: 1
+
+And 400 samples beside uncertainties alone, with no process:
+
+.. csv-table::
+   :file: plots/quadrature_errors.csv
+   :header-rows: 1
+
+These are medians of 40 timings, taken on an AMD Ryzen 9 6900HS restricted to two CPUs
+(Linux under WSL2, no accelerator), with two threads for OpenMP, OpenBLAS and MKL.
+Differences of a few per cent are noise. Yours will differ, but the pattern should not.
+Beside a process, the time goes into factorising the covariance, once per evaluation
+whatever the spacing, and the tolerance makes no difference worth having. Beside
+uncertainties alone that is done in advance and the nodes are a larger share of the
+work, roughly 60 to 70 per cent on the reference and jax backends and a third on
+torch: the loosest tolerance saves 10 to 20 per cent of an evaluation that takes under
+a millisecond.
+
+.. plot:: plots/quadrature_runtime.py
+   :alt: Three panels of the time of one evaluation relative to the default, against
+      the spacing, for the reference, torch and jax backends. With 30 samples and
+      with 400 samples beside a process the lines are flat at about 1. With 400
+      samples beside uncertainties alone they fall from 1 at the default spacing to
+      between 0.8 and 0.9 at the widest spacing accepted.
+
+   The times of the three tables. The dotted line is the default spacing.
+
+The next two figures go beyond what ampere accepts (the shaded range), to show where a
+coarse spacing would begin to matter. The error of the log-likelihood grows very fast
+with the spacing: at twice the default it is still a few millionths of a nat at
+most, at three times it is 1e-4 to 1e-2.
+
+.. plot:: plots/quadrature_error.py
+   :alt: Two panels, for 30 and 400 samples, of the error of the log-likelihood in
+      nats on a logarithmic scale against the spacing. The proved bound rises from
+      1e-12 at the default spacing through 1e-6, where the shaded refused range
+      begins, to a few tenths. The actual error stays below it throughout, by four to
+      six orders of magnitude where the refused range begins and by one or two at the
+      widest spacings.
+
+   The proved bound and the actual error. Errors below 1e-13 are rounding and are
+   not drawn.
+
+The effect on a result is smaller still. For the same two problems, this is how far
+the mean of the posterior of the process's amplitude moves (its logarithm, with a flat
+prior and the length scale held), in units of its own standard deviation. Within the
+accepted range it moves by less than 1e-10 of the error bar. It takes a spacing about
+four times the default to move it by a hundredth.
+
+.. plot:: plots/quadrature_outcome.py
+   :alt: Two panels, for 30 and 400 samples, of the shift of a fitted amplitude in
+      posterior standard deviations, on a logarithmic scale, against the spacing. It
+      is about 1e-12 where the shaded refused range begins and reaches a dashed line
+      at one hundredth of the error bar at about four times the default spacing.
+
+   The effect of the spacing on a fitted parameter. The dashed line is a hundredth of
+   its error bar.
+
+A setting much finer than the default only costs time and memory. An integral that would
+need more than 4096 nodes for an ordinary residual is refused when the data are first
+scored. With the default that takes one degree of freedom (one realisation more than
+samples) and some 3000 samples; estimate the covariance from more realisations.
 
 See also
 ---------

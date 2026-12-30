@@ -70,7 +70,9 @@ from .derived import (
     RESIDUALS_GROUP,
     _component_of,
     base_label,
+    component_of_label,
     component_variable,
+    uncomponented_datasets,
 )
 from .diagnostics import residual_whiteness
 from .provenance import ATTR_PREFIX
@@ -730,6 +732,9 @@ def _draw_marginal(panel: Any, values: np.ndarray, *, combined: bool) -> None:
             finite,
             bins=min(30, max(5, finite.size // 4)),
             histtype="step",
+            # By chain, as the trace is, so an empty chain moves neither.
+            color=_p.series_colour(index),
+            linestyle=_p.series_linestyle(index),
             density=True,
             label=None if combined else f"chain {index}",
         )
@@ -741,12 +746,17 @@ def _draw_marginal(panel: Any, values: np.ndarray, *, combined: bool) -> None:
 def _draw_trace(panel: Any, values: np.ndarray, *, combined: bool, **kwargs: Any) -> None:
     """The trace itself: one line per chain, NaN left as a break."""
     style = {"linewidth": 0.8, **kwargs}
+    # Solid: a gap in this panel means rejected draws, which dashes would mimic.
+    if "ls" not in style:
+        style.setdefault("linestyle", "-")
+    coloured = "color" in style or "c" in style
     if combined:
         panel.plot(np.arange(values.size), values.ravel(), **style)
         return
     draws = np.arange(values.shape[1])
     for chain in range(values.shape[0]):
-        panel.plot(draws, values[chain], **style)
+        own = {} if coloured else {"color": _p.series_colour(chain)}
+        panel.plot(draws, values[chain], **own, **style)
 
 
 # ---------------------------------------------------------------------------
@@ -852,15 +862,19 @@ def plot_posterior_predictive(
         remedy="emit the run with observed=True (the default), which stores each dataset's "
         "observations; a predictive check has nothing to check against without them.",
     )
-    available = [base_label(str(name), component) for name in group.data_vars]
+    real = uncomponented_datasets(group)
+    available = [base_label(str(name), component, real=real) for name in group.data_vars]
     labels = _p.select_datasets(available, datasets, what=POSTERIOR_PREDICTIVE_GROUP)
     measure = _standardised_sum_of_squares if statistic is None else statistic
     figure, axes = _p.grid_axes(len(labels), 2, size=(6.0, 2.6))
     lower, upper = 50.0 * (1.0 - band), 50.0 * (1.0 + band)
     for index, label in enumerate(labels):
-        observations = _observed_values(observed_group, label, component)
-        variable = component_variable(label, component)
-        axis_name, coordinates = _p.coordinate_of(group, variable, coordinate=coordinate)
+        view = component_of_label(label, component, real)
+        observations = _observed_values(observed_group, label, view)
+        variable = component_variable(label, view)
+        axis_name, coordinates = _p.coordinate_of(
+            group, variable, coordinate=coordinate, group=POSTERIOR_PREDICTIVE_GROUP
+        )
         coordinate_unit, value_unit = _p.dataset_units(tree, label, axis_name)
         replicates = np.asarray(group[variable].values, dtype=float)
         flat = replicates.reshape(-1, replicates.shape[-1])
@@ -1037,9 +1051,14 @@ def _draw_replicates(
             middle = np.nanmedian(model, axis=0)
             bounds = np.nanpercentile(model, (lower, upper), axis=0)
         panel.fill_between(
-            coordinates, bounds[0], bounds[1], alpha=0.4, color="C3", label=f"{mass:.0%} of model"
+            coordinates,
+            bounds[0],
+            bounds[1],
+            alpha=0.4,
+            color=_p.SERIES_COLOURS[3],
+            label=f"{mass:.0%} of model",
         )
-        panel.plot(coordinates, middle, linewidth=1.0, color="C3", linestyle="--")
+        panel.plot(coordinates, middle, linewidth=1.0, color=_p.SERIES_COLOURS[3], linestyle="--")
     panel.errorbar(
         coordinates,
         observations,
@@ -1141,9 +1160,20 @@ def plot_residuals(
         "signed standardised residuals from the stored draws and the problem "
         "(results.md §7).",
     )
-    available = [base_label(str(name), component) for name in group.data_vars]
+    real = uncomponented_datasets(group)
+    available = [base_label(str(name), component, real=real) for name in group.data_vars]
     labels = _p.select_datasets(available, datasets, what=RESIDUALS_GROUP)
-    fitted_with_gp = [label for label in labels if label in _p.gp_datasets(tree)]
+    # A gridded dataset is refused below, and so is the plot the warning points to.
+    fitted_with_gp = [
+        label
+        for label in labels
+        if label in _p.gp_datasets(tree)
+        and len(
+            set(group[component_variable(label, component_of_label(label, component, real))].dims)
+            - {"chain", "draw"}
+        )
+        == 1
+    ]
     if fitted_with_gp:
         warnings.warn(
             f"dataset(s) {sorted(fitted_with_gp)} were fitted with a Gaussian-process noise "
@@ -1159,8 +1189,10 @@ def plot_residuals(
     panels = 2 if whiteness else 1
     figure, axes = _p.new_axes(nrows=panels * len(labels))
     for index, label in enumerate(labels):
-        variable = component_variable(label, component)
-        axis_name, coordinates = _p.coordinate_of(group, variable, coordinate=coordinate)
+        variable = component_variable(label, component_of_label(label, component, real))
+        axis_name, coordinates = _p.coordinate_of(
+            group, variable, coordinate=coordinate, group=RESIDUALS_GROUP
+        )
         coordinate_unit, value_unit = _p.dataset_units(tree, label, axis_name)
         values = np.asarray(group[variable].values, dtype=float)
         flat = values.reshape(-1, values.shape[-1])
@@ -1285,15 +1317,18 @@ def plot_gp_localisation(
         remedy="call ampere.results.gp_localisation(tree, problem) first, which evaluates "
         "Likelihood.conditional across the stored draws (results.md §7).",
     )
+    real = uncomponented_datasets(group)
     available = sorted(
-        {base_label(str(name).rsplit("_", 1)[0], component) for name in group.data_vars}
+        {base_label(str(name).rsplit("_", 1)[0], component, real=real) for name in group.data_vars}
     )
     labels = _p.select_datasets(available, datasets, what=GP_LOCALISATION_GROUP)
     figure, axes = _p.new_axes(nrows=len(labels))
     z = float(st.norm.ppf(0.5 + band / 2.0))
     for index, label in enumerate(labels):
-        stored = component_variable(label, component)
-        axis_name, coordinates = _p.coordinate_of(group, f"{stored}_mean", coordinate=coordinate)
+        stored = component_variable(label, component_of_label(label, component, real))
+        axis_name, coordinates = _p.coordinate_of(
+            group, f"{stored}_mean", coordinate=coordinate, group=GP_LOCALISATION_GROUP
+        )
         coordinate_unit, value_unit = _p.dataset_units(tree, label, axis_name)
         means = np.asarray(group[f"{stored}_mean"].values, dtype=float)
         variances = np.asarray(group[f"{stored}_variance"].values, dtype=float)
@@ -1407,7 +1442,9 @@ def plot_anomaly_score(
     figure, axes = _p.new_axes(ax)
     panel = axes[0]
     line = panel.plot(coordinates, drawn, linewidth=1.2, **kwargs)[0]
+    _p.style_series(panel, line, kwargs)
     fill = panel.fill_between(coordinates, 0.0, np.nan_to_num(drawn), alpha=0.25)
+    fill.set_facecolor(line.get_color())
     on_axes = _p.register_score(panel, score.provenance, [line, fill])
     provenances = _p.distinct_provenances(on_axes)
     forced = len(provenances) > 1
@@ -1482,7 +1519,8 @@ def plot_predictive_check(
     -------
     matplotlib.figure.Figure
         With :func:`~ampere.results.figure_metadata` carrying each entry's
-        p-value, verdict and excess.
+        p-value, verdict, excess and, where it has one, the excess's position
+        (``excess_tail``).
 
     See Also
     --------
@@ -1506,6 +1544,7 @@ def plot_predictive_check(
     figure, axes = _p.grid_axes(1, len(labels), size=(4.0, 3.8))
     marker = {"s": 8, "alpha": 0.6, **kwargs}
     n_free = int(group.attrs[f"{ATTR_PREFIX}predictive_free_parameters"])
+    has_tail = "predictive_excess_tail" in group.data_vars
     for index, label in enumerate(labels):
         panel = axes[0, index]
         entry = group.sel(predictive_dataset=label)
@@ -1514,6 +1553,8 @@ def plot_predictive_check(
         p_value = float(entry["predictive_p_value"].values)
         verdict = str(entry["predictive_verdict"].values)
         excess = float(entry["predictive_excess"].values)
+        # NaN for a dataset beside others, and absent from a check stored before W8.25.
+        tail = float(entry["predictive_excess_tail"].values) if has_tail else math.nan
         finite = np.concatenate([observed, replicated])
         finite = finite[np.isfinite(finite)]
         if finite.size == 0:
@@ -1535,6 +1576,8 @@ def plot_predictive_check(
         _p.attach_metadata(figure, f"{label}.predictive_p_value", f"{p_value:.6g}")
         _p.attach_metadata(figure, f"{label}.predictive_verdict", verdict)
         _p.attach_metadata(figure, f"{label}.predictive_excess", f"{excess:.6g}")
+        if not math.isnan(tail):
+            _p.attach_metadata(figure, f"{label}.predictive_excess_tail", f"{tail:.6g}")
     figure.tight_layout()
     return figure
 
@@ -1769,7 +1812,10 @@ def plot_coverage(
         [0.0, 1.0], [0.0, 1.0], color="0.5", linestyle="--", linewidth=0.9, label="calibrated"
     )
     for position in positions:
-        panel.plot(levels, coverage[:, position], marker=".", label=labels[position], **kwargs)
+        line = panel.plot(
+            levels, coverage[:, position], marker=".", label=labels[position], **kwargs
+        )[0]
+        _p.style_series(panel, line, kwargs)
         for quoted in (0.68, 0.95):
             value = float(np.interp(quoted, levels, coverage[:, position]))
             _p.attach_metadata(
@@ -1780,6 +1826,7 @@ def plot_coverage(
             np.asarray(group.coords[TARP_LEVEL_DIM].values, dtype=float),
             np.asarray(group["tarp_coverage"].values, dtype=float),
             color="black",
+            linestyle="-",
             linewidth=1.4,
             label="TARP (joint)",
         )

@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import weakref
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import astropy.units as u
@@ -117,6 +117,56 @@ def require_corner() -> Any:
     return corner
 
 
+#: The series colours and line styles of the library's plots (W8.13): the Okabe
+#: and Ito colour-vision-safe hues, with orange and bluish green darkened so that
+#: the six differ in greyscale too (yellow and black are left out, black being
+#: the colour of observed data and reference lines). Sky blue is kept although
+#: its contrast on white is only 2.3:1. Six colours and five line styles have
+#: coprime lengths, so series i takes colour i mod 6 and style i mod 5 and the
+#: first thirty pairs are all different; series thirty-one repeats series one.
+SERIES_COLOURS = ("#0072B2", "#7A4A00", "#CC79A7", "#D55E00", "#56B4E9", "#005435")
+SERIES_LINESTYLES: tuple[Any, ...] = ("-", "--", "-.", ":", (0, (3, 1, 1, 1, 1, 1)))
+
+#: Marks an artist as one of ampere's series, for counting those on an axes.
+_SERIES_ATTRIBUTE = "_ampere_series"
+
+
+def series_colour(index: int) -> str:
+    """The colour of series *index*."""
+    return SERIES_COLOURS[index % len(SERIES_COLOURS)]
+
+
+def series_linestyle(index: int) -> Any:
+    """The line style of series *index*."""
+    return SERIES_LINESTYLES[index % len(SERIES_LINESTYLES)]
+
+
+def style_series(panel: Any, line: Any, keywords: Mapping[str, Any]) -> None:
+    """Restyle *line* as the next of ampere's series on *panel*.
+
+    The line is styled after it has been drawn, so the axes' property cycle,
+    which may be the caller's own, is left alone and advances exactly as it
+    would have without this. A colour or line style in *keywords* wins.
+    """
+    index = sum(getattr(other, _SERIES_ATTRIBUTE, False) for other in panel.get_lines())
+    if "color" not in keywords and "c" not in keywords:
+        line.set_color(series_colour(index))
+    if "linestyle" not in keywords and "ls" not in keywords:
+        line.set_linestyle(series_linestyle(index))
+    setattr(line, _SERIES_ATTRIBUTE, True)
+
+
+def use_series_cycle(panel: Any) -> None:
+    """Give *panel*, an axes of ampere's own figure, the series cycle."""
+    from cycler import cycler
+
+    pairs = range(len(SERIES_COLOURS) * len(SERIES_LINESTYLES))
+    panel.set_prop_cycle(
+        cycler(color=[series_colour(i) for i in pairs])
+        + cycler(linestyle=[series_linestyle(i) for i in pairs])
+    )
+
+
 def new_axes(ax: Any = None, *, nrows: int = 1, size: tuple[float, float] = (8.0, 3.0)) -> Any:
     """``(figure, axes_array)``, either fresh or wrapped around a caller's axes.
 
@@ -134,6 +184,8 @@ def new_axes(ax: Any = None, *, nrows: int = 1, size: tuple[float, float] = (8.0
             )
         return ax.get_figure(), np.array([ax], dtype=object)
     figure, axes = pyplot.subplots(nrows=nrows, figsize=(size[0], size[1] * nrows), squeeze=False)
+    for panel in axes.flat:
+        use_series_cycle(panel)
     return figure, axes[:, 0]
 
 
@@ -149,6 +201,8 @@ def grid_axes(nrows: int, ncols: int, size: tuple[float, float] = (5.0, 2.2)) ->
     figure, axes = pyplot.subplots(
         nrows=nrows, ncols=ncols, figsize=(size[0] * ncols, size[1] * nrows), squeeze=False
     )
+    for panel in axes.flat:
+        use_series_cycle(panel)
     return figure, axes
 
 
@@ -425,11 +479,43 @@ def _stored_axes(dataset: Any, label: str, index_dim: str) -> dict[str, Axis]:
     return found
 
 
+def _gridded_refusal(data: Any, variable: str, spatial: list, group: str, keyword: str) -> str:
+    """The refusal of a gridded variable by coordinate_of, with a line that draws it."""
+    selection, plane = "", ""
+    if spatial[2:]:
+        chosen = ", ".join(f'"{name}": 0' for name in spatial[2:])
+        selection = f".isel({{{chosen}}})"
+        plane = " (one plane of it; change the index for another)"
+    # xarray draws the second dimension across unless told otherwise, and drops a
+    # dimension of length one, after which naming it is an error.
+    across = f'x="{spatial[0]}"' if min(data.sizes[name] for name in spatial[:2]) > 1 else ""
+    line = f'tree["{group}"]["{variable}"]{selection}.median(("chain", "draw")).plot({across})'
+    hint = (
+        "name them with datasets=[...]"
+        if keyword == "datasets"
+        else f"name one of them with {keyword}=..."
+    )
+    caveat = (
+        " Read it with the caveat of ampere.results.gp_localisation_caveat()."
+        if group == "gp_localisation"
+        else ""
+    )
+    return (
+        f"ampere cannot draw {variable!r} here: it is indexed by {spatial}, and the 1-D "
+        f"diagnostics of diagnostics.md families B and C need exactly one ordered "
+        f"coordinate axis. Gridded kinds are out of scope here (DEVELOPMENT_PLAN.md §4.4). "
+        f"Draw the image from the stored group instead{plane}: {line} ."
+        f"{caveat} If the run also holds one-dimensional datasets, {hint}."
+    )
+
+
 def coordinate_of(
     dataset: Any,
     variable: str,
     *,
     coordinate: str | Callable[[dict[str, Axis]], tuple[np.ndarray, str]] | None = None,
+    group: str,
+    keyword: str = "datasets",
 ) -> tuple[str, np.ndarray]:
     """The coordinate axis a dataset variable is plotted against.
 
@@ -455,11 +541,7 @@ def coordinate_of(
     data = dataset[variable]
     spatial = [name for name in data.dims if name not in ("chain", "draw")]
     if len(spatial) != 1:
-        raise ResultsError(
-            f"dataset {variable!r} is indexed by {spatial}, and the 1-D diagnostics of "
-            f"diagnostics.md families B and C need exactly one ordered coordinate axis. "
-            f"Gridded kinds are out of scope here (DEVELOPMENT_PLAN.md §4.4)."
-        )
+        raise ResultsError(_gridded_refusal(data, variable, spatial, group, keyword))
     name = str(spatial[0])
     if not name.endswith("_index"):
         if coordinate is not None:

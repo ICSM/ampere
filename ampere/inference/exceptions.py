@@ -15,10 +15,12 @@ from __future__ import annotations
 from ampere.core.exceptions import ContractError
 
 __all__ = [
+    "ApproximateJacobianWarning",
     "BoundSaturationWarning",
     "DefaultStartWarning",
     "EngineError",
     "EnsembleSizeWarning",
+    "HessianFallbackWarning",
     "SampleBudgetWarning",
     "SamplingFailureWarning",
 ]
@@ -82,6 +84,32 @@ class DefaultStartWarning(UserWarning):
     message names the reason, the bound and the remedies; ``initial="prior"``
     asks for the prior start outright and silences it. The run records the
     reason in ``ampere_start_fallback``.
+    """
+
+
+class ApproximateJacobianWarning(UserWarning):
+    """An engine with no accept step was given an approximate Jacobian (W8.21).
+
+    Issued once per run by :class:`~ampere.inference.VIEngine`,
+    :class:`~ampere.inference.BlackjaxEngine` and the gradient routes of
+    :func:`~ampere.inference.optimise`, naming every foreign function declared
+    ``approximate_jacobian=True``. They follow the slope wherever it leads, so
+    its error is in the answer. NUTS corrects for it and does not warn.
+    """
+
+
+class HessianFallbackWarning(UserWarning):
+    """The optimiser's covariance came from finite differences, not an exact Hessian (W8.21, W8.38).
+
+    Issued once per ``optimise(method="map")`` where a piece of the density has a
+    first derivative and no second. Two cases raise it. A foreign function, which
+    has a first derivative at most (W8.21): the differences are of the density,
+    and the message names the function. And a piece of ampere's own with a
+    gradient rule and no second, as :class:`QuasisepGP` has on torch and, with
+    its default provider, on jax (W8.38): the differences are central ones of the
+    gradient, and the message names the piece, what was differenced and how well
+    two estimates of the covariance from the same differences agree. The mode is
+    not affected in either.
     """
 
 

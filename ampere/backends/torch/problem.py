@@ -150,6 +150,7 @@ from ampere.core.dataset import (
     LIKELIHOOD_COMPONENT,
 )
 from ampere.core.exceptions import LoweringError
+from ampere.core.foreign import HeldArguments, evaluating
 from ampere.core.likelihood import (
     DENSE_ROUTE,
     REDUCED_RANK_ROUTE,
@@ -1494,6 +1495,9 @@ class LoweredProblem:
         if foreign is not None:
             raise foreign
         self.problem = problem
+        #: What ``realise`` holds a nested foreign model's calls to, where a gradient is
+        #: asked for (W8.20). None in a lowering made by hand or for a gradient-free use.
+        self.held_arguments: HeldArguments | None = None
         # Where this realisation lives (W2.4 slice 3). ``problem.device`` is
         # ``declared_capabilities``' aggregate over every part, which refuses a
         # problem whose pieces name two devices -- so by the time we are here
@@ -1557,13 +1561,14 @@ class LoweredProblem:
     def _likelihood_terms(self, theta: Any) -> dict[str, torch.Tensor]:
         """Each dataset's own ``log p(data | θ)``, in the **constrained** space."""
         routed = self._route(self.parameters._tensor(theta))
-        terms = {
-            dataset.label: dataset.log_likelihood(routed)
-            for dataset in self._datasets
-            if dataset.label not in self._grouped
-        }
-        for group in self._joint:
-            terms[group.label] = group.log_likelihood(routed)
+        with evaluating(self.held_arguments):
+            terms = {
+                dataset.label: dataset.log_likelihood(routed)
+                for dataset in self._datasets
+                if dataset.label not in self._grouped
+            }
+            for group in self._joint:
+                terms[group.label] = group.log_likelihood(routed)
         return terms
 
     def log_likelihood(self, theta: Any) -> torch.Tensor:

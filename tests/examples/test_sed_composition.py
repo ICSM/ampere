@@ -23,6 +23,8 @@ the negotiated requirements and a report.
 from __future__ import annotations
 
 import astropy.units as u
+import warnings
+
 import numpy as np
 import pytest
 
@@ -179,3 +181,12 @@ class TestMain:
         assert "free parameters:" in out
         assert "emcee on reference" in out
         assert "wall clock" in out
+
+
+class TestTheGridsCoverTheFilters:
+    """W8.26: a grid that cuts a filter only warns, so here the warning is an error."""
+
+    def test_no_filter_is_cut_off(self) -> None:
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message=".*covers only.*")
+            build_problem("reference")

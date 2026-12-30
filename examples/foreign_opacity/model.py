@@ -30,7 +30,8 @@ class OpacityDust(PortableModel):
     ``log_size`` (the largest grain, micron) enters only through the foreign
     opacity routine, so its derivative is the one that needs a declaration:
     by default forward differences with a step of 1e-4 dex, one extra call of
-    the routine per gradient. ``jacobian=None`` declares that there is none.
+    the routine per gradient. ``jacobian=None`` declares that there is none, and a
+    callable supplies it (:mod:`.surrogate` fits one).
     """
 
     def __init__(
@@ -39,7 +40,8 @@ class OpacityDust(PortableModel):
         *,
         distance: float = 20.0,
         channels: str | Sequence[str] = "sed",
-        jacobian: str | None = "finite-difference",
+        jacobian: Any = "finite-difference",
+        approximate_jacobian: bool = False,
     ) -> None:
         super().__init__(wavelength, channels=channels)
         self.register_buffer("distance", distance, unit=u.pc)
@@ -50,7 +52,8 @@ class OpacityDust(PortableModel):
             grain_opacity,
             ["log_size"],
             jacobian=jacobian,
-            step=1e-4 if jacobian else None,
+            step=1e-4 if isinstance(jacobian, str) else None,
+            approximate_jacobian=approximate_jacobian,
             version="kappa-1.0",  # the library's, which the wrapper's source cannot show
         )
         # A model is differentiable when every piece of it is.

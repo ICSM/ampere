@@ -39,18 +39,24 @@ populations over a dataset's own parameters, the JWST reader and
 on an accelerator, the optimiser's mode as the ensembles' default start,
 the user-journeys fillers). **Phase 8 (any model, any data) is in progress**
 (drafted and ruled 2026-10-15, D1–D12; opened 2026-12-24; twenty items
-W8.0–W8.19 and eighteen follow-ups W8.20–W8.37 in `WORK_ITEMS.md`).
-Merged by 2026-12-28: the foreign function (W8.0), numpyro's other
-kernels, the emulator memo, `ampere.photometry` and the filter library,
-model comparison (`ampere.results.compare`), the CASSIS reader,
-`FixedCovarianceNoise`, the predictive check in observation space, the
-logarithmic bounds check, `add_predictions` and the uv-table reader
-(`read_uvtable`, CASA's exports read natively), and `EquispacedFourierGP`
-on torch and jax (W8.7; its non-uniform FFT assembly and GPU table are
-W8.37). Still to come: the
+W8.0–W8.19 and forty-five follow-ups W8.20–W8.64 in `WORK_ITEMS.md`).
+Merged by 2026-12-30: the foreign function and its two follow-ups (steps,
+the Jacobian check, `executor=`), numpyro's other kernels, the emulator
+memo, `ampere.photometry` and the filter library, model comparison
+(`ampere.results.compare`, Savage–Dickey at an edge), the CASSIS reader,
+`FixedCovarianceNoise` and its exact Student-t marginal beside other
+noise, the predictive check in observation space, the logarithmic bounds
+check, `add_predictions`, the uv-table reader (`read_uvtable`, CASA's
+exports read natively), `from_specutils`, joint-noise provenance, and
+`EquispacedFourierGP` on torch and jax, assembled by non-uniform FFT
+(`finufft`; its GPU table waits for a cluster run). Still to come: the
+typecheck gate on pyrefly's `default` preset (W8.39, first among items
+that change package code), the
 emulator itself, radial profiles
-(`docs/design/modalities/radial_profiles.md` is the design), the model zoo, the debris-disc
-flagship, the follow-ups, `1.0.0b3`. The
+(`docs/design/modalities/radial_profiles.md` is the design; held), the
+model zoo, the debris-disc flagship, fits to real interferometric data
+(W8.36), the remaining follow-ups (those required before the beta are
+marked in `WORK_ITEMS.md`), `1.0.0b3`. The
 horizon beyond it is `docs/design/horizon_beyond_phase7.md` §9 (Phases
 9–10) re-ranked by `docs/design/user_journeys_memo.md` §6.
 Development happens on `master` locally and `origin/master` carries the

@@ -92,7 +92,7 @@ h5netcdf are base dependencies, not extras, for exactly that reason.
 |---|---|---|
 | *(none)* | numpy, scipy, astropy, matplotlib, spectres, tqdm, pyphot, emcee, dynesty, corner, celerite2, arviz, h5netcdf | the base install; must always work |
 | `torch` | torch, pyro-ppl | `ampere.backends.torch`, and NUTS/VI on a torch problem |
-| `jax` | jax, numpyro, equinox | `ampere.backends.jax`, and NUTS/VI on a jax problem |
+| `jax` | jax, numpyro, equinox, jax-finufft (not on Windows) | `ampere.backends.jax`, and NUTS/VI on a jax problem |
 | `zeus` | zeus-mcmc | `ampere.inference.ZeusEngine` |
 | `nautilus` | nautilus-sampler | `ampere.inference.NautilusEngine` |
 | `ultranest` | ultranest | `ampere.inference.UltranestEngine` |

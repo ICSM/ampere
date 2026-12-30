@@ -125,7 +125,7 @@ But the truth gives the two spectrographs *different* factors, 0.92 and
 1.08, and one shared parameter cannot recover two different numbers. The
 measured cost, at 68 % (:func:`~examples.photometry_spectra.photometry_spectra.fit`'s
 own defaults, seed :data:`~examples.photometry_spectra.generators.SEED`) is
-the first two rows of the table below: **without** the flexible likelihood,
+the third and fourth rows of the table below: **without** the flexible likelihood,
 the tied factor does not even land at the two truths' mean (1.00) — it
 settles at 1.21, pulled past both truths by the "ll" spectrum's unexplained
 residual (below), and drags ``model.beta`` and ``model.scale`` off with it.
@@ -165,6 +165,14 @@ factor(s) at 68 % central credible intervals (truth in brackets; the full
 95 % coverage check and every free parameter are in the branch report and
 ``tests/examples/test_photometry_spectra.py``):
 
+At the example's default budget none of the four chains has converged: the
+run's own check gives R-hat between 1.21 and 1.27 (untied, independent), 1.62
+and 2.12 (untied, GP), 1.14 and 1.16 (tied, independent) and 1.40 and 1.63
+(tied, GP). Read the table for the comparison between the arms, not for the
+widths of its intervals. For the untied GP arm, a run of 3000 steps (1000
+discarded; R-hat still up to 1.14) gives a temperature of 178.35
+[177.33, 179.40], well inside the table's wider interval.
+
 .. list-table::
    :header-rows: 1
 
@@ -174,25 +182,25 @@ factor(s) at 68 % central credible intervals (truth in brackets; the full
      - Calibration, sl [0.92]
      - Calibration, ll [1.08]
    * - Untied, independent
-     - 179.07 [178.70, 179.42]
-     - 1.616 [1.605, 1.628]
-     - 0.912 [0.893, 0.931]
-     - 1.098 [1.077, 1.119]
+     - 179.09 [178.76, 179.44]
+     - 1.615 [1.602, 1.626]
+     - 0.914 [0.895, 0.932]
+     - 1.100 [1.081, 1.120]
    * - Untied, GP
-     - 177.74 [176.50, 178.93]
-     - 1.624 [1.594, 1.653]
-     - 0.934 [0.902, 0.966]
-     - 1.057 [1.012, 1.099]
+     - 178.24 [176.55, 180.00]
+     - 1.611 [1.577, 1.642]
+     - 0.939 [0.905, 0.975]
+     - 1.078 [1.042, 1.113]
    * - Tied, independent
-     - 178.99 [178.64, 179.33]
-     - 1.484 [1.473, 1.495]
-     - 1.210 [1.184, 1.236] (shared)
-     - 1.210 [1.184, 1.236] (shared)
+     - 178.87 [178.47, 179.26]
+     - 1.487 [1.475, 1.500]
+     - 1.209 [1.185, 1.235] (shared)
+     - 1.209 [1.185, 1.235] (shared)
    * - Tied, GP
-     - 178.24 [177.00, 179.56]
-     - 1.606 [1.576, 1.637]
-     - 0.958 [0.922, 0.994] (shared)
-     - 0.958 [0.922, 0.994] (shared)
+     - 178.29 [176.90, 179.74]
+     - 1.601 [1.567, 1.634]
+     - 0.964 [0.931, 0.997] (shared)
+     - 0.964 [0.931, 0.997] (shared)
 
 Reading the table is the point. **Untied, independent** looks almost fine —
 both calibration factors land close to their own truths — but the fit is
@@ -205,7 +213,7 @@ temperature move back within reach of their truths (95 % coverage: all
 five parameters). **Tied, independent** is the sharpest illustration in the
 table: forced to explain both spectrographs' calibration *and* the "ll"
 residual with one number, the shared factor overshoots past both truths to
-1.21, and ``model.beta`` (1.48 against a truth of 1.6) and ``model.scale``
+1.21, and ``model.beta`` (1.49 against a truth of 1.6) and ``model.scale``
 are pulled along with it — every one of the four parameters misses at 95 %
 in the branch report, not only at 68 %. **Tied, GP** recovers: with the
 bump absorbed separately, the one shared factor is free to settle near the
@@ -243,7 +251,7 @@ rules go with it. A masked sample contributes nothing whatever its limit
 kind, so masking beats censoring. And a limit under a correlated-noise model
 is refused when the problem is composed, not approximated, so declare limits
 on an independent-noise dataset: which is why the twin puts its Gaussian
-process on the RVS spectrum and not on the photometry. The recorded value of
+processes on the spectra and not on the photometry. The recorded value of
 a limit is whatever the catalogue holds; here that is a flux below three
 times its error, flagged by the catalogue, and a reader who wants a stated
 :math:`3\sigma` limit declares that number as the recorded value instead.
@@ -259,9 +267,10 @@ Running it
     python -m examples.photometry_spectra --tie --gp
 
 Each finishes in one to three minutes on the reference backend with
-:class:`~ampere.inference.EmceeEngine` (71-173 s across the four arms in one
-specific run — untied/independent 98 s, untied/GP 173 s, tied/independent
-71 s, tied/GP 155 s; the GP arms are slower, both for the extra dimensions
+:class:`~ampere.inference.EmceeEngine` (78-166 s across the four arms on
+2026-12-27, the whole command, on a machine shared with other work —
+untied/independent 97 s, untied/GP 166 s, tied/independent 78 s, tied/GP
+139 s; the GP arms are slower, both for the extra dimensions
 and for the Cholesky solve :class:`~ampere.core.GaussianProcessNoise`'s
 default :class:`~ampere.core.DenseGP` does every evaluation). Add
 ``--figures DIR`` to any of them to write ``corner.png``,
@@ -271,8 +280,10 @@ GP's own conditioned mean on the ``"ll"`` dataset, showing the bump it
 localised. No figure is committed (AGENTS.md ground rule 7).
 
 **Where the walkers start.** The example does not draw its initial
-positions from the prior, which is :class:`~ampere.inference.EmceeEngine`'s
-default; it starts every walker in a tight ball around the known synthetic
+positions from the prior, and it does not use
+:class:`~ampere.inference.EmceeEngine`'s default, which since 1.0.0b2 is a ball
+at the mode found by :func:`~ampere.inference.optimise` (:doc:`optimisers`; prior
+draws are now ``initial="prior"``). It starts every walker in a tight ball around the known synthetic
 truth (``_initial_positions`` in ``photometry_spectra.py``). Writing this
 page found out why that matters: with ``model.scale``'s prior spanning two
 decades, about one walker in ten drawn from the joint prior lands on a
@@ -280,7 +291,7 @@ finitely-scored but astronomically improbable point and then never accepts
 a proposal in thousands of steps, silently corrupting every flattened
 statistic. Starting near a good point is ordinary MCMC practice; on a
 synthetic problem the truth is that point, and on real data it is a
-preliminary optimum — the warm start Phase 6's optimisers module is for.
+preliminary optimum, which the engine's default now supplies.
 
 .. _photometry-spectra-jwst:
 
@@ -437,6 +448,88 @@ and systematic columns; the calibration offset column is not read, so put a
 
 The line-spread function is not in the file either, and the high-resolution
 products are not read.
+
+.. _photometry-spectra-specutils:
+
+Any other format: through specutils
+-----------------------------------
+
+`specutils <https://specutils.readthedocs.io>`_ already reads most
+one-dimensional formats: SDSS, the ESO Science Data Products, HST STIS and COS,
+generic FITS tables and ASCII. :func:`~ampere.spectroscopy.from_specutils` turns
+what it read into a :class:`~ampere.core.Spectrum`, so ampere needs no reader of
+its own for each. specutils is optional:
+
+.. code-block:: console
+
+    $ pip install "ampere-astro[specutils]"
+
+The file here is the test suite's SDSS spectrum (plate 266, MJD 51602, fibre 1;
+``tests/data/README.md`` has its provenance)::
+
+    import astropy.units as u
+    from specutils import Spectrum      # Spectrum1D before specutils 2
+    from ampere.spectroscopy import from_specutils
+
+    loaded = Spectrum.read("tests/data/spec-0266-51602-0001.fits")
+    spectrum = from_specutils(loaded.with_flux_unit(u.Jy))
+
+The spectral axis comes out in micron whatever it went in as (a wavelength,
+frequency, wavenumber or photon energy, or a velocity with its rest value and
+convention). The flux keeps the unit it has. An SDSS spectrum is a flux per unit
+*wavelength*, while ampere's models emit Jy, and a problem that mixes the two is
+refused when it is composed; specutils' ``with_flux_unit``, as above, converts
+flux and uncertainty together. Inverse variances, variances and standard
+deviations all become standard deviations. The input's mask is kept, and a
+sample with no usable error (SDSS's ``ivar = 0``) is masked rather than given an
+infinite one. ``spectrum.meta`` counts what was masked and dropped;
+:func:`~ampere.spectroscopy.from_specutils` states the rules and the refusals.
+
+From there the spectrum goes into a problem like any other::
+
+    import numpy as np
+    import scipy.stats as st
+
+    from ampere.backends.reference import PowerLaw
+    from ampere.core import Dataset, FittingProblem, IndependentNoise, Instrument, Likelihood
+    from ampere.spectroscopy import GaussianFamily, Resample
+
+    model = PowerLaw(
+        np.geomspace(0.35, 1.0, 2000),
+        norm=st.loguniform(1e-6, 1e-2),
+        index=st.uniform(-4.0, 8.0),
+        reference_wavelength=0.6,
+    )
+    instrument = Instrument([Resample(spectrum.spectral_axis.values)])
+    likelihood = Likelihood(GaussianFamily(), IndependentNoise())
+    problem = FittingProblem(model, {"sdss": Dataset(spectrum, instrument, likelihood)})
+
+Choose the line-spread function
+(:class:`~ampere.backends.reference.LSFConvolution`) and the noise model for your
+science; the adapter carries no line-spread function over.
+
+.. _photometry-spectra-native-pixels:
+
+Fit the pixels that were observed
+---------------------------------
+
+A spectrum that has been resampled onto a new grid, or coadded from several
+exposures, has smoothed lines and noise that is correlated between neighbouring
+pixels, which a column of independent error bars does not say. Where you have
+the pixels as observed, fit those: give each epoch its own
+:class:`~ampere.core.Dataset`, with its own
+:class:`~ampere.backends.reference.Resample` onto that epoch's pixels and its own
+radial-velocity step, and let the model meet each one where it was measured.
+ampere ships no radial-velocity step yet, so that shift is a
+:class:`~ampere.core.Transformation` of your own (or part of your model). Data
+that only exist already resampled should carry their covariance, through
+:class:`~ampere.core.FixedCovarianceNoise` (:doc:`sed_composition`). Its matrix
+is *added* to the container's own error bars, so a spectrum fitted with its
+whole covariance must not carry the diagonal errors as well: build the
+``Spectrum`` without uncertainties, or keep only a further independent error on
+it. An SDSS
+``spec`` file is such a product, a coadd on a common logarithmic grid, and it
+publishes per-pixel inverse variances only.
 
 .. _photometry-spectra-reader:
 
@@ -648,7 +741,8 @@ See also
   backends.
 * :mod:`ampere.spectroscopy` — the front door's API page, and
   :func:`~ampere.spectroscopy.read_jwst`'s full statement of what it reads,
-  masks and refuses, and :func:`~ampere.spectroscopy.read_cassis`'s.
+  masks and refuses, :func:`~ampere.spectroscopy.read_cassis`'s and
+  :func:`~ampere.spectroscopy.from_specutils`'s.
 * :mod:`ampere.photometry` — the same for photometry: the reader, the filter
   library and every filter source in full.
 * :doc:`line_fluxes` — the same model compared with a table of integrated

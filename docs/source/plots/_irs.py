@@ -23,7 +23,7 @@ import scipy.stats as st
 from astropy.io import fits
 from astropy.table import Table
 
-from ampere.backends.reference import PowerLaw, Resample
+from ampere.backends import reference
 from ampere.core import (
     Dataset,
     FittingProblem,
@@ -63,22 +63,22 @@ def spectrum() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     )
 
 
-def _problem(likelihood: Likelihood) -> FittingProblem:
+def _problem(likelihood: Likelihood, seed: int = 1, backend=reference) -> FittingProblem:
     wl, fl, er = spectrum()
-    model = PowerLaw(
+    model = backend.PowerLaw(
         np.geomspace(5.0, 40.0, 800), norm=st.loguniform(1e-3, 10.0), index=st.uniform(-3.0, 6.0)
     )
     data = Dataset(
         Spectrum(wl * u.um, fl * u.Jy, uncertainty=er * u.Jy),
-        Instrument([Resample(wl)], channel="default", label="irs"),
+        Instrument([backend.Resample(wl)], channel="default", label="irs"),
         likelihood=likelihood,
     )
-    return FittingProblem(model, {"irs": data}, seed=1)
+    return FittingProblem(model, {"irs": data}, seed=seed)
 
 
-def _kernel() -> Matern32:
-    amplitude, length = WIDE
-    return Matern32(
+def _kernel(matern=Matern32, prior=WIDE):
+    amplitude, length = prior
+    return matern(
         st.halfnorm(scale=amplitude),
         st.halfnorm(scale=length),
         amplitude_unit=u.Jy,

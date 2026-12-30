@@ -96,3 +96,12 @@ class TestTorch:
             run = fit_nuts(problem, draws=150, warmup=150, chains=1)
         assert run.attrs["ampere_backend"] == "torch"
         _recovers(run)
+
+
+class TestTheGridsCoverTheFilters:
+    """W8.26: a grid that cuts a filter only warns, so here the warning is an error."""
+
+    def test_no_filter_is_cut_off(self) -> None:
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message=".*covers only.*")
+            build_problem("reference")

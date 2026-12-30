@@ -181,6 +181,8 @@ jointly to get a population posterior throws that work away.
 :func:`~ampere.results.fit_population` (**W5.13**) does not: it recovers
 the population hyperparameters from the archive alone, by self-normalised
 importance reweighting (Hogg, Myers & Bovy 2010), with no joint fit at all.
+Reweighting assumes the objects' posteriors are independent given the
+hyperparameters, which a calibration shared across a survey's objects is not.
 
 The example below is deliberately small — twelve objects, each a single
 free parameter read straight back from one datum, fitted with

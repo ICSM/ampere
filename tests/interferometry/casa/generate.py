@@ -374,10 +374,45 @@ def windows(export: Exporter, work: Path) -> None:
     export("staggered", ms, source=BOTH)
     export("staggered_padded", ms, source=BOTH, padwithflags=True)
     export("staggered_separate", ms, source=BOTH, combinespw=False)
+    # The unpadded export of the same data: one window per file (W8.35).
+    export("staggered_first", ms, source=BOTH, spw="0")
+    export("staggered_second", ms, source=BOTH, spw="1")
+    turns = [(-3600.0, -2400.0), (-1800.0, -600.0), (600.0, 1800.0), (2400.0, 3600.0)]
+    ms = simulate(work / "alternating.ms", BOTH, windows=two, scans=turns, staggered=True)
+    export("alternating_padded", ms, source=BOTH, padwithflags=True)
+    export("alternating_first", ms, source=BOTH, spw="0")
+    export("alternating_second", ms, source=BOTH, spw="1")
+    ms = simulate(work / "gaps.ms", BOTH, windows=two)
+    drop_rows(ms)
+    export("gaps_padded", ms, source=BOTH, padwithflags=True)
+    export("gaps_first", ms, source=BOTH, spw="0")
+    export("gaps_second", ms, source=BOTH, spw="1")
+    ms = simulate(work / "triple.ms", BOTH, windows=four[:3], scans=turns[:3], staggered=True)
+    export("triple_padded", ms, source=BOTH, padwithflags=True)
+    for d, name in enumerate(("triple_first", "triple_second", "triple_third")):
+        export(name, ms, source=BOTH, spw=str(d))
     ms = simulate(work / "pdb.ms", BOTH, windows=two)
     change(ms / "OBSERVATION", "TELESCOPE_NAME", lambda t: np.asarray(["IRAM_PDB"] * len(t)))
     export("iram_pdb", ms, source=BOTH)
     export("iram_pdb_one", ms, source=BOTH, spw="1")
+
+
+def drop_rows(ms: Path) -> None:
+    """Remove rows so that some (time, baseline) lacks a window and the next lacks the other."""
+    tb = table()
+    tb.open(str(ms))
+    spw = tb.getcol("DATA_DESC_ID")
+    keys = np.stack([tb.getcol(c) for c in ("TIME_CENTROID", "ANTENNA1", "ANTENNA2")])
+    _, group = np.unique(keys, axis=1, return_inverse=True)
+    lacking = {2: 1, 3: 0, 7: 1, 8: 0, 12: 1, 20: 0}  # group number to the window removed
+    gone = [r for r in range(spw.size) if lacking.get(int(group[r])) == spw[r]]
+    kept = ms.with_suffix(".kept")
+    part = tb.query(f"ROWNUMBER() NOT IN {gone}")
+    part.copy(str(kept), deep=True).close()
+    part.close()
+    tb.close()
+    shutil.rmtree(ms)
+    kept.rename(ms)
 
 
 def polarisation(export: Exporter, work: Path) -> None:

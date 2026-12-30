@@ -139,9 +139,12 @@ class TestRefusedCompositions:
                 add()
         with pytest.raises(LikelihoodError, match="QuasisepGP cannot add a FixedCovarianceNoise"):
             fixed + GaussianProcessNoise(Matern32(0.1, 1.0), QuasisepGP())
-        estimated = fixed_noise(COVARIANCE, family="student_t", n_realisations=20)
-        with pytest.raises(LikelihoodError, match="is not a Student-t"):
-            estimated + gp
+        blocks = fixed_noise(
+            [COVARIANCE[:2, :2], COVARIANCE[2:, 2:]], family="student_t", n_realisations=20
+        )
+        for add in (lambda: blocks + gp, lambda: gp + blocks):
+            with pytest.raises(LikelihoodError, match="with 2 blocks cannot be summed with"):
+                add()
 
     def test_a_family_whose_error_is_not_gaussian(self) -> None:
         with pytest.raises(LikelihoodError, match="latent-variable model"):
@@ -155,10 +158,11 @@ class TestRefusedCompositions:
         grid = np.arange(1.0, 4.0)
         data = VisibilitySet(grid, grid, grid * u.um, (RESIDUAL + 1.0j) * u.Jy)
         noise = fixed_noise(COVARIANCE, family="student_t", n_realisations=20)
-        with pytest.raises(LikelihoodError, match="is for real data"):
-            likelihood = Likelihood(ComplexGaussianFamily(), noise)
-            likelihood.check_alignment(data, data)
-            likelihood.log_prob(data, data)
+        for refused in (noise, noise + GaussianProcessNoise(Matern32(0.1, 1.0, axes=("u", "v")))):
+            with pytest.raises(LikelihoodError, match="is for real data"):
+                likelihood = Likelihood(ComplexGaussianFamily(), refused)
+                likelihood.check_alignment(data, data)
+                likelihood.log_prob(data, data)
 
     def test_the_gp_warm_start(self) -> None:
         """It fits a kernel to residuals through a solver that has no matrix."""
@@ -201,9 +205,11 @@ class TestRefusedCompositions:
         with pytest.raises(LikelihoodError, match="more realisations than samples"):
             score(noise(3))
         assert np.isfinite(score(noise(4)))
-        with pytest.raises(LikelihoodError, match=r"more than samples \+ 4"):
-            score(noise(7), sigma=0.1)
-        assert np.isfinite(score(noise(8), sigma=0.1))
+        gp = GaussianProcessNoise(Matern32(0.1, 1.0))
+        with pytest.raises(LikelihoodError, match="more realisations than samples"):
+            score(noise(3) + gp)
+        for beside in (noise(4), noise(4) + gp):  # the exact sum needs no moment to exist
+            assert np.isfinite(score(beside, sigma=0.1))
 
 
 class TestRowOrder:
@@ -381,11 +387,14 @@ class TestTheGPBesideIt:
 
 
 class TestLeaveOneOut:
+    @pytest.mark.parametrize("gp", [False, True])
     @pytest.mark.parametrize("sigma", [None, 0.1])
     @pytest.mark.parametrize("estimated", [False, True])
-    def test_each_term_is_the_joint_over_the_marginal(self, sigma, estimated) -> None:
+    def test_each_term_is_the_joint_over_the_marginal(self, sigma, estimated, gp) -> None:
         extra = {"family": "student_t", "n_realisations": 15} if estimated else {}
         noise = fixed_noise(COVARIANCE, **extra)
+        if gp:
+            noise = noise + GaussianProcessNoise(Matern32(0.3, 1.0))
         predicted, observed = pair(sigma=sigma)
         terms = Likelihood(GaussianFamily(), noise).pointwise_log_prob(predicted, observed)
         joint = score(noise, sigma=sigma)
@@ -453,31 +462,3 @@ class TestTheStudentT:
         student_t, gaussian_t = inside / trials
         assert student_t == pytest.approx(0.683, abs=0.06)
         assert gaussian_t < 0.60
-
-    def test_the_moment_matched_sum_against_the_exact_convolution(self) -> None:
-        """The approximation's size, measured, and its two exact limits.
-
-        The exact density of Student-t plus Gaussian is a one-dimensional
-        integral over the t's mixing variable.
-        """
-        p, n = 3, 24
-        nu = n - p
-        scale = COVARIANCE * (n - 1) / nu
-
-        def exact(residual: np.ndarray, sigma: float) -> float:
-            def integrand(tau: float) -> float:
-                total = sigma**2 * np.eye(p) + scale / tau
-                return st.multivariate_normal(np.zeros(p), total).pdf(residual) * st.gamma(
-                    nu / 2, scale=2 / nu
-                ).pdf(tau)
-
-            return np.log(scipy.integrate.quad(integrand, 0.0, 8.0, epsrel=1e-10, limit=200)[0])
-
-        noise = fixed_noise(COVARIANCE, family="student_t", n_realisations=n)
-        for reach in (0.0, 1.0, 2.0):
-            residual = reach * RESIDUAL
-            assert score(noise, residual, 0.15) == pytest.approx(exact(residual, 0.15), abs=0.04)
-            # No Gaussian: the Sellentin-Heavens form. All Gaussian: a normal.
-            assert score(noise, residual, 1e-6) == pytest.approx(score(noise, residual), abs=1e-6)
-            wide = st.multivariate_normal(np.zeros(p), 1e6 * np.eye(p)).logpdf(residual)
-            assert score(noise, residual, 1e3) == pytest.approx(wide, abs=1e-4)

@@ -350,7 +350,8 @@ Inference (``ampere.legacy.infer``)
        burn_in=, initial=)``: ``initial`` is a ``(walkers, n_dim)`` array of
        start positions or an :class:`~ampere.results.Optimum` from
        :func:`ampere.inference.optimise` (the walkers then start in a ball
-       at its mode); left out, the walkers start from the prior.
+       at its mode); left out, the engine finds the optimiser's mode itself and
+       starts them there (:doc:`optimisers`).
    * - ``ZeusSearch``
      - :class:`~ampere.inference.ZeusEngine`
      -
@@ -514,6 +515,16 @@ to carry over (its units differ from a Matern amplitude's), so the kernel
 amplitude gets a weakly informative prior of its own. The instruments carry
 distinct labels because several of them share one channel.
 :doc:`photometry_spectra` is the tutorial for this composition.
+
+One thing differs on purpose besides the API: the wavelength grid. The legacy
+script's model grid is ``10 ** np.linspace(0.0, 1.9, 2000)`` micron, which ends
+at 79.4 micron, so its ``SPITZER_MIPS_70`` band (50 to 112 micron) was computed
+from 80 per cent of its response. The twin's grid is
+``10 ** np.linspace(0.0, 2.04, 2150)``, to 109.6 micron, and its photometry
+tabulation reaches 109, so both bands keep at least 99 per cent. The two
+therefore predict different noiseless MIPS 70 fluxes (the line rises with
+wavelength, so the twin's is the larger), and posteriors from the two should not
+be compared digit for digit.
 
 .. _migrating-twin-ngc6302:
 
@@ -756,15 +767,44 @@ emits two channels, ``"sed"`` and ``"rvs"``, so the Gaia-RVS spectrum is
 modelled on its own grid. The photometry is read with
 :func:`~ampere.photometry.read_photometry`, and the Spitzer IRS spectrum the
 legacy script reads with :func:`~ampere.spectroscopy.read_cassis`
-(:ref:`photometry-spectra-cassis`). The IRS arm is not a like-for-like
-translation. The legacy gives each of its two IRS chunks a scale with a
-``norm(0, 0.01)`` prior in log10 (about 2.3 per cent) and a correlated-noise
-(RBF) component with a ``halfnorm(0.2)`` weight and a ``halfnorm(0.1)`` micron
-length scale; the twin gives each a ``lognorm(0.10)`` scale, 4.3 times wider,
-and independent noise, although the quoted errors are far larger than the
-scatter and so not independent from sample to sample. A free scale per module
-can also absorb part of a smooth additive excess, so the dust temperature
-rests on the photometry. The default real-data fit with the IRS arm has not
+(:ref:`photometry-spectra-cassis`). Each of the two IRS chunks has three nuisance
+parameters, as in legacy, and two of them are legacy's: a scale with legacy's
+default prior (``norm(0, 0.01)`` on its base-10 logarithm, about 2.3 per cent,
+written as a ``lognorm``), and the length scale of a squared-exponential GP, with
+legacy's ``halfnorm(0.1)`` micron prior.
+
+Two things still differ. The first is the third parameter. Legacy weights the
+correlated component by each sample's quoted error, with a ``halfnorm(0.2)``
+weight; the twin's has one amplitude in Jy per chunk, with a half-normal prior set
+to the same mean variance at the chunk's median error. The quoted errors vary by a
+factor of 9 along Short-Low and of 23 along Long-Low, so the twin loosens the
+best-measured samples more than legacy does and leaves the worst-measured almost
+untouched. Over draws from the two priors, the error on a feature 0.15 micron wide
+(standard deviation) grows by these factors, median (95th percentile):
+
+================================  ============  ============
+feature centred on                twin          legacy
+================================  ============  ============
+Short-Low's smallest error        1.24 (2.58)   1.14 (1.51)
+Short-Low's largest error         1.06 (1.51)   1.20 (1.70)
+Long-Low's smallest error         1.17 (2.04)   1.08 (1.23)
+Long-Low's largest error          1.002 (1.02)  1.08 (1.23)
+================================  ============  ============
+
+The error on a factor multiplying a chunk's whole model spectrum grows by a median
+1.13 (Short-Low) and 1.06 (Long-Low), against legacy's 1.21 and 1.08.
+
+The second is the RVS spectrum's scale. Legacy's ``calUnc=0.10`` is a width on the
+base-10 logarithm of the scale, and the twin's ``lognorm(0.10)`` has that width on
+the natural logarithm. The twin's prior is therefore 2.3 times narrower: a 95 per
+cent range of 0.822 to 1.217, against 0.637 to 1.570. The PHOENIX-star twin
+translates its ``calUnc=0.0025`` the same way.
+
+The IRS arms' quoted errors are already far larger than the
+scatter, and a GP on top can only widen them, in the twin as in legacy. A free
+scale per module can also absorb part of a smooth additive excess, so the dust
+temperature rests on the photometry. The model runs on torch and jax too, so NUTS
+can fit it. The default real-data fit with the IRS arm has not
 been validated (see the module's docstring). Two bands with no measured curve
 (ALMA band 6 and ATCA 9 mm) are top-hats that every
 :class:`~ampere.photometry.FilterLibrary` holds, with ``detector="energy"``.

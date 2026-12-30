@@ -6,10 +6,13 @@ This directory holds two generations of ampere example code side by side.
 backend, each covered by its own test suite in `tests/examples/` so that none
 can rot unnoticed: `sed_composition`, `m2_misspecification`, `interferometry`,
 `astrometry`, `image`, `ngc6302`, `wstat_comparison.py`, `sbi/`, `linear_sed`,
-`modified_blackbody`, `phoenix_star`, `star_disc` and `cstar` — see `docs/source/tutorials.rst` for the walk-throughs.
+`modified_blackbody`, `phoenix_star`, `star_disc`, `cstar`, `portable_model`
+(a model written once for three backends) and `line_fluxes` (integrated line
+fluxes as data) — see `docs/source/tutorials.rst` for the walk-throughs.
 `foreign_opacity` (W8.0) is a `ctypes`-shaped opacity routine inside a native
 dust model, the worked example of `docs/source/advanced.rst`'s "Your own
-routine in a native problem".
+routine in a native problem"; its `surrogate.py` (W8.21) gives NUTS a slope that
+was fitted beforehand.
 `harmonic_evidence` (W8.23) computes a run's evidence with the third-party package
 `harmonic`, which you install yourself (its licence has a non-commercial condition):
 see `docs/source/compare.rst`. `tests/examples/test_harmonic_recipe.py` tests

@@ -128,6 +128,7 @@ from .derived import (
     component_variable,
     gp_localisation,
     pointwise_as_log_likelihood,
+    uncomponented_datasets,
 )
 from .diagnostics import (
     GP_LOCALISATION_PROVENANCE,
@@ -400,6 +401,7 @@ __all__ = [
     "to_netcdf",
     "training_pair_from_dict",
     "training_pair_to_dict",
+    "uncomponented_datasets",
     "uniformity_pvalues",
     "warn_if_approximate",
     "write_training_set",

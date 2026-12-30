@@ -5,7 +5,8 @@ The worked example of "Your own routine in a native problem"
 compiled routine and its :mod:`ctypes` wrapper; :mod:`.model` is the dust model
 around it, written once against :class:`ampere.core.PortableModel`, with
 one-line twins in :mod:`.model_jax` and :mod:`.model_torch`; :mod:`.fit`
-composes and fits it.
+composes and fits it, and :mod:`.surrogate` does so on a slope fitted beforehand
+(W8.21).
 """
 
 from __future__ import annotations

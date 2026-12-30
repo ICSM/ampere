@@ -28,7 +28,7 @@ mis-set 2 % high in the synthetic data — :data:`generators.CALIBRATION_TRUTH`)
 
 **catalogue** — :meth:`~ampere.backends.reference.SyntheticPhotometry.from_library`, five
 bundled mid/far-infrared filters (WISE, IRAS, Spitzer MIPS, Herschel PACS —
-see :data:`FILTERS`) tabulated on a 500-point grid.
+see :data:`FILTERS`) tabulated on a 530-point grid.
 
 Both bind the model's one channel, ``"sed"``, so — per
 ``transformations.md`` §15 Q4 — they need distinct labels; this module gives
@@ -56,9 +56,9 @@ Run it::
 fast, always-on suite at a tiny budget. The full-budget 95 % recovery this
 item is accepted on is not part of that suite — see its docstring for why —
 and is instead verified by running this module directly; the branch report
-for W4.11 has the numbers from doing exactly that. ``model.scale``'s row is in
-Jy since W7.15: the recorded numbers map by :data:`generators.SCALE_TO_JY`
-(truth 6.749e-3 Jy), and the budgets were not re-run.
+for W4.11 has the numbers from doing exactly that. ``model.scale`` is in Jy
+since W7.15 (truth 6.749e-3 Jy); the tutorial page quotes the run made on the
+longer tabulation of W8.26.
 """
 
 from __future__ import annotations
@@ -120,8 +120,11 @@ GRID = np.geomspace(1.0, 200.0, 2000)
 OBSERVED_WAVELENGTH = np.linspace(5.0, 35.0, 120)
 
 #: The photometry step's response tabulation, micron — becomes its exact
-#: ``points=`` requirement.
-PHOTOMETRY_TABULATION = np.geomspace(1.0, 100.0, 500)
+#: ``points=`` requirement. It reaches 130 micron so that every filter in
+#: :data:`FILTERS` keeps at least 99 per cent of its response
+#: (``HERSCHEL_PACS_100`` needs 126, ``SPITZER_MIPS_70`` 105); before W8.26 it
+#: stopped at 100 micron, which cut both.
+PHOTOMETRY_TABULATION = np.geomspace(1.0, 130.0, 530)
 
 RESOLVING_POWER = 100.0
 

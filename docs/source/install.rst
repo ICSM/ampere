@@ -62,7 +62,8 @@ installed:
     $ pixi install -e dev
 
 That is the daily-use environment: Python 3.13, ampere as an editable
-install, the developer tooling, and the ``zeus`` and ``extinction`` extras.
+install, the developer tooling, and the ``zeus``, ``extinction`` and
+``specutils`` extras.
 Then run anything through ``pixi run``:
 
 .. code-block:: console
@@ -113,9 +114,11 @@ Extras
 
    * - *(none)*
      - numpy, scipy, astropy, matplotlib, spectres, tqdm, pyphot, emcee,
-       dynesty, corner, **celerite2**, **arviz**, **h5netcdf**
+       dynesty, corner, **celerite2**, **finufft**, **arviz**, **h5netcdf**
      - The base install. The reference backend, the flexible likelihood, the
-       O(N) solver, emcee and dynesty, and the ArviZ results format. This must
+       O(N) solver, the non-uniform FFT that
+       :class:`~ampere.core.EquispacedFourierGP` uses on large data (on the
+       torch backend too), emcee and dynesty, and the ArviZ results format. This must
        always work; a CI job installs exactly this and imports the package.
 
    * - ``torch``
@@ -125,11 +128,13 @@ Extras
        :class:`~ampere.inference.VIEngine` on a torch problem
 
    * - ``jax``
-     - jax, numpyro, equinox
+     - jax, numpyro, equinox; jax-finufft, except on Windows
      - :mod:`ampere.backends.jax`, the same two engines on a jax problem, and
        :class:`~ampere.inference.NumpyroEngine` (its ``nested`` method needs
        two more packages that no extra installs:
-       ``pip install "jaxns<3" tfp-nightly``)
+       ``pip install "jaxns<3" tfp-nightly``). ``jax-finufft`` has no Windows
+       wheel, and none with GPU support: :ref:`solvers-assembly` says what
+       happens without it
 
    * - ``zeus``
      - zeus-mcmc
@@ -160,6 +165,11 @@ Extras
    * - ``extinction``
      - dust_extinction
      - Legacy ``ampere.models.extinctionModels.F99Extinction``
+
+   * - ``specutils``
+     - specutils
+     - :func:`~ampere.spectroscopy.from_specutils`, a spectrum in any format
+       specutils reads (:ref:`photometry-spectra-specutils`)
 
    * - ``dev``
      - pytest, pytest-cov, pytest-benchmark, pytest-xdist, coverage, ruff,

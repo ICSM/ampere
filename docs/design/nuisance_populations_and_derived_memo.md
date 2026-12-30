@@ -608,11 +608,15 @@ collection = DatasetCollection.plate(
     "gp", datasets, within="likelihood",
     members=[
         Parameter("z", st.norm(0.0, 1.0)),
-        Parameter("amplitude", Derived("exp(mu + sigma * z)")),
+        Parameter("amplitude", Derived("exp(mu + sigma * z)"), unit=u.Jy),
     ],
     hyperpriors=[Parameter("mu", st.norm(-3.0, 2.0)), Parameter("sigma", st.halfnorm(0.0, 1.0))],
 )
 ```
+
+The derived member declares `unit=u.Jy` (added at W8.13, W7.2's finding): the
+datasets' amplitude is in Jy, the unit is recorded and not derived (§6), and a
+unitless derived member is refused against it.
 
 Each dataset's `likelihood.amplitude` is stripped from its outer declaration
 and replaced by element *i* of a plate-tagged derived array `gp.amplitude`;

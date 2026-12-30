@@ -65,15 +65,19 @@ The data
   drawn from the twin's own emulator at the Marshall et al. (2018) parameters
   (1.216 L_sun, 6034 K, log g 4.478, [Fe/H] 0.02) with no dust. It spans
   0.847-0.871 micron at R = 11 000 with 5 % noise, ``calUnc=0.10`` as
-  ``CalibrationScale(st.lognorm(0.10, scale=1.0))``, and ``scaleLengthPrior=
+  ``CalibrationScale(st.lognorm(0.10, scale=1.0))`` (narrower than legacy's; see
+  "Still different" below), and ``scaleLengthPrior=
   0.01`` as the ``Matern32`` length-scale prior ``st.halfnorm(scale=0.01)``
   micron. The amplitude prior is weakly informative, ``st.halfnorm(scale=0.1)``
-  Jy, a few per cent of the RVS flux. ``--no-gp`` uses ``IndependentNoise``.
+  Jy, a few per cent of the RVS flux. ``--no-gp`` uses ``IndependentNoise`` here
+  and on the IRS arms. ``--solver quasisep`` solves this arm's GP in O(N) instead
+  of O(N^3): the same likelihood, faster.
 * **IRS.** The Spitzer spectrum the legacy reads,
   ``examples/star_disc/cassis_yaaar_spcfw_5295616t.fits`` (AOR 5295616), is fitted
   by default, as two datasets, ``"sl"`` and ``"ll"``, read with
   :func:`~ampere.spectroscopy.read_cassis` by :func:`.generators.read_irs`,
-  each with ``Resample``, a ``CalibrationScale`` and independent noise. Where
+  each with ``Resample``, a ``CalibrationScale`` and a GP, under legacy's priors
+  ("The IRS noise model" below). Where
   two orders share a wavelength one sample is kept, and ``flag1`` does not mask
   (the reader's default), so the fit sees every sample the legacy
   reads bar those repeats. ``--irs PATH`` reads another file of the same kind;
@@ -84,10 +88,11 @@ The data
   IRS spectrum alone constrains the dust weakly: it is the mid- and
   far-infrared photometry that holds the dust temperature.
 
-  **The default real-data fit with the IRS arm has not been validated.** No
-  converged real-data fit is recorded, and a quick optimiser run put the star
-  on its prior bounds, driven by the optical photometry (``STROMGREN_U`` lies
-  134 sigma from the model at the published star, which predates the IRS arm).
+  **The default real-data fit has not been validated.** The converged runs
+  recorded below put the star on its prior bounds, as a quick optimiser run did
+  before them. The optical photometry disagrees with the model at the published
+  star (``STROMGREN_U`` by 134 sigma, which predates the IRS arm); that
+  disagreement has not been diagnosed.
 * **The two upper limits.** ``HD105_SED.csv`` flags two points, SPIRE 500
   micron and LABOCA 880 micron, as upper limits. The votable the legacy reads
   does not carry them, so the legacy never used them. The twin adds them, by
@@ -109,9 +114,8 @@ The data
   be the alternative reading, and is not done. ``limits=False`` is the
   twenty-three points with no declaration. The recorded uncertainties (7 and
   5.9 mJy) are large, so the censored terms bind only where the model is
-  well above the limit: on the real data the fitted model already sits at
-  0.1-1 mJy at both bands, and the posterior moves by less than the chains'
-  own noise (see the measurement below).
+  well above the limit: on the real data they move no parameter by more than about
+  a third of a posterior standard deviation (see the measurement below).
 
 ``--synthetic`` replaces the votable's fluxes by the model at
 :data:`.generators.SYNTHETIC_TRUTH` (the Marshall star with ``log_area =
@@ -132,17 +136,67 @@ What changed in the translation
   Rayleigh-Jeans tail beyond 5.5 micron adds about 0.1 % for these stars.
 * **Vacuum wavelengths**, and ``Resample`` in place of ``spectres``, as in
   :mod:`examples.phoenix_star`.
-* **The IRS noise model and calibration prior.** The legacy gives each IRS
-  chunk (SL and LL) three nuisance parameters: a scale with a
-  ``norm(0, 0.01)`` prior on its base-10 logarithm (about 2.3 per cent), the
-  weight of a correlated-noise (RBF) component with a ``halfnorm(0.2)`` prior,
-  and that component's length scale with a ``halfnorm(0.1)`` prior in micron.
-  The twin gives each only a scale, with a ``lognorm(0.10)`` prior, 4.3 times
-  wider, and independent noise. The gap to the legacy fit is therefore
-  narrowed, not closed. The quoted errors are far larger than the scatter (at
-  best fits with the star fixed, chi-squared is about 52 for the 183 SL samples
-  and 22 for the 177 LL samples), so they are not independent from sample to
-  sample, and a correlated component is what the legacy had for that.
+* **The IRS noise model** is in its own section, next.
+
+The IRS noise model
+-------------------
+The legacy gives each IRS chunk (SL and LL) three nuisance parameters, from the
+defaults of ``ampere/legacy/data/spectrum.py``: a scale, with a ``norm(0, 0.01)``
+prior on its base-10 logarithm; the weight ``w`` of a correlated component, with a
+``halfnorm(0.2)`` prior; and that component's length scale, with a
+``halfnorm(0.1)`` prior in micron. Its covariance is ``sigma_i sigma_j (delta_ij +
+w exp(-d_ij**2 / 2 l**2))``. The twin gives each arm a scale, a length scale and,
+in place of the weight, an amplitude in Jy.
+
+**The same as legacy:** the scale's prior (``lognorm(0.01 ln 10)`` is that same
+distribution, about 2.3 per cent; until W8.30 it was ``lognorm(0.10)``, 4.3 times
+wider), the squared-exponential kernel, and the length scale's prior.
+
+**Still different:**
+
+* The correlated component has one amplitude per arm, in Jy, where legacy weights
+  it by each sample's quoted error; those errors vary by a factor of nine along SL
+  and of 23 along LL. The amplitude's prior, :func:`irs_amplitude_prior`, is a
+  half-normal whose mean square is legacy's at the arm's median error (4.5 mJy for
+  SL, 2.4 mJy for LL). So the twin loosens the best-measured samples more than
+  legacy does, and leaves the worst-measured almost untouched. The table is the
+  factor by which the GP widens a generalised-least-squares error, over 30 000
+  draws from each prior: median (95th percentile). "Level" is the error on a
+  factor multiplying the whole arm's model spectrum at the synthetic truth;
+  "feature" is the error on the height of a Gaussian of standard deviation 0.15
+  micron centred on the sample named.
+
+  =====================================  ============  ============
+  widening of                            twin          legacy
+  =====================================  ============  ============
+  SL level                               1.13 (2.07)   1.21 (1.84)
+  SL feature, smallest error (10.2 um)   1.24 (2.58)   1.14 (1.51)
+  SL feature, middle (8.5 um)            1.15 (2.11)   1.14 (1.54)
+  SL feature, largest error (7.5 um)     1.06 (1.51)   1.20 (1.70)
+  LL level                               1.06 (1.40)   1.08 (1.29)
+  LL feature, smallest error (26.5 um)   1.17 (2.04)   1.08 (1.23)
+  LL feature, middle (22.5 um)           1.06 (1.40)   1.08 (1.23)
+  LL feature, largest error (36.3 um)    1.002 (1.02)  1.08 (1.23)
+  =====================================  ============  ============
+
+* The scale multiplies the model, where legacy's multiplies the data and leaves
+  the errors alone. The prior is symmetric in the logarithm, so it is the same
+  either way round. Legacy's emcee also evaluates it without the Jacobian of the
+  logarithm, a shift of about 0.05 per cent in the scale.
+* Legacy sets correlations below ``1e-3`` to zero, which can make its covariance
+  indefinite (:doc:`legacy`); nothing is truncated here.
+* The RVS spectrum's scale has a narrower prior than legacy's. Legacy's
+  ``calUnc=0.10`` is a width on the base-10 logarithm of the scale; the twin's
+  ``lognorm(0.10)`` has that width on the natural logarithm, 2.3 times narrower: a
+  95 % range of 0.822 to 1.217 against legacy's 0.637 to 1.570.
+  :mod:`examples.phoenix_star` translates its ``calUnc=0.0025`` the same way.
+
+The quoted errors are far larger than the scatter (with the star fixed,
+chi-squared is about 52 for the 183 SL samples and 22 for the 177 LL samples), so
+they are not independent from sample to sample. A GP added on top of them, here
+as in legacy, can only widen them; it does not repair that. Only the dense solver
+takes a squared exponential: at under 200 samples an arm, it adds a millisecond
+or two to an evaluation.
 
 ::
 
@@ -150,88 +204,119 @@ What changed in the translation
     python -m examples.star_disc --synthetic       # the coverage run
     python -m examples.star_disc --irs PATH        # another CASSIS file
     python -m examples.star_disc --no-irs          # without the IRS spectrum
+    python -m examples.star_disc --engine nuts --backend jax --solver quasisep
+    python -m examples.star_disc.recorded_runs synthetic --output DIR
 
 Coverage run (Accept criterion)
 -------------------------------
-**Recorded with the previous emulator and the previous flux constant** (before
-2026-12-24, when the emulator was retrained and ``FNU_FACTOR`` corrected from
-3.34e5 to 3.34e4, which makes the photosphere ten times fainter) and without
-the IRS spectrum (since W8.10 part of the default fit): the run and its table
-have not been re-run.
+``pixi run -e jax python -m examples.star_disc.recorded_runs synthetic --output DIR
+--chains 4 --warmup 700 --draws 800 --max-tree-depth 8``: twenty-five photometric
+points (the votable's twenty-three and the two limits, each replaced by the model
+at ``generators.SYNTHETIC_TRUTH`` plus noise at the catalogue's own uncertainty,
+with the censoring declaration kept), the synthetic RVS spectrum and the two IRS
+arms redrawn at the truth, at ``generators.SEED`` (20260930). NUTS on jax, a GP on
+each spectrum, dense mass matrix, ``target_accept_prob=0.9``; 4 chains of 700
+warm-up and 800 kept draws; 3217 s summed over the chains, one after another, on
+one machine shared with other jobs, 2026-12-27; 1.64e5 gradients in the kept
+draws, mean trajectory 44 to 59 steps, no divergences. **Converged** (R-hat 0.9996
+to 1.0031 and a minimum bulk ESS of 1351, against the criterion's R-hat below 1.05
+and ESS above 400), **and all eight truths are covered.** Fourteen of the
+optimiser's sixteen starts end within 2 in log density of one mode; the other two
+end about 890 below it.
 
-*Measured on the votable as it stood on 2026-10-08, nineteen points, before
-the four Strömgren rows of PR #83 (2026-10-16); the counts below are that
-run's and it has not been re-run on the twenty-three.*
+==========================  =========  ==============================  =========  ======  =====
+parameter                   mean       95 % interval                   truth      R-hat   ESS
+==========================  =========  ==============================  =========  ======  =====
+``beta``                    1.0234     [0.9759, 1.0728]                1.0 ok     1.0007  2984
+``feh``                     0.0648     [0.0182, 0.0985]                0.02 ok    1.0022  2030
+``lambda_0``                150.60     [146.15, 155.25]                150 ok     0.9996  2930
+``log_area``                0.5014     [0.4983, 0.5045]                0.5 ok     1.0006  3696
+``logg``                    4.427      [4.246, 4.621]                  4.478 ok   1.0000  2733
+``luminosity``              1.2138     [1.2057, 1.2223]                1.216 ok   1.0008  2785
+``t_dust``                  59.90      [59.68, 60.13]                  60 ok      1.0015  3377
+``teff``                    6049       [6025, 6072]                    6034 ok    1.0006  2101
+RVS calibration scale       0.9981     [0.9823, 1.0142]                           1.0017  1784
+RVS GP amplitude            3.3e-2     [1.1e-3, 1.0e-1]                           1.0012  1594
+RVS GP length scale         8.1e-3     [1.8e-4, 2.3e-2]                           1.0021  1405
+SL calibration scale        1.0062     [0.9897, 1.0225]                           1.0018  2648
+SL GP amplitude             1.5e-3     [8.1e-5, 3.5e-3]                           1.0011  1784
+SL GP length scale          8.5e-2     [3.5e-3, 2.1e-1]                           1.0024  1351
+LL calibration scale        1.0058     [0.9891, 1.0222]                           1.0008  3346
+LL GP amplitude             9.7e-4     [3.9e-5, 2.5e-3]                           1.0031  1409
+LL GP length scale          7.0e-2     [2.2e-3, 2.1e-1]                           1.0012  1443
+==========================  =========  ==============================  =========  ======  =====
 
-``pixi run -e dev python -m examples.star_disc --synthetic``: the twenty-one
-photometric points (the votable's nineteen and the two limits, each replaced
-by the model at ``generators.SYNTHETIC_TRUTH`` plus noise at the CSV's own
-uncertainty, with the censoring declaration kept) and the synthetic RVS
-spectrum, at ``generators.SEED`` (20260930); emcee on the reference backend at
-the legacy budget, 40 walkers, 4000 steps with 1000 burn-in (3000 kept draws
-per walker); 767 s wall clock, 2026-10-08. The default start fell back to
-prior draws (the optimiser's mode sits on a bound of the prior, as a
-half-normal GP amplitude's does whenever the model fits). All eight truths
-fall inside the 95 % intervals, **but the run has not converged**: R-hat is
-1.44-2.14 on the physical parameters and 1.24-1.47 on the others, against the
-criterion's R-hat < 1.05, and the minimum bulk ESS is 52, against ESS > 400.
-The coverage verdict therefore does not count at this budget. The data differ
-from the nineteen-point run this table replaces (two more points consume the
-random stream), so the numbers are not comparable draw for draw. The model
-flux at the truth is 80 and 17 mJy at the two bands, far above the real
-catalogue's 2.1 and 10.7 mJy, but the synthetic limits are regenerated at
-the truth, so the run does not score a contradiction.
+The run this replaces (emcee at the legacy budget, 40 walkers and 4000 steps, on
+the nineteen-point votable without the IRS spectrum, 2026-10-08) did not converge:
+R-hat 1.24 to 2.14.
 
-==========================  =========  ==============================  =========  =====
-parameter                   mean       95 % interval                   truth      R-hat
-==========================  =========  ==============================  =========  =====
-``beta``                    1.0128     [0.9569, 1.1153]                1.0 ok     1.438
-``feh``                     0.0220     [0.0103, 0.0593]                0.02 ok    1.424
-``lambda_0``                151.94     [145.60, 168.73]                150 ok     1.460
-``log_area``                0.4968     [0.4873, 0.5020]                0.5 ok     1.521
-``logg``                    4.474      [4.369, 4.514]                  4.478 ok   2.139
-``luminosity``              1.2168     [1.2144, 1.2294]                1.216 ok   1.474
-``t_dust``                  60.20      [59.80, 60.91]                  60 ok      1.508
-``teff``                    5996.7     [5502.0, 6095.9]                6034 ok    1.923
-calibration scale           0.9995     [0.9892, 1.0387]                           1.473
-GP amplitude                0.089      [0.0043, 0.215]                            1.343
-GP length scale             9.1e-3     [4.7e-4, 2.4e-2]                           1.240
-==========================  =========  ==============================  =========  =====
+The real data's upper limits, with and without the declaration
+--------------------------------------------------------------
+The two ``real-*`` arms of the same script and settings, on HD 105's present
+votable (twenty-three points), the RVS spectrum and the IRS spectrum, at
+``generators.SEED``, 2026-12-27; then ``compare`` for the table. Both runs
+converged. **This does not validate the fit:** the star sits on the corner of its
+prior box in both arms (``teff`` at 5500 K, ``logg`` at 4.1, ``feh`` at 0.1), so
+the table says what the declaration changes, not what HD 105 is. The SL scale also
+settles far from its prior, at 0.927 in both arms, about 3.3 prior standard
+deviations below unity.
 
-The real data's limits (measurement, 2026-10-08)
-------------------------------------------------
-*Also measured on the nineteen-point votable, before PR #83's Strömgren rows,
-and* **with the previous emulator and flux constant** *(before 2026-12-24):
-the photosphere was then ten times too bright for the real data, so the
-table and the posterior-median fluxes below do not describe the present
-model and have not been re-run.*
+================================  ======================  ======================
+quantity                          with the declaration    without it
+================================  ======================  ======================
+engine                            NUTS, jax               NUTS, jax
+chains x (warm-up + kept)         4 x (700 + 800)         4 x (700 + 800)
+wall time, summed over chains     1160 s                  1131 s
+gradients in the kept draws       5.0e4                   5.1e4
+divergences                       0                       0
+R-hat                             1.0002-1.0093           1.0001-1.0041
+minimum bulk ESS                  958                     1058
+photometric points                25                      23
+================================  ======================  ======================
 
-Real HD 105 data, ``gp=True``, 40 walkers x 800 steps (200 burn-in), prior
-start, three seeds, without then with the declaration; posterior medians. The
-shift is below the chains' noise, with no stable sign:
+Posterior medians and 95 % intervals:
 
-=========  ==================  ==================  ====================  ===================
-seed       ``t_dust``          ``beta``            ``lambda_0``          ``log_area``
-=========  ==================  ==================  ====================  ===================
-20260930   60.50 -> 60.50      2.342 -> 2.342      102.0 -> 101.8        -1.117 -> -1.117
-20260931   69.53 -> 68.75      3.872 -> 3.855      408.0 -> 415.1        -0.690 -> -0.693
-20260932   94.38 -> 94.38      1.473 -> 1.473      400.3 -> 400.3        -1.457 -> -1.457
-=========  ==================  ==================  ====================  ===================
+====================  =============================  =============================
+parameter             with the declaration           without it
+====================  =============================  =============================
+``t_dust``            47.87 [44.87, 50.02]           47.82 [44.66, 50.13]
+``beta``              0.608 [0.452, 0.860]           0.577 [0.427, 0.797]
+``lambda_0``          106.8 [57.6, 158.9]            105.3 [55.4, 171.7]
+``log_area``          0.113 [0.068, 0.205]           0.115 [0.065, 0.210]
+``luminosity``        1.0966 [1.0888, 1.1049]        1.0967 [1.0885, 1.1049]
+``teff``              5500.2 [5500.0, 5501.2]        5500.2 [5500.0, 5501.2]
+``logg``              4.1023 [4.1001, 4.1126]        4.1023 [4.1001, 4.1119]
+``feh``               0.0997 [0.0986, 0.1000]        0.0997 [0.0987, 0.1000]
+RVS scale             1.0175 [0.9917, 1.0332]        1.0176 [0.9931, 1.0314]
+RVS GP amplitude      3.6e-2 [1.4e-3, 1.4e-1]        3.5e-2 [1.6e-3, 1.3e-1]
+RVS GP length         6.8e-3 [2.6e-4, 2.3e-2]        6.8e-3 [2.3e-4, 2.2e-2]
+SL scale              0.9270 [0.9153, 0.9382]        0.9267 [0.9156, 0.9383]
+SL GP amplitude       3.0e-3 [4.0e-4, 5.0e-3]        2.9e-3 [2.9e-4, 5.1e-3]
+SL GP length          0.236 [0.035, 0.387]           0.232 [0.037, 0.393]
+LL scale              1.0161 [0.9948, 1.0368]        1.0158 [0.9954, 1.0374]
+LL GP amplitude       3.3e-4 [1.8e-5, 1.1e-3]        3.2e-4 [1.8e-5, 1.1e-3]
+LL GP length          6.8e-2 [3.7e-3, 2.4e-1]        7.0e-2 [4.2e-3, 2.3e-1]
+500 micron, mJy       13.2 [9.8, 15.7]               13.7 [11.1, 16.3]
+870 micron, mJy       3.5 [2.3, 4.5]                 3.7 [2.7, 4.7]
+====================  =============================  =============================
 
-The posterior-median model flux at 500 and 880 micron is 0.29 and 0.09 mJy,
-1.10 and 0.15 mJy, and 0.42 and 0.13 mJy at the three seeds, with and without
-the limits alike: below both recorded values (2.1 and 10.7 mJy), where the
-Tobit term is nearly flat. At a point that sits above them the limits do bind
-(the figures for the synthetic truth recomputed on 2026-12-24 with the present
-emulator and constant): at the synthetic truth the two terms are -65.1 and -1.8, and their
-sum falls monotonically as ``t_dust`` rises (-16 at 35 K, -67 at 60 K, -179 at
-90 K, the other parameters at the truth), which is the direction they imply, a cooler
-disc; ``tests/examples/test_star_disc.py`` pins that sign. A 40 x 3000
-independent-noise run moves ``t_dust`` from 53.64 to 53.64 (seed 20260930) and
-from 34.45 to 33.91 (seed 20260931), and importance-reweighting the
-nineteen-point draws by the Tobit terms moves it by -0.01 and +0.85 K: the
-posterior is multimodal and unconverged at these budgets, and the limits'
-recorded uncertainties (7 and 5.9 mJy) make them weak constraints.
+The last two rows are the model's flux at the limits' bands. The declaration moves
+``beta`` by 0.03, about a third of a posterior standard deviation, and lowers both
+fluxes, the direction it implies; every other parameter moves by less than that.
+The model lies above the recorded 2.1 mJy at 500 micron, by about 1.6 times its
+7 mJy uncertainty, and below the recorded 10.7 mJy at 870.
+
+All the chains, here and in the coverage run, start at the best optimum the
+optimiser finds, each with its own jitter, so R-hat does not test separate basins.
+The other optima lie 72.7 or more below it in log density, apart from one, 8.4
+below in the arm without the declaration, at ``lambda_0`` 77 micron. The chains do
+sample that region: each of the eight spends 8 to 13 per cent of its draws at
+``lambda_0`` below 77.
+
+At the synthetic truth, which sits far above both limits, they bind harder: the
+two terms are -65.1 and -1.8, and their sum falls monotonically as ``t_dust`` rises
+(-16 at 35 K, -67 at 60 K, -179 at 90 K, the other parameters at the truth), a
+cooler disc; ``tests/examples/test_star_disc.py`` pins that sign.
 """
 
 from __future__ import annotations
@@ -248,21 +333,17 @@ import numpy as np
 import scipy.stats as st
 from astropy import constants
 
-from ampere.backends.reference import CalibrationScale, Resample, SyntheticPhotometry
 from ampere.core import (
     DTYPE,
+    ArrayOps,
     ChannelRequirements,
     Censoring,
     Dataset,
     DatasetCollection,
-    DenseGP,
     FittingProblem,
     GaussianFamily,
-    GaussianProcessNoise,
-    IndependentNoise,
     Instrument,
     Likelihood,
-    Matern32,
     Model,
     ModelResult,
     Spectrum,
@@ -280,11 +361,19 @@ from examples.phoenix_star.emulator import (
     plan_arrays,
     star_log_flux,
 )
+from examples.phoenix_star.phoenix_star import (
+    BACKENDS,
+    SOLVERS,
+    backend_module,
+    gp_solver,
+    noise_module,
+)
 
 from . import generators
 
 __all__ = [
     "GRID",
+    "IRS_LABELS",
     "PARALLAX",
     "PRIORS",
     "QUALIFIED_TRUTH",
@@ -293,8 +382,10 @@ __all__ = [
     "build_instruments",
     "build_model",
     "build_problem",
+    "disc_class",
     "dust_flux",
     "fit",
+    "irs_amplitude_prior",
     "main",
     "photometry_step",
     "planck_jy",
@@ -330,7 +421,18 @@ TOPHATS: dict[str, tuple[float, float]] = {
 }
 
 CALIBRATION_PRIOR = st.lognorm(0.10, scale=1.0)
-IRS_CALIBRATION_PRIOR = st.lognorm(0.10, scale=1.0)
+
+#: The IRS arms: the Short-Low and the Long-Low module, legacy's two chunks.
+IRS_LABELS = ("sl", "ll")
+
+#: Legacy's defaults for a spectrum given none of the three (``Spectrum.__init__``,
+#: ``ampere/legacy/data/spectrum.py``): ``norm(0, 0.01)`` on the base-10 logarithm
+#: of the scale (``calUnc``), ``halfnorm(0.2)`` on the correlated component's weight
+#: and ``halfnorm(0.1)`` micron on its length scale. The scale's prior is the same
+#: distribution in natural logarithms, sigma ``0.01 ln 10``, about 2.3 per cent.
+IRS_CALIBRATION_PRIOR = st.lognorm(0.01 * np.log(10.0), scale=1.0)
+IRS_GP_WEIGHT_PRIOR = st.halfnorm(scale=0.2)
+IRS_GP_LENGTH_SCALE_PRIOR = st.halfnorm(scale=0.1)
 GP_LENGTH_SCALE_PRIOR = st.halfnorm(scale=0.01)
 GP_AMPLITUDE_PRIOR = st.halfnorm(scale=0.1)
 
@@ -342,6 +444,10 @@ DEFAULT_STEPS = 4000
 DEFAULT_BURN_IN = 1000
 QUICK_STEPS = 800
 QUICK_BURN_IN = 200
+# NUTS (torch or jax).
+DEFAULT_WARMUP = 1000
+DEFAULT_DRAWS = 1000
+DEFAULT_CHAINS = 4
 
 _H = constants.h.cgs.value
 _C = constants.c.cgs.value
@@ -352,27 +458,41 @@ _AU = 1.495978707e11
 _PC = 3.0857e16
 
 
-def planck_jy(wavelength: Any, temperature: Any) -> np.ndarray:
-    """``B_nu(T)`` in Jy sr^-1 at *wavelength* (micron): cgs Planck x 1e23."""
-    nu = _C / (np.asarray(wavelength, dtype=float) * 1e-4)
-    # Deep in the Wien tail expm1 overflows to inf and the flux is exactly 0.
-    with np.errstate(over="ignore"):
-        return 1e23 * 2.0 * _H * nu**3 / _C**2 / np.expm1(_H * nu / (_K * temperature))
+def planck_jy(wavelength: Any, temperature: Any, *, ops: ArrayOps = NUMPY_OPS) -> Any:
+    """``B_nu(T)`` in Jy sr^-1 at *wavelength* (micron): cgs Planck x 1e23.
+
+    Written with ``exp(-x)``, which underflows to a flux of exactly zero deep in
+    the Wien tail, where ``exp(x)`` overflows and its gradient is not a number.
+    """
+    nu = _C / (ops.asarray(wavelength) * 1e-4)
+    decay = ops.exp(-_H * nu / (_K * temperature))
+    return 1e23 * 2.0 * _H * nu**3 / _C**2 * decay / (1.0 - decay)
 
 
 def dust_flux(
-    wavelength: Any, log_area: float, t_dust: float, lambda_0: float, beta: float, distance: float
-) -> np.ndarray:
+    wavelength: Any,
+    log_area: Any,
+    t_dust: Any,
+    lambda_0: Any,
+    beta: Any,
+    distance: Any,
+    *,
+    ops: ArrayOps = NUMPY_OPS,
+) -> Any:
     """``QuickSED``'s dust term, Jy (lines 158-164, transcribed)."""
-    wavelength = np.asarray(wavelength, dtype=float)
-    emission = planck_jy(wavelength, t_dust)
-    modified = wavelength >= lambda_0
-    emission = np.where(modified, emission * (lambda_0 / wavelength) ** beta, emission)
-    return emission * np.pi * ((10**log_area * _AU) / (distance * _PC)) ** 2
+    wavelength = ops.asarray(wavelength)
+    emission = planck_jy(wavelength, t_dust, ops=ops)
+    modified = emission * (lambda_0 / wavelength) ** beta
+    emission = ops.where(wavelength >= lambda_0, modified, emission)
+    return emission * np.pi * ((10.0**log_area * _AU) / (distance * _PC)) ** 2
 
 
 class StarDisc(Model):
     """``QuickSEDModel``'s twin: an emulated PHOENIX star plus a modified blackbody.
+
+    :attr:`OPS` is the array namespace; the torch and jax twins
+    (:mod:`.model_torch`, :mod:`.model_jax`) change only that and the capability
+    flags.
 
     Parameters
     ----------
@@ -386,6 +506,7 @@ class StarDisc(Model):
         Buffer, parsec.
     """
 
+    OPS: ClassVar[ArrayOps] = NUMPY_OPS
     CHANNELS: ClassVar[tuple[str, ...]] = ("sed", "rvs")
     AXIS: ClassVar[str] = "spectral_axis"
 
@@ -405,10 +526,11 @@ class StarDisc(Model):
         for name, default in PRIORS.items():
             self.register_parameter(as_parameter(name, priors.get(name, default)))
         self.register_buffer("distance", np.asarray(distance, dtype=DTYPE), unit=u.pc)
-        self.arrays = emulator_arrays(NUMPY_OPS, self.data)
+        self.arrays = emulator_arrays(self.OPS, self.data)
         self.plans: dict[str, ChannelPlan] = {}
         self.plan_arrays: dict[str, dict[str, Any]] = {}
         self.templates: dict[str, Spectrum] = {}
+        self.grids: dict[str, Any] = {}
         rvs = generators.rvs_grid() if rvs_wavelength is None else rvs_wavelength
         self._adopt("sed", np.asarray(wavelength, dtype=DTYPE))
         self._adopt("rvs", np.asarray(rvs, dtype=DTYPE))
@@ -416,7 +538,9 @@ class StarDisc(Model):
     def _adopt(self, channel: str, grid: np.ndarray) -> None:
         plan = channel_plan(self.data, channel, grid, extinction=False)
         self.plans[channel] = plan
-        self.plan_arrays[channel] = plan_arrays(NUMPY_OPS, plan)
+        self.plan_arrays[channel] = plan_arrays(self.OPS, plan)
+        # Built here, outside any trace, as in examples.phoenix_star.
+        self.grids[channel] = self.OPS.asarray(plan.wavelength)
         self.templates[channel] = Spectrum(grid * u.um, np.zeros(grid.size, dtype=DTYPE), unit=u.Jy)
 
     def compile_for(self, requirements: Mapping[str, ChannelRequirements]) -> Model:
@@ -428,75 +552,123 @@ class StarDisc(Model):
             self._adopt(channel, np.asarray(asked[self.AXIS].coordinates(), dtype=DTYPE))
         return self
 
-    def star(self, channel: str, ctx: Mapping[str, Any]) -> np.ndarray:
-        """The photosphere on *channel*, Jy."""
-        shape = log_shape(NUMPY_OPS, self.arrays, ctx["teff"], ctx["logg"], ctx["feh"])
+    def star(self, channel: str, ctx: Mapping[str, Any]) -> Any:
+        """The photosphere on *channel*, Jy, as a backend array."""
+        shape = log_shape(self.OPS, self.arrays, ctx["teff"], ctx["logg"], ctx["feh"])
         log_flux = star_log_flux(
-            NUMPY_OPS,
+            self.OPS,
             self.plans[channel],
             self.plan_arrays[channel],
             shape,
-            np.log10(float(ctx["luminosity"])),
+            self.OPS.log10(self.OPS.asarray(ctx["luminosity"])),
             ctx["distance"],
         )
         return 10.0**log_flux
 
-    def dust(self, channel: str, ctx: Mapping[str, Any]) -> np.ndarray:
-        """The dust on *channel*, Jy."""
+    def dust(self, channel: str, ctx: Mapping[str, Any]) -> Any:
+        """The dust on *channel*, Jy, as a backend array."""
+        names = ("log_area", "t_dust", "lambda_0", "beta", "distance")
         return dust_flux(
-            self.plans[channel].wavelength,
-            float(ctx["log_area"]),
-            float(ctx["t_dust"]),
-            float(ctx["lambda_0"]),
-            float(ctx["beta"]),
-            float(ctx["distance"]),
+            self.grids[channel], *(self.OPS.asarray(ctx[name]) for name in names), ops=self.OPS
         )
 
-    def evaluate(self, **values: Any) -> ModelResult:
+    # -- the native surface (found by hasattr on torch and jax) ------------
+
+    def grid(self, channel: str) -> Any:
+        """*channel*'s wavelength grid, micron, as a backend array."""
+        return self.grids[channel]
+
+    def flux(self, channel: str, values: Mapping[str, Any] | None = None) -> Any:
+        """*channel*'s ``F_nu`` in Jy, as a backend array."""
         ctx = self.context(values)
+        return self.star(channel, ctx) + self.dust(channel, ctx)
+
+    # -- the contract surface ------------------------------------------------
+
+    def evaluate(self, **values: Any) -> ModelResult:
         emitted = {}
         for channel in self.CHANNELS:
-            total = self.star(channel, ctx) + self.dust(channel, ctx)
-            emitted[channel] = self.templates[channel].with_values(np.asarray(total, dtype=DTYPE))
+            total = np.asarray(self.OPS.to_numpy(self.flux(channel, values)), dtype=DTYPE)
+            emitted[channel] = self.templates[channel].with_values(total)
         return ModelResult(emitted)
 
 
-def build_model() -> StarDisc:
+def disc_class(backend: str) -> type[StarDisc]:
+    """:class:`StarDisc` for *backend* (the native twins import torch/jax)."""
+    if backend == "reference":
+        return StarDisc
+    backend_module(backend)
+    if backend == "torch":
+        from .model_torch import StarDisc as TorchDisc
+
+        return TorchDisc
+    from .model_jax import StarDisc as JaxDisc
+
+    return JaxDisc
+
+
+def build_model(backend: str = "reference") -> StarDisc:
     """The star-plus-disc model with the legacy ``lims`` as flat priors."""
-    return StarDisc()
+    return disc_class(backend)()
 
 
-def photometry_step(names: list[str]) -> SyntheticPhotometry:
+def photometry_step(names: list[str], backend: str = "reference") -> Any:
     """One step for all the named filters, measured curves and top-hats alike."""
-    return SyntheticPhotometry.from_library(names, GRID, library=generators.filter_library())
+    return backend_module(backend).SyntheticPhotometry.from_library(
+        names, GRID, library=generators.filter_library()
+    )
 
 
-def _gp_likelihood(*, gp: bool) -> Likelihood:
-    if not gp:
-        return Likelihood(GaussianFamily(), IndependentNoise())
-    kernel = Matern32(
-        GP_AMPLITUDE_PRIOR,
-        GP_LENGTH_SCALE_PRIOR,
+def irs_amplitude_prior(spectrum: Spectrum) -> Any:
+    """The half-normal prior on an IRS arm's GP amplitude, Jy.
+
+    Legacy's component has the variance ``w sigma_i sigma_j`` with ``w ~
+    halfnorm(0.2)``. The scale here gives an amplitude whose prior mean square is
+    legacy's at the arm's median quoted error, ``E[w] median(sigma)**2``: 0.40 of
+    that error, 4.5 mJy for Short-Low and 2.4 mJy for Long-Low.
+    """
+    typical = float(np.median(np.asarray(spectrum.uncertainty)[~np.asarray(spectrum.mask)]))
+    return st.halfnorm(scale=np.sqrt(IRS_GP_WEIGHT_PRIOR.mean()) * typical)
+
+
+def _gp_likelihood(
+    backend: str, family: str, amplitude: Any, length_scale: Any, solver: str = "dense"
+) -> Likelihood:
+    """A GP over wavelength: *family* names the kernel, amplitude in Jy."""
+    noise = noise_module(backend)
+    kernel = getattr(noise, family)(
+        amplitude,
+        length_scale,
         amplitude_unit=u.Jy,
         length_scale_unit=u.um,
         axes=("spectral_axis",),
     )
-    return Likelihood(GaussianFamily(), GaussianProcessNoise(kernel, DenseGP()))
+    return Likelihood(
+        GaussianFamily(), noise.GaussianProcessNoise(kernel, gp_solver(backend, solver))
+    )
 
 
-def build_instruments(names: list[str], irs: list[Spectrum] | None = None) -> dict[str, Instrument]:
+def build_instruments(
+    names: list[str], irs: list[Spectrum] | None = None, backend: str = "reference"
+) -> dict[str, Instrument]:
     """The photometry (``"sed"``), the RVS spectrograph (``"rvs"``) and any IRS chunks."""
+    module = backend_module(backend)
     instruments = {
-        "photometry": Instrument([photometry_step(names)], channel="sed", label="photometry"),
+        "photometry": Instrument(
+            [photometry_step(names, backend)], channel="sed", label="photometry"
+        ),
         "rvs": Instrument(
-            [Resample(generators.rvs_grid()), CalibrationScale(CALIBRATION_PRIOR)],
+            [module.Resample(generators.rvs_grid()), module.CalibrationScale(CALIBRATION_PRIOR)],
             channel="rvs",
             label="rvs",
         ),
     }
-    for label, spectrum in zip(("sl", "ll"), irs or [], strict=False):
+    for label, spectrum in zip(IRS_LABELS, irs or [], strict=False):
         instruments[label] = Instrument(
-            [Resample(spectrum.spectral_axis.values), CalibrationScale(IRS_CALIBRATION_PRIOR)],
+            [
+                module.Resample(spectrum.spectral_axis.values),
+                module.CalibrationScale(IRS_CALIBRATION_PRIOR),
+            ],
             channel="sed",
             label=label,
         )
@@ -504,22 +676,30 @@ def build_instruments(names: list[str], irs: list[Spectrum] | None = None) -> di
 
 
 def build_problem(
+    backend: str = "reference",
     *,
     synthetic: bool = False,
     gp: bool = True,
+    solver: str = "dense",
     irs: str | Path | None = generators.IRS_FILE,
     limits: bool = True,
     seed: int = generators.SEED,
 ) -> FittingProblem:
     """The composed problem: the votable (or its synthetic twin), RVS, IRS.
 
+    *backend* supplies every piece of the fit; the data are drawn on the
+    reference backend whichever it is, so every backend fits the same numbers.
+
     ``irs`` is a CASSIS file, by default the vendored one, or ``None`` for no
-    IRS datasets.
+    IRS datasets. ``gp=False`` gives the three spectra independent noise.
+    *solver* is the RVS arm's, ``"dense"`` or ``"quasisep"`` (the same likelihood,
+    faster); the IRS arms' squared exponential has only the dense one.
 
     With ``limits`` (the default) the photometry also holds the CSV's two
     flagged upper limits as censored points, twenty-five in all; ``limits=False``
     is the votable's twenty-three with no declaration.
     """
+    gp_solver(backend, solver)  # an unknown name is refused with gp=False too
     rng = np.random.default_rng(seed)
     names, flux, error = generators.read_votable()
     if limits:
@@ -551,7 +731,7 @@ def build_problem(
         "photometry": generators.with_values(phot, values, error),
         "rvs": observed_rvs,
     }
-    for label, spectrum in zip(("sl", "ll"), chunks or [], strict=False):
+    for label, spectrum in zip(IRS_LABELS, chunks or [], strict=False):
         if synthetic:
             sigma = spectrum.uncertainty
             spectrum = generators.with_values(
@@ -564,40 +744,69 @@ def build_problem(
 
     # The limits are a declaration on an independent-noise dataset: a flag per
     # photometric point, True for the CSV's two (likelihoods.md section 9).
+    noise = noise_module(backend)
     flags = np.arange(len(names)) >= len(names) - (2 if limits else 0)
-    photometry = Likelihood(
+    likelihoods = {
+        label: Likelihood(GaussianFamily(), noise.IndependentNoise()) for label in instruments
+    }
+    likelihoods["photometry"] = Likelihood(
         GaussianFamily(),
-        IndependentNoise(),
+        noise.IndependentNoise(),
         censoring=Censoring.upper_limits(flags) if limits else None,
     )
-    datasets = {
-        label: Dataset(
-            observed[label],
-            instrument,
-            likelihood=photometry
-            if label == "photometry"
-            else _gp_likelihood(gp=gp)
-            if label == "rvs"
-            else Likelihood(GaussianFamily(), IndependentNoise()),
+    if gp:
+        likelihoods["rvs"] = _gp_likelihood(
+            backend, "Matern32", GP_AMPLITUDE_PRIOR, GP_LENGTH_SCALE_PRIOR, solver
         )
+        for label, spectrum in zip(IRS_LABELS, chunks or [], strict=False):
+            likelihoods[label] = _gp_likelihood(
+                backend,
+                "SquaredExponential",
+                irs_amplitude_prior(spectrum),
+                IRS_GP_LENGTH_SCALE_PRIOR,
+            )
+    if backend != "reference":
+        instruments = build_instruments(names, chunks, backend)
+    datasets = {
+        label: Dataset(observed[label], instrument, likelihood=likelihoods[label])
         for label, instrument in instruments.items()
     }
-    return FittingProblem(build_model(), DatasetCollection(datasets), seed=seed)
+    return FittingProblem(build_model(backend), DatasetCollection(datasets), seed=seed)
 
 
 def fit(
     problem: FittingProblem,
     *,
+    engine: str = "emcee",
     walkers: int | None = None,
     steps: int | None = None,
     burn_in: int | None = None,
+    draws: int | None = None,
+    warmup: int | None = None,
+    chains: int | None = None,
     progress: bool = False,
 ) -> Any:
-    """emcee, the legacy's engine, at the legacy budget by default."""
+    """emcee, the legacy's engine, at the legacy budget by default; or NUTS on torch or jax."""
+    if engine == "nuts":
+        if problem.backend == "reference":
+            raise SystemExit(
+                "engine 'nuts' needs gradients: build the problem with --backend torch or "
+                "--backend jax (the reference backend is not differentiable)."
+            )
+        from ampere.inference import NUTSEngine
+
+        return NUTSEngine(problem).run(
+            draws or DEFAULT_DRAWS,
+            warmup=DEFAULT_WARMUP if warmup is None else warmup,
+            chains=chains or DEFAULT_CHAINS,
+            progress=progress,
+        )
+    if engine != "emcee":
+        raise SystemExit(f"unknown engine {engine!r}; choose emcee or nuts.")
     from ampere.inference import EmceeEngine
 
-    engine = EmceeEngine(problem, walkers=walkers or DEFAULT_WALKERS)
-    return engine.run(
+    emcee_engine = EmceeEngine(problem, walkers=walkers or DEFAULT_WALKERS)
+    return emcee_engine.run(
         steps or DEFAULT_STEPS,
         burn_in=DEFAULT_BURN_IN if burn_in is None else burn_in,
         progress=progress,
@@ -634,26 +843,48 @@ def report(run: Any, *, synthetic: bool = True) -> str:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--backend", choices=BACKENDS, default="reference")
+    parser.add_argument("--engine", choices=("emcee", "nuts"), default="emcee")
     parser.add_argument("--synthetic", action="store_true", help="the coverage-run data")
     parser.add_argument("--irs", type=Path, default=generators.IRS_FILE, help="a CASSIS file")
     parser.add_argument("--no-irs", dest="irs", action="store_const", const=None)
     parser.add_argument("--no-gp", dest="gp", action="store_false", help="IndependentNoise")
+    parser.add_argument("--solver", choices=tuple(SOLVERS), default="dense", help="the RVS GP's")
     parser.add_argument("--quick", action="store_true", help="800 steps, 200 burn-in")
     parser.add_argument("--seed", type=int, default=generators.SEED)
     parser.add_argument("--walkers", type=int, default=None)
     parser.add_argument("--steps", type=int, default=None)
     parser.add_argument("--burn-in", type=int, default=None)
+    parser.add_argument("--draws", type=int, default=None, help="NUTS draws per chain")
+    parser.add_argument("--warmup", type=int, default=None)
+    parser.add_argument("--chains", type=int, default=None)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(sys.argv[1:] if argv is None else argv)
-    problem = build_problem(synthetic=args.synthetic, gp=args.gp, irs=args.irs, seed=args.seed)
+    problem = build_problem(
+        args.backend,
+        synthetic=args.synthetic,
+        gp=args.gp,
+        solver=args.solver,
+        irs=args.irs,
+        seed=args.seed,
+    )
     print(f"free parameters: {problem.parameters.free_names}")
     steps = args.steps or (QUICK_STEPS if args.quick else None)
     burn_in = args.burn_in if args.burn_in is not None else (QUICK_BURN_IN if args.quick else None)
     started = time.perf_counter()
-    run = fit(problem, walkers=args.walkers, steps=steps, burn_in=burn_in)
+    run = fit(
+        problem,
+        engine=args.engine,
+        walkers=args.walkers,
+        steps=steps,
+        burn_in=burn_in,
+        draws=args.draws,
+        warmup=args.warmup,
+        chains=args.chains,
+    )
     elapsed = time.perf_counter() - started
     print(report(run, synthetic=args.synthetic))
     print(f"  {elapsed:.1f} s wall clock")

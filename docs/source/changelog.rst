@@ -7,16 +7,105 @@ can do with each release, not which pull requests made it.
 Unreleased
 ----------
 
+* **One call covers a joint fit of visibilities and real data.**
+  ``add_residuals``, ``add_posterior_predictive``, ``add_predictions`` and
+  ``gp_localisation`` now apply ``component=`` to the complex datasets and store
+  the real ones beside them, and the plots and diagnostics read both under the
+  same ``component=`` once you name the datasets with ``datasets=``. Results over
+  one kind of data are unchanged.
+* **Derived results work on images.** A masked pixel no longer makes an image
+  impossible to evaluate (``log_likelihood`` raised a schema error), and
+  ``add_residuals``, ``add_posterior_predictive``, ``gp_localisation`` and
+  ``add_pointwise_log_likelihood`` now store their values on the image's own
+  two axes (the first three raised, and the last stored a flat row without
+  coordinates). The one-dimensional plots and diagnostics still do not draw an
+  image, and now say how to draw one from the stored group. A pointwise group
+  written for an image before this change is flat: it still loads, but
+  ``arviz.compare`` cannot set it beside one written after it until
+  ``add_pointwise_log_likelihood`` is re-run on the old tree.
+* **``read_uvtable`` and CASA's padded exports.** ``exportuvfits(padwithflags=True)``
+  writes some rows twice, the first time at the wrong ``(u, v)``; in a file read as
+  CASA's the first of the two is now masked, with a warning. Where the values cannot
+  show whether a row is the copy (a noiseless or constant-valued file) the file is
+  refused, and ``padding_copy="keep"`` or ``"mask"`` decides. An unconfirmed ``.npz``
+  wavelength beyond 0.1 m, ``Re``/``Im`` that disagree with ``V``, a ``flag`` or ``mask``
+  array that would have masked data, and a header line of bare units that differs
+  from the units applied are now warned about instead of passed over silently.
+* **A run records its joint noise groups.** ``ampere_joint_noise`` names each
+  group's members, kernel, solver, whether the solver is exact, and its
+  settings, so an evidence computed with an approximate solver in a group is
+  now marked and warned about, as a dataset's is; a run written before this
+  draws a warning that its group's solver was never recorded. A group's solver
+  whose settings have no JSON form is now refused, as a dataset's already was.
+  **Known issue, not yet fixed:** what is inside a group (kernel, solver,
+  coupling, members) is in no hash, so the trained-artefact cache cannot tell
+  two problems apart that differ only there; see the warning under *Caching a
+  trained posterior* on the SBI page.
+* **A problem with another group is no longer taken for the run's.** The
+  predictive check, the evidence and derived-group functions and
+  ``append_training_set`` compare the recorded group and refuse a difference.
+  The hashes still do not see inside a group: its kernel (a sum against a
+  product included), coupling class, solver, settings, member datasets and
+  channel order move neither ``ampere_problem_hash`` nor the trained-artefact
+  cache key, so the cache can still serve a network trained under another.
+* **Spectra in any format specutils reads.**
+  :func:`~ampere.spectroscopy.from_specutils` turns a specutils ``Spectrum`` (or
+  ``Spectrum1D``) into ampere's, the axis in micron and the mask and uncertainty
+  carried, behind the new ``specutils`` extra. See
+  :ref:`photometry-spectra-specutils`.
+* **Corrected: a wrong covariance in 1.0.0b1 and 1.0.0b2.** It is that of
+  ``optimise(method="map")`` with ``QuasisepGP``. On torch the Hessian lacked
+  every second-derivative term through the solver, silently and at every
+  signal-to-noise ratio: the covariance was refused as "a saddle" where there was
+  none, or could be returned wrong. On jax, with ``QuasisepGP`` as it comes on a
+  CPU, the call raised ``NotImplementedError`` after the fit. Discard any such covariance, and
+  an ensemble start drawn from it. The modes were right, and values and gradients
+  are unchanged, so fits with NUTS or an ensemble sampler, and VI with any guide
+  but ``"laplace"``, are unaffected. The covariance now comes from differences of
+  the gradient, with one :class:`~ampere.inference.HessianFallbackWarning` per fit
+  that says how well they agree, and the result's ``message`` records it
+  (:doc:`optimisers`). A second derivative through the torch solver now
+  raises an error naming it, so ``VIEngine(guide="laplace")`` and
+  ``optimise(method="vi")``, which had the same fault, refuse ``QuasisepGP`` on
+  torch; on jax, where they raised already, the error now names the solver and
+  the alternatives.
+* **Four examples' numbers moved.** ``examples/sed_composition``,
+  ``examples/linear_sed``, ``examples/portable_model`` (and so the quickstart
+  and portable-model notebooks) and ``examples/photometry_spectra`` computed
+  some far-infrared bands from only part of the filter, because their grids
+  ended inside it. The grids now reach far enough that every filter keeps at
+  least 99 per cent of its response, the synthetic data are regenerated with the
+  same seeds, and posteriors quoted for these examples are re-derived.
+  ``linear_sed`` therefore no longer uses the legacy script's grid. In
+  ``sed_composition`` and ``linear_sed`` most of the change is not the grid's,
+  whose own effect there is below sampling noise: the quoted figures predated the
+  default start that 1.0.0b2 introduced for ``EmceeEngine`` (the optimiser's
+  mode instead of prior draws), and in the old ``sed_composition`` run five of
+  the sixteen walkers were stuck, which inflated its quoted widths. At its
+  unchanged budget ``linear_sed`` now quotes intervals narrower than the
+  converged ones; its docstring says by how much.
+* **The plots' series can be told apart with a colour-vision deficiency.** They
+  take colours based on the Okabe and Ito set and, outside the trace panel, a
+  line style each: thirty distinct pairs. Pass ``color=`` or ``linestyle=`` to
+  override; in ``plot_coverage`` and ``plot_anomaly_score`` a ``color=`` given
+  without ``linestyle=`` no longer implies a solid line.
 * **The PHOENIX example's emulator was retrained and its flux constant
   corrected.** ``examples/phoenix_star`` and ``examples/star_disc`` now give
   :math:`F_\nu` ten times fainter than before (the old conversion constant was
   wrong) and a spectral shape that keeps its temperature dependence between
   log g nodes: a behaviour change for anyone comparing numbers from these
   examples.
-* **The legacy page records two known defects:** the kernel truncation of
-  ``ampere.data.Spectrum`` and the flux constant of ``QuickSEDModel`` (which
+* **The star-disc example fits its Spitzer spectra more nearly as legacy does, and
+  on torch and jax.** Each IRS half of ``examples/star_disc`` has legacy's calibration
+  prior (about 2.3 per cent, where it was 4.3 times wider) and a Gaussian process
+  of its own, and ``--engine nuts`` samples it. The recorded fits of this example
+  and of ``examples/phoenix_star`` were run again with the present emulator and
+  data; the scripts that made them (``recorded_runs.py``) come with the examples.
+* **The legacy page records three known defects:** the kernel truncation of
+  ``ampere.data.Spectrum``, the flux constant of ``QuickSEDModel`` (which
   also revises the factor between legacy and twin luminosities to
-  :math:`4\pi/10`); see :doc:`legacy`.
+  :math:`4\pi/10`) and a luminosity applied twice in ``examples/star_disc.py``;
+  see :doc:`legacy`.
 * **Your own routine in a native problem.** ``ForeignModel`` and
   ``ForeignFunction``, on torch and jax, put a numpy, C or Fortran routine
   inside a model that NUTS and VI can fit, given a ``jacobian=``: your own, or
@@ -25,6 +114,42 @@ Unreleased
   difference is not finite, stops the run with an error naming the parameter,
   and one that leaves the routine's output bit-identical (float32 internals, a
   table) warns. See :doc:`advanced`.
+* **It is found wherever you hold it.** A ``ForeignFunction`` on an instrument
+  step, on a noise model or in a helper object is recorded with the run and
+  enters the hashes a cached artefact is keyed on, and one with no ``jacobian=``
+  makes NUTS and VI refuse the problem before they start, naming it. Where all
+  its arguments are held fixed, say ``fixed_arguments=True`` (a
+  ``ForeignModel`` works it out, on its own or as a part of another model); a call
+  that breaks the promise stops the run, one that cannot be checked (from a helper
+  you compiled yourself, from a function whose trace jax keeps, or from another
+  thread) is refused before it starts, and a
+  grid that keeps changing warns. ``VIEngine`` and ``BlackjaxEngine`` now check a
+  ``density=`` of yours at the reference values, as ``NUTSEngine`` did.
+  Setting ``DIFFERENTIABLE = True`` by hand no longer does. A place that AMPERE
+  could not look into is named in a warning when the problem is composed.
+* **Better slopes for your own routine.** A finite difference on a
+  ``ForeignModel`` now stays inside the parameter's prior, so a table valid
+  only there no longer stops a NUTS run at its edge.
+  ``jacobian="central-difference"`` and :class:`~ampere.core.RelativeStep` are
+  new options, and :func:`~ampere.core.check_jacobian` says, before a fit,
+  whether a step or a Jacobian of yours can be trusted. A slope that you know to
+  be approximate, such as a fitted one, is declared
+  ``approximate_jacobian=True``: NUTS corrects for it, and VI,
+  ``optimise(method="map")`` and ``BlackjaxEngine``, which cannot, warn
+  (:class:`~ampere.inference.ApproximateJacobianWarning`). ``optimise`` also
+  says when a foreign function forced its covariance onto finite differences
+  (:class:`~ampere.inference.HessianFallbackWarning`). Using any of the new
+  options on an existing function changes the problem's hash, so what was cached
+  for it is computed again. See :doc:`advanced`.
+* **Your own routine's calls side by side.** ``executor=`` on ``ForeignModel`` and
+  ``ForeignFunction`` makes the calls of a finite difference, and the parameter
+  sets of a batched density, on a pool of processes or threads, with the same
+  numbers to the last bit (under jax, on POSIX). It is off by default, and a run
+  records the executor's class, which is in no hash. **A Fortran or C routine that is
+  not thread-safe gives wrong numbers and no error under threads**, so use
+  :class:`~ampere.core.ProcessExecutor` unless you know that yours is. A worker
+  that dies or runs out of time stops the run
+  (:class:`~ampere.core.ForeignCallLostError`). See :doc:`advanced`.
 * **Photometry has a front door,** ``ampere.photometry``.
   :func:`~ampere.photometry.read_photometry` reads a table of fluxes (CSV,
   VOTable or astropy ``Table``), or VizieR's photometry for a target, into a
@@ -49,6 +174,12 @@ Unreleased
   from 1252.41 to 1244.84 micron, ATCA 9 mm from 8912.16 to 8873.58, LABOCA from
   872.03 to 869.78. Predicted fluxes are unchanged: the pivot is where a point is
   labelled and plotted.
+* **A missing dependency can name its own install command.**
+  :class:`~ampere.core.OptionalDependencyError` takes an optional
+  ``install_command=``, kept as an attribute, in place of
+  ``pip install <package>``; no existing message changes. Its ``args`` are
+  now the constructor's arguments rather than the message, and the exception
+  survives pickling and copying.
 * **The at-a-bound check measures a logarithmic box in its logarithm.**
   :func:`~ampere.inference.saturated_bounds` no longer reports a well-measured
   value low in a positive box spanning a decade or more (a ``loguniform``
@@ -71,6 +202,16 @@ Unreleased
   no longer drops a predictive check already stored in that group.
   :meth:`~ampere.inference.SBIEngine.calibrate` runs the check on the run given
   by ``attach_to`` unless ``predictive=False``.
+* **The predictive check says what its excess should be.**
+  :class:`~ampere.results.PredictiveCheck` gains ``excess_expected``, what an exact
+  Gaussian posterior under a flat prior averages with your numbers of parameters and
+  draws, and
+  ``excess_tail``, the fraction of such posteriors whose excess is at least yours.
+  Neither is a verdict: a narrow prior, free noise parameters (a Gaussian process's
+  included) or a non-Gaussian posterior can make the tail small too, and :doc:`sbi`
+  gives the measured rates. ``excess_note`` names what is known to spoil the
+  comparison, and what makes it inapplicable: a latent Gaussian process or a
+  population.
 * **Models can be compared across runs of the same data.**
   :func:`~ampere.results.evidence_table` gives evidences, Bayes factors and model
   probabilities with their errors; :func:`~ampere.results.bridge_evidence`
@@ -84,13 +225,37 @@ Unreleased
   the package's non-commercial licence condition, what it measured against known
   evidences beside the bridge, and when to prefer which. The recipe warns when the chains
   have not converged. ampere does not depend on the package.
+* **"Is this component needed?" from one run.**
+  :func:`~ampere.results.savage_dickey` now takes a value on the edge of its
+  prior, such as an amplitude of zero under a half-normal, where it used to refuse.
+  It refuses a prior whose density at the edge is zero or unbounded. A bounded
+  parameter given a bijection that is finite at the edge (``Identity``) was not
+  refused before: it got an answer about 0.8 too low in ln BF, with a warning, and is
+  now right. It remains a check on the two evidences; see
+  :ref:`compare-savage-dickey-edge`.
 
 * **A covariance you already have.** ``FixedCovarianceNoise(matrix)`` takes a
   given covariance over a dataset's samples, full or block-diagonal, as its
   noise model on every backend, alone or added to a ``GaussianProcessNoise``
   with ``+``. ``family="student_t", n_realisations=N`` is for a covariance
-  estimated from a finite sample; beside independent errors that density is a
-  moment-matched approximation, and with a Gaussian process it is refused. See :doc:`sed_composition`.
+  estimated from a finite sample. See :doc:`sed_composition`.
+* **An estimated covariance beside other noise is now exact, and fits that used it
+  change.** ``FixedCovarianceNoise(matrix, family="student_t", n_realisations=N)``
+  can be added to a ``GaussianProcessNoise`` with ``+``, and beside the container's
+  uncertainties it no longer uses a moment-matched approximation: both are the
+  exact marginal likelihood, integrated numerically. Results of a run with
+  uncertainties *and* an estimated covariance move. Its log-likelihood changes by
+  under 0.6 for three samples and by up to several units for hundreds (7.4 was
+  the largest of 4320 cases, 48.5 in an independent check); a fitted model
+  amplitude moved by up to 0.3 of its uncertainty. Evidences from such runs
+  should be recomputed. Such an evaluation costs 3 to 20 times what it did on torch
+  and jax, and 20 to 50 times on the numpy path, still 0.1 to 2 ms. A covariance with nothing beside it is
+  unchanged. More than ``p + 4`` realisations are no longer required, only more than
+  ``p``. ``quadrature_tolerance`` sets how far the integral may move the
+  log-likelihood, in nats; ``quadrature_step`` sets its spacing directly, instead. What
+  was resolved is in the noise model's ``repr``, in its ``quadrature_spacing``,
+  ``quadrature_nodes`` and ``quadrature_bound``, and in the log. See
+  :ref:`estimated-covariance`.
 * **Spitzer IRS spectra from CASSIS.**
   :func:`~ampere.spectroscopy.read_cassis` reads a low-resolution
   ``cassis_yaaar_*.fits`` file into a ``Spectrum``, stitched or one module or
@@ -111,7 +276,18 @@ Unreleased
   gradients and batches, on a CPU or an accelerator. It approximates the same
   kernels as ``HilbertSpaceGP`` without storing a basis function per sample, so it
   reaches larger images; :doc:`solvers` says which solver suits which data, and on
-  what device.
+  what device. From 10 000 points up it sums over the data with a non-uniform FFT,
+  for the likelihood, the conditional mean and variance, the leave-one-out terms and
+  latent draws alike: a likelihood with its gradient is 1.6 to 6 times faster on a CPU.
+  A batch of parameter vectors on one axis is better served by
+  ``assembly="direct"``, as :doc:`solvers` explains.
+  Each transform uses one CPU thread; ``nufft_threads=``, or the environment variable
+  ``AMPERE_NUFFT_THREADS``, asks for more.
+  On jax, its gradient and Hessian were wrong, with no error, for data with a
+  signal-to-noise ratio of about 10 000 or more; anyone who fitted such data with the
+  development version should fit it again. The value was not affected.
+  This makes ``finufft`` a dependency of the base install, and ``jax-finufft`` one of
+  the ``jax`` extra except on Windows.
 
 1.0.0b2 — the second beta
 -------------------------

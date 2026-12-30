@@ -168,16 +168,20 @@ from ampere.core import Matern52 as _CoreMatern52
 from ampere.core import RotationTerm as _CoreRotationTerm
 from ampere.core import SpectralMixture as _CoreSpectralMixture
 from ampere.core import SquaredExponential as _CoreSquaredExponential
+from ampere.core._nufft import TransformLibrary, transform_coordinates
 from ampere.core.efgp import EquispacedFourierGP as _CoreEquispacedFourierGP
 from ampere.core.efgp import (
     DENSITY_REFUSAL,
+    DirectSums,
     FourierGrid,
     RealFourierLayout,
+    SumsOverData,
+    TransformSums,
     axis_waves,
+    mode_coefficients,
+    posterior_by_transform,
     real_basis,
     real_layout,
-    real_normal_matrix,
-    real_projection,
     real_root_weights,
 )
 from ampere.core.exceptions import LikelihoodError
@@ -192,6 +196,8 @@ from ampere.core.hsgp import (
     normalise_counts,
     spectral_values,
 )
+from ampere.core.fixed_covariance import EstimatedCovarianceGP as _CoreEstimatedCovarianceGP
+from ampere.core.fixed_covariance import single_precision_refused
 from ampere.core.kernels import (
     _as_points,
     _check_finite,
@@ -200,8 +206,10 @@ from ampere.core.kernels import (
 )
 from ampere.core.likelihood import attach_fixed_covariance, fixed_covariance_of
 
+from . import _definite, _mixture
 from ._config import BACKEND, require_x64
 from ._device import DEVICE, device_flag, place_on, resolve_device
+from ._nufft import JaxTransforms, transform_library
 from ._quasisep import CELERITE2, PROVIDERS, QuasisepProvider
 
 __all__ = [
@@ -209,6 +217,7 @@ __all__ = [
     "SHO",
     "DenseGP",
     "EquispacedFourierGP",
+    "EstimatedCovarianceGP",
     "HilbertSpaceGP",
     "JaxOps",
     "Matern12",
@@ -613,6 +622,12 @@ class DenseGP(GPSolver):
         """A copy whose covariance is ``Σ + K + diag(variance)`` (**W8.16**)."""
         return attach_fixed_covariance(self, matrix)
 
+    def with_estimated_covariance(self, estimate: Any) -> EstimatedCovarianceGP:
+        """The exact marginal beside an estimated covariance, by quadrature (**W8.28**)."""
+        if self.precision_name != "float64":
+            raise single_precision_refused(f"DenseGP in {self.precision_name}")
+        return EstimatedCovarianceGP(self, estimate)
+
     def _kernel_matrix(
         self, kernel: Kernel, coordinates: Any, values: Mapping[str, Any]
     ) -> jax.Array:
@@ -885,6 +900,47 @@ class DenseGP(GPSolver):
         return np.asarray(realised)
 
 
+class EstimatedCovarianceGP(_CoreEstimatedCovarianceGP):
+    """:class:`DenseGP` beside an estimated covariance (**W8.28**).
+
+    As the core's, which it inherits the contract path from: that path is numpy,
+    on the covariance this backend's own kernel builds. What this adds is the
+    traceable density, whose gradient and Hessian are written out in
+    :mod:`ampere.backends.jax._mixture`.
+    """
+
+    DIFFERENTIABLE: ClassVar[bool] = True
+    BATCHABLE: ClassVar[bool] = True
+    BACKEND: ClassVar[str] = BACKEND
+
+    def _lower(
+        self, kernel: Kernel, coordinates: Any, variance: Any, values: Mapping[str, Any]
+    ) -> np.ndarray:
+        assert self._summed is not None  # only a composition check builds one without
+        return np.asarray(self._summed._checked_factor(kernel, coordinates, variance, values))
+
+    def log_marginal_likelihood_jax(
+        self,
+        kernel: Kernel,
+        coordinates: Any,
+        residual: Any,
+        variance: Any,
+        values: Mapping[str, Any],
+    ) -> jax.Array:
+        """The log-density as a traceable jax scalar; ``-inf`` where nothing factorises."""
+        summed = self._summed
+        assert summed is not None  # only a composition check builds one without
+        r = summed.place(residual)
+        value = _mixture.log_density(
+            self._estimate.rule,
+            summed.place(self._estimate.scale),
+            summed._total(kernel, coordinates, variance, values),
+            r,
+        )
+        value = value - 0.5 * r.size * _LOG_2PI
+        return jnp.where(jnp.isfinite(value), value, -jnp.inf)
+
+
 # ---------------------------------------------------------------------------
 # The quasiseparable solve: ampere's own exact term, over a recursion provider
 # ---------------------------------------------------------------------------
@@ -1008,9 +1064,9 @@ class QuasisepGP(GPSolver):
     composition time. Coordinates need not arrive sorted — a Gaussian density
     is invariant under a simultaneous permutation of residuals, variances and
     coordinates — so this solver sorts internally and undoes the permutation
-    on the way out. The sort is ``jnp.argsort`` rather than numpy's, because
-    on the traced path the coordinates may be a traced array; where they are a
-    constant, XLA folds it away.
+    on the way out. The sort is numpy's where the coordinates are concrete,
+    which in ampere they always are, and ``jnp.argsort`` only where a caller
+    hands the solver a traced array (:meth:`_sorted` says why).
 
     What is O(N) and what is not, stated plainly, as the core's is:
 
@@ -1045,6 +1101,11 @@ class QuasisepGP(GPSolver):
 
     Notes
     -----
+    **``dataclasses.replace`` does not carry ``device`` or ``provider`` over.**
+    Each is an ``InitVar``, so a copy made with it takes the defaults (the
+    CPU, ``"auto"``) whatever the original was built with; pass both again,
+    ``dataclasses.replace(solver, jitter=..., device=..., provider=...)``.
+
     **No float32 opt-out here.** ``celerite2.jax`` coerces every input to
     float64 in its own ``_as_tensor`` and registers its custom calls for
     float64 only, and the scan provider is float64 by the same policy, so
@@ -1994,19 +2055,26 @@ class HilbertSpaceGP(GPSolver):
 
 
 class _FourierSolve(NamedTuple):
-    """One hyperparameter setting's normal equations, factorised."""
+    """One hyperparameter setting's normal equations, factorised.
+
+    ``points`` are the data's coordinates on the kernel's axes, in float64 numpy.
+    """
 
     grid: FourierGrid
     layout: RealFourierLayout
     ops: JaxOps
-    points: jax.Array
-    waves: list[tuple[jax.Array, jax.Array]]
+    points: np.ndarray
+    sums: SumsOverData
     root: jax.Array
     diagonal: jax.Array
+    capacitance: jax.Array
+    #: The factor of ``capacitance``, **as a constant**: it carries no derivative. Only the
+    #: likelihood is differentiable, through ``_definite``'s rules. A derivative taken through
+    #: a solve with this field, as the conditionals make, would silently lack its part.
     lower: jax.Array
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, repr=False)
 class EquispacedFourierGP(_CoreEquispacedFourierGP):
     r"""Approximate ``O(N 2^d m + m³)`` on an equispaced Fourier grid, in ``jax.numpy``.
 
@@ -2045,9 +2113,11 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
     BATCHABLE: ClassVar[bool] = True
     DEVICE: ClassVar[str] = DEVICE
 
-    def __post_init__(self, precision: str, device: Any) -> None:
+    def __post_init__(
+        self, assembly: str, nufft_threads: int | None, precision: str, device: Any
+    ) -> None:
         require_x64("the jax equispaced-Fourier GP solver")
-        super().__post_init__()
+        super().__post_init__(assembly, nufft_threads)
         object.__setattr__(self, "_dtype", _solve_dtype(precision, self.NAME))
         object.__setattr__(self, "_precision", str(precision))
         resolved = resolve_device(device, self.NAME)
@@ -2082,47 +2152,81 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
 
     # -- internals ----------------------------------------------------------
 
-    def _data_grid(self, kernel: Kernel, coordinates: Any) -> FourierGrid:
-        """The frequency grid, in numpy, from the *raw* coordinates.
+    def _data_grid(self, kernel: Kernel, coordinates: Any) -> tuple[FourierGrid, np.ndarray]:
+        """The frequency grid, and the coordinates on the kernel's axes, ``(n, d)``.
 
-        For :meth:`HilbertSpaceGP._basis`'s reason: a ``jnp`` operation on a
-        closed-over constant inside a trace returns a tracer, which numpy
-        refuses, while the concrete array itself converts.
+        In numpy, from the *raw* coordinates, for :meth:`HilbertSpaceGP._basis`'s
+        reason: a ``jnp`` operation on a closed-over constant inside a trace
+        returns a tracer, which numpy refuses, while the concrete array itself
+        converts.
         """
-        block = np.asarray(coordinates, dtype=np.float64)
-        return self._grid(kernel, block[:, None] if block.ndim == 1 else block)
+        block = _as_points(np.asarray(coordinates, dtype=np.float64), "data coordinates")
+        return self._grid(kernel, block), np.asarray(kernel.select(block), dtype=np.float64)
+
+    def _transform_library(self) -> TransformLibrary:
+        device = getattr(self, "_device", None)
+        return transform_library(jax.default_backend() if device is None else device.platform)
+
+    def _transforms(self, grid: FourierGrid, points: np.ndarray, ops: JaxOps) -> JaxTransforms:
+        coordinates = transform_coordinates(points, grid.centre, grid.spacing)
+        return JaxTransforms(coordinates, ops, self.nufft_threads)
 
     def _factorised(
         self, kernel: Kernel, coordinates: Any, variance: Any, values: Mapping[str, Any]
     ) -> _FourierSolve:
         """Everything the likelihood needs. **NaN** in ``lower`` where it is not definite."""
         ops = JaxOps(getattr(self, "_device", None))
-        grid = self._data_grid(kernel, coordinates)
+        grid, points = self._data_grid(kernel, coordinates)
         layout = real_layout(self.counts)
-        points = ops.scalar(kernel.select(_points(coordinates)))
-        waves = axis_waves(grid, points, ops)
+        sums: SumsOverData
+        if self._path(int(points.shape[0])) == "nufft":
+            sums = TransformSums(layout, self._transforms(grid, points, ops), ops)
+        else:
+            sums = DirectSums(layout, axis_waves(grid, ops.scalar(points), ops), ops)
         root = real_root_weights(kernel, grid, layout, values, ops)
         diagonal = ops.scalar(variance) + self.jitter**2
-        normal = real_normal_matrix(layout, waves, 1.0 / diagonal, ops)
+        normal = sums.normal_matrix(1.0 / diagonal)
         capacitance = jnp.eye(grid.size) + normal * root[:, None] * root[None, :]
-        lower = jnp.linalg.cholesky(self.place(capacitance))
-        return _FourierSolve(grid, layout, ops, points, waves, root, diagonal, lower)
+        capacitance = self.place(capacitance)
+        lower = _definite.factor(capacitance)  # a constant: see _FourierSolve.lower
+        return _FourierSolve(grid, layout, ops, points, sums, root, diagonal, capacitance, lower)
 
     def _projected(self, solve: _FourierSolve, residuals: jax.Array) -> jax.Array:
         r"""``Psi^T D^-1 r``, always ``(m, k)``, in the solve's dtype."""
         block = residuals[:, None] if jnp.ndim(residuals) == 1 else residuals
         weighted = block / solve.diagonal[:, None]
         columns = [
-            real_projection(solve.layout, solve.waves, weighted[:, column], solve.ops)
-            for column in range(int(block.shape[1]))
+            solve.sums.projection(weighted[:, column]) for column in range(int(block.shape[1]))
         ]
         return self.place(solve.root[:, None] * jnp.stack(columns, axis=-1))
 
-    def _basis_rows(self, solve: _FourierSolve, points: jax.Array) -> jax.Array:
-        """The real features at *points*, ``(n, m)``. Callers chunk."""
-        return self.place(
-            real_basis(solve.grid, solve.layout, points, solve.ops) * solve.root[None, :]
-        )
+    def _posterior(
+        self, solve: _FourierSolve, coefficients: jax.Array, target: np.ndarray
+    ) -> tuple[jax.Array, jax.Array]:
+        """The posterior mean ``(n, k)`` and variance ``(n,)`` at *target*. See the core solver."""
+        rows = int(target.shape[0])
+        if self._path(rows, tables=False) == "nufft":
+            inverse = jsl.cho_solve((solve.lower, True), jnp.eye(solve.grid.size, dtype=self.dtype))
+            return posterior_by_transform(
+                solve.layout,
+                self._transforms(solve.grid, target, solve.ops),
+                coefficients * solve.root[:, None],
+                inverse * solve.root[:, None] * solve.root[None, :],
+                lambda size, index, values: (
+                    jnp.zeros(size).at[solve.ops.asindex(index)].add(values)
+                ),
+                solve.ops,
+            )
+        points = solve.ops.scalar(target)
+        means, variances = [], []
+        step = self._chunk(rows, solve.grid.size)
+        for start in range(0, rows, step):
+            features = real_basis(solve.grid, solve.layout, points[start : start + step], solve.ops)
+            features = self.place(features * solve.root[None, :])
+            means.append(features @ coefficients)
+            triangular = jsl.solve_triangular(solve.lower, features.T, lower=True)
+            variances.append(jnp.sum(triangular * triangular, axis=0))
+        return jnp.concatenate(means), jnp.concatenate(variances)
 
     def _refuse(self, solve: _FourierSolve) -> None:
         """The contract path's guard: a :class:`LikelihoodError` where jax gives NaN."""
@@ -2152,11 +2256,14 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         return solve.ops.scalar(residual)
 
     def _value(self, solve: _FourierSolve, residuals: jax.Array) -> jax.Array:
-        whitened = jsl.solve_triangular(solve.lower, self._projected(solve, residuals), lower=True)
+        # Not through the factor's own derivative: see ``_definite``.
+        explained = _definite.quadratic_form(
+            solve.capacitance, solve.lower, self._projected(solve, residuals)
+        )
         divisor = solve.diagonal if jnp.ndim(residuals) == 1 else solve.diagonal[:, None]
-        quadratic = jnp.sum(residuals * residuals / divisor) - jnp.sum(whitened * whitened)
-        log_determinant = jnp.sum(jnp.log(solve.diagonal)) + 2.0 * jnp.sum(
-            jnp.log(jnp.diag(solve.lower))
+        quadratic = jnp.sum(residuals * residuals / divisor) - explained
+        log_determinant = jnp.sum(jnp.log(solve.diagonal)) + _definite.log_determinant(
+            solve.capacitance, solve.lower
         )
         return jnp.asarray(
             -0.5 * (quadratic + _columns(residuals) * log_determinant + residuals.size * _LOG_2PI),
@@ -2200,12 +2307,15 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         """
         del jitter
         ops = JaxOps(getattr(self, "_device", None))
-        grid = self._data_grid(kernel, coordinates)
+        grid, points = self._data_grid(kernel, coordinates)
         layout = real_layout(self.counts)
         root = real_root_weights(kernel, grid, layout, values, ops)
-        features = real_basis(grid, layout, ops.scalar(kernel.select(_points(coordinates))), ops)
         draws = jnp.asarray(whitened, dtype=jnp.float64)
-        return features @ (root * draws if draws.ndim == 1 else root[:, None] * draws)
+        scaled = root * draws if draws.ndim == 1 else root[:, None] * draws
+        if self._path(int(points.shape[0]), tables=False) == "nufft":
+            transforms = self._transforms(grid, points, ops)
+            return transforms.evaluate(*mode_coefficients(layout, scaled, ops), layout.counts)
+        return real_basis(grid, layout, ops.scalar(points), ops) @ scaled
 
     # -- the contract surface -----------------------------------------------
 
@@ -2236,22 +2346,13 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         rows, columns = int(residuals.shape[0]), _columns(residuals)
         coefficients = jsl.cho_solve((solve.lower, True), self._projected(solve, residuals))
         block = jnp.reshape(residuals, (rows, columns))
-        terms = []
-        step = self._chunk(rows, solve.grid.size)
-        for start in range(0, rows, step):
-            part = slice(start, start + step)
-            diagonal = solve.diagonal[part]
-            features = self._basis_rows(solve, solve.points[part])
-            alpha = (block[part] - features @ coefficients) / diagonal[:, None]
-            triangular = jsl.solve_triangular(
-                solve.lower, features.T / diagonal[None, :], lower=True
-            )
-            precision = 1.0 / diagonal - jnp.sum(triangular * triangular, axis=0)
-            terms.append(
-                columns * (0.5 * jnp.log(precision) - 0.5 * _LOG_2PI)
-                - jnp.sum(alpha * alpha, axis=1) / (2.0 * precision)
-            )
-        return np.asarray(jnp.concatenate(terms), dtype=np.float64)
+        mean, posterior = self._posterior(solve, coefficients, solve.points)
+        alpha = (block - mean) / solve.diagonal[:, None]
+        precision = 1.0 / solve.diagonal - posterior / (solve.diagonal * solve.diagonal)
+        terms = columns * (0.5 * jnp.log(precision) - 0.5 * _LOG_2PI) - jnp.sum(
+            alpha * alpha, axis=1
+        ) / (2.0 * precision)
+        return np.asarray(terms, dtype=np.float64)
 
     def condition(
         self,
@@ -2276,19 +2377,11 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         else:
             axes = int(_points(coordinates).shape[1])
             block = _as_points(at, "conditioning grid", dimensions=axes)
-            target = solve.ops.scalar(kernel.select(block))
-        rows = int(target.shape[0])
-        means, variances = [], []
-        step = self._chunk(rows, solve.grid.size)
-        for start in range(0, rows, step):
-            features = self._basis_rows(solve, target[start : start + step])
-            means.append(features @ coefficients)
-            triangular = jsl.solve_triangular(solve.lower, features.T, lower=True)
-            variances.append(jnp.sum(triangular * triangular, axis=0))
-        mean = jnp.concatenate(means)
+            target = np.asarray(kernel.select(block), dtype=np.float64)
+        mean, posterior = self._posterior(solve, coefficients, target)
         return GPConditional(
             mean=np.asarray(mean[:, 0] if residuals.ndim == 1 else mean, dtype=np.float64),
-            variance=np.asarray(jnp.concatenate(variances), dtype=np.float64),
+            variance=np.asarray(posterior, dtype=np.float64),
         )
 
     def latent_transform(

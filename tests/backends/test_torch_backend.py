@@ -26,6 +26,7 @@ form exists, it is used instead.
 
 from __future__ import annotations
 
+import sys
 import math
 from typing import Any
 
@@ -731,7 +732,17 @@ class TestEquispacedFourierGP:
     normal equations give the reference's complex ones' numbers in one, two and
     three axes, that the hyperparameters and the noise carry a gradient, and
     that a batch is the loop.
+
+    **Every row runs twice** (W8.37): on the direct sums, and with the
+    non-uniform FFT forced on. The reference beside it is always direct, so the
+    second run compares the transform with a sum that shares nothing with it.
     """
+
+    @pytest.fixture(autouse=True, params=["direct", "nufft"])
+    def assembly(self, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+        threshold = 0 if request.param == "nufft" else sys.maxsize
+        monkeypatch.setattr("ampere.core._nufft.ASSEMBLY_THRESHOLD", threshold)
+        return request.param
 
     @staticmethod
     def _case(axes: int) -> tuple[Any, tuple[Any, ...], tuple[Any, ...]]:
@@ -757,7 +768,7 @@ class TestEquispacedFourierGP:
         """A jitter as large as the noise, so that dropping it cannot pass."""
         counts, native, reference = self._case(axes)
         solver = EquispacedFourierGP(basis_size=counts, jitter=jitter)
-        core = CoreEquispacedFourierGP(basis_size=counts, jitter=jitter)
+        core = CoreEquispacedFourierGP(basis_size=counts, jitter=jitter, assembly="direct")
         assert solver.log_marginal_likelihood(*native) == pytest.approx(
             core.log_marginal_likelihood(*reference), abs=1e-9
         )
@@ -782,7 +793,7 @@ class TestEquispacedFourierGP:
             (call[0], call[1], block, call[3], call[4]) for call in (native, reference)
         )
         solver = EquispacedFourierGP(basis_size=counts)
-        core = CoreEquispacedFourierGP(basis_size=counts)
+        core = CoreEquispacedFourierGP(basis_size=counts, assembly="direct")
         assert solver.log_marginal_likelihood(*native) == pytest.approx(
             core.log_marginal_likelihood(*reference), abs=1e-9
         )
@@ -813,7 +824,7 @@ class TestEquispacedFourierGP:
         counts, native, _ = self._case(axes)
         kernel, points, residual, variance, _ = native
         solver = EquispacedFourierGP(basis_size=counts)
-        core = CoreEquispacedFourierGP(basis_size=counts)
+        core = CoreEquispacedFourierGP(basis_size=counts, assembly="direct")
 
         def density(theta: Any) -> Any:
             return solver.log_marginal_likelihood_native(
@@ -940,7 +951,9 @@ class TestEquispacedFourierGP:
             lambda: solver.log_marginal_likelihood(*native[:4], values),
             lambda: solver.conditional_loo(*native[:4], values),
             lambda: solver.condition(*native[:4], values),
-            lambda: CoreEquispacedFourierGP(basis_size=33).condition(*reference[:4], values),
+            lambda: CoreEquispacedFourierGP(basis_size=33, assembly="direct").condition(
+                *reference[:4], values
+            ),
         ):
             with pytest.raises(LikelihoodError, match="spectral density is not finite"):
                 refuse()
@@ -955,7 +968,7 @@ class TestEquispacedFourierGP:
         broken[7] = np.nan
         for solver, case in (
             (EquispacedFourierGP(basis_size=counts), native),
-            (CoreEquispacedFourierGP(basis_size=counts), reference),
+            (CoreEquispacedFourierGP(basis_size=counts, assembly="direct"), reference),
         ):
             kernel, points, _, variance, values = case
             for quantity in (

@@ -63,6 +63,13 @@ dependencies = [
     "arviz>=1",
     "h5netcdf",
     "celerite2",  # W2.3: the O(N) quasiseparable GP solve. architecture.md §2/§3 make celerite2's numpy interface a base dependency, never an extra -- a base install that still has the O(N^3) problem defeats the reference backend's purpose. Imported lazily, only when QuasisepGP is actually used.
+    # W8.37 (ruled by Peter, 2026-12-28): the non-uniform FFT that assembles
+    # EquispacedFourierGP's normal matrix, on the reference and torch backends
+    # (jax has `jax-finufft`, in the `jax` extra). A base dependency because the
+    # solver is on every backend. Wheels for Linux, macOS and Windows, 4 MB,
+    # Apache-2.0, and nothing pulled in beyond numpy and packaging. Imported
+    # lazily, only when a transform is taken.
+    "finufft>=2.6,<3",
 ]
 
 [[project.authors]]
@@ -133,7 +140,16 @@ torch = ["torch", "pyro-ppl"]
 # ampere from letting that happen on a user's behalf. CPU jaxlib is what `jax`
 # resolves to on PyPI without a hardware suffix, which is what CI and the
 # daily-use machines want.
-jax = ["jax", "numpyro", "equinox"]
+# W8.37: `jax-finufft` is finufft with jax's derivatives, `jit` and `vmap`, for
+# EquispacedFourierGP at large N. PyPI has no Windows wheel, and its wheels are
+# CPU only: on Windows, and on an accelerator without a CUDA build, the solver
+# keeps its direct sums (docs/source/solvers.rst).
+jax = [
+    "jax",
+    "numpyro",
+    "equinox",
+    "jax-finufft>=1.4,<2; platform_system != 'Windows'",
+]
 sbi = ["torch", "sbi"]  # W0.9: forward-migrated -- pin lifted (PyPI's latest release is still 0.27.0, the version this was already tested against; see the W0.9 report)
 zeus = ["zeus-mcmc"]
 # W5.14: the inference-extensions memo's tier-1 engines, **one extra per
@@ -188,6 +204,12 @@ rhmf = ["robusta-hmf"]
 # ampere.models.extinctionModels.F99Extinction; imported lazily, so it is
 # optional rather than a core dependency.
 extinction = ["dust_extinction"]
+# W8.11: `ampere.spectroscopy.from_specutils`, which turns a specutils spectrum
+# (every format specutils reads) into a `Spectrum`. Imported lazily inside that
+# one function, so neither `import ampere` nor `import ampere.spectroscopy`
+# needs it. The floor is the last 1.x line, where the class is `Spectrum1D`
+# (with `Spectrum` as an alias); from 2.0 it is `Spectrum`.
+specutils = ["specutils>=1.20"]
 dev = [
     # test + coverage
     "pytest",
@@ -232,7 +254,7 @@ docs = [
 ]
 # Every feature extra (not dev) composed; self-referential extras are
 # supported by pip and setuptools.
-all = ["ampere-astro[torch,jax,sbi,zeus,extinction,nautilus,ultranest,blackjax]"]
+all = ["ampere-astro[torch,jax,sbi,zeus,extinction,nautilus,ultranest,blackjax,specutils]"]
 
 [tool.setuptools]
 include-package-data = false
@@ -790,6 +812,13 @@ torch = { version = "*", index = "https://download.pytorch.org/whl/cpu" }
 [tool.pixi.feature.extinction.pypi-dependencies]
 ampere-astro = { path = ".", editable = true, extras = ["extinction"] }
 
+# W8.11: the specutils adapter's rows (tests/spectroscopy/test_specutils.py).
+# In `dev` and `default` only, so CI runs these rows in its dev `core` cell.
+# The torch, jax, sbi and nested `core` cells run tests/spectroscopy too, and
+# skip them by name.
+[tool.pixi.feature.specutils.pypi-dependencies]
+ampere-astro = { path = ".", editable = true, extras = ["specutils"] }
+
 # W5.14: one feature per new sampler extra, mirrored the same 1:1 way. They
 # are separate features rather than one `nested` feature over both extras so
 # that the mirror stays exact -- a feature here names exactly one extra of
@@ -912,14 +941,14 @@ miepython = ">=3.3"
 # `default` and `dev` solve independently and can drift to different exact
 # builds of the same versions on a future `pixi lock`/`pixi update`, which
 # would quietly contradict "behaves exactly like dev".
-default = { features = ["py313", "dev", "zeus", "extinction", "netcdf"], solve-group = "dev" }
+default = { features = ["py313", "dev", "zeus", "extinction", "netcdf", "specutils"], solve-group = "dev" }
 # Daily-use environment: latest supported Python plus the full non-sbi,
 # non-backend toolchain (mirrors AGENTS.md's conda `ampere` env, which is
 # Python 3.13). Kept as its own named environment (rather than relying on
 # `default` alone) so `pixi run -e dev <task>` -- used throughout ci.yml and
 # AGENTS.md -- keeps working unambiguously even if `default` above ever
 # needs to diverge.
-dev = { features = ["py313", "dev", "zeus", "extinction", "netcdf"], solve-group = "dev" }
+dev = { features = ["py313", "dev", "zeus", "extinction", "netcdf", "specutils"], solve-group = "dev" }
 # CI test matrix: one environment per Python version. Deliberately no
 # `sbi` extra here -- torch is a large download and sbi tests skip cleanly
 # by design (tests/characterisation/conftest.py's `requires_sbi` marker);

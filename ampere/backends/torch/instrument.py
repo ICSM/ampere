@@ -397,6 +397,12 @@ class LSFConvolution(TorchStep):
     than as an FFT, because the input grid is whatever negotiation produced and
     need not be evenly spaced.
 
+    **One number for the whole spectrum.** It is either a constant ``R`` or a
+    constant FWHM (so ``R`` proportional to wavelength); an arbitrary
+    ``R(lambda)`` cannot be described. JWST MIRI LRS runs from about 40 to about
+    160 across its band, so either choice approximates it; a wavelength-dependent
+    ``R(lambda)`` is a later extension of this step.
+
     The width is a **buffer**, not a parameter: an LSF known from the
     instrument's own calibration is constant data. Promoting it to a fitted
     parameter later is a configuration change (``parameters.md`` §10), not a

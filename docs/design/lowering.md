@@ -1047,21 +1047,51 @@ A callable may be wrapped that way when all of the following hold:
    piece says `DIFFERENTIABLE = False`, the gradient engines refuse the problem
    naming it, and a gradient taken by hand raises. A user-supplied Jacobian, or
    `"finite-difference"` with an explicit step, makes it `True`, at one extra
-   call per differentiated argument element per gradient. `gradient` (`none`,
-   `user`, `finite-difference`) says which, and provenance records it. There is
-   no second derivative and none with respect to the coordinates; both raise
-   rather than return a zero. A finite difference is a call at
-   `value + step`, which **can lie outside the prior's support**: a callable
-   valid only on that support fails within one step of its upper bound. A
-   negative step is accepted and differences backwards, which moves this to the
-   lower bound; rule 6 says what the failure does. The step is absolute. **One
+   call per differentiated argument element per gradient; so does
+   `"central-difference"` (*added W8.21*), at two. `gradient` (`none`, `user`,
+   `finite-difference`, `central-difference`) says which, and provenance records
+   it. There is no second derivative and none with respect to the coordinates;
+   both raise rather than return a zero. A finite difference is a call at
+   `value + step`. **On a `ForeignModel` it does not leave the support of the
+   parameter's prior** (*amended W8.21*): a step that would cross a bound is
+   taken the other way, and is shortened to the farther bound where neither way
+   has room; a central difference within one step of a bound takes both its
+   points on the inner side, and keeps its second order. A value that is itself
+   outside is stepped inwards where a bound is within a step, and otherwise as if
+   there were no bound. **The rule depends on the value alone**, so the gradient
+   is a function of position and NUTS stays exact. Where a forward difference
+   turns, its slope jumps by the step times the second derivative, twice its own
+   error; a central one at a bound has twice its interior error. Away from the bounds a forward
+   difference is bit-identical to what it was. The bounds are those of the priors
+   the model declares, whatever the problem ties or puts a population over; a
+   hierarchical prior's count where ampere can infer its unconstraining bijection,
+   which is where they do not follow the hyperparameters (a bijection given by
+   hand does not show that, and is not read), and a derived parameter has none.
+   An unbounded prior gives no protection to a callable whose domain is narrower. A bare `ForeignFunction` knows no prior, so its
+   step **can lie outside the prior's support**: a callable valid only on that
+   support fails within one step of its upper bound or, with a negative step, of
+   its lower one; rule 6 says what the failure does. A number is an absolute step;
+   `RelativeStep(fraction, smallest=0)` is a fraction of the value (*added
+   W8.21*). **One
    that carries no information is not passed over**: a step lost in the rounding
    of the value it is added to, or a non-finite quotient of finite outputs,
    raises `ForeignDerivativeError` naming the parameter, its value and the step;
    an output left bit-identical in every element gives the zero slope it implies
    and warns, once per parameter per `ForeignFunction`, because a routine may
    truly be flat there. Neither is raised at a point whose own output has no
-   finite element, which has already failed.
+   finite element, which has already failed. **A step that moves only some of the
+   outputs is not detected at run time** (Peter, 2026-12-25): that is
+   `check_jacobian`'s to report, which compares two steps, or a user's Jacobian
+   with a central difference, where the user asks (*added W8.21*).
+   **`approximate_jacobian=True`** declares that a Jacobian is not the callable's
+   slope to working accuracy (*added W8.21*). It moves no number, but it is recorded, so
+   declaring it moves the model's and the problem's hashes, as a change of step
+   or of its rule does: a cached artefact is never served across them, and an
+   existing function that is declared approximate loses its cache. Engines with no
+   accept step (variational inference, the optimiser's gradient route, blackjax's
+   MCLMC and Pathfinder) warn once a run, naming the function, because the
+   answer inherits the slope's error; NUTS corrects for it and is silent. A
+   finite difference does not count as approximate unless it is declared so.
 5. **Its batching is honest about cost.** Under `vmap` the whole stack crosses
    to the host once. `vectorised=True` hands it to the callable in one call;
    otherwise the host loops, and only the rest of the density is batched.
@@ -1072,25 +1102,230 @@ A callable may be wrapped that way when all of the following hold:
    callable returns itself is the same thing said without raising. In a finite
    difference the same rule makes the gradient NaN, while the density stays
    finite.
+7. **Its calls may be shared out, and nothing else changes** (*added W8.22*).
+   `executor=`, an `ampere.core.Executor`, maps the rows of one crossing (the points
+   of a finite difference, the parameter sets of a batched density, a user's
+   Jacobian for each) over a pool; without it they are a loop. Off by default.
+   **A callable that is not thread-safe gives wrong numbers under threads, and no
+   error**: `ctypes` releases the interpreter lock, so `COMMON`, `SAVE` or static data
+   is shared between calls that run at once. Processes are the recommendation where
+   it is not known.
+   - **Values and slopes are bit-identical to the loop's.** The rows are put together
+     by number, not by arrival, and a worker computes under the caller's floating-point
+     state: numpy's error handling, and the processor's mode, because XLA flushes
+     subnormal numbers to zero on the thread that calls back. The mode is read and set where
+     the C library provides it (`fegetenv`, on POSIX); elsewhere the promise does not cover
+     subnormal numbers, and a process pool under jax warns once. A thread or a forked
+     process that a pool of the user's own *creates* during a compiled call is born in XLA's
+     mode and keeps it for its other work; ampere's two executors leave none behind.
+   - **A row that does not come back is an error**, `ForeignCallLostError` with the
+     function's name, the row and its arguments, never a NaN and not covered by
+     `failures=`. What the callable raises is treated as in the loop.
+   - **The hold on fixed arguments (below) is above the pool.** The mark and the
+     record are taken on the thread that dispatches the calls, so a function with an
+     executor is held and refused exactly as without one.
+   - **A function to be held that the callable itself calls is refused by name.** It would
+     run on a worker, which has no mark, and each worker process would have a first
+     call of its own. So where a function with an executor calls, from inside its own body,
+     another that has no derivative, the gradient engines refuse the problem when they are
+     built, or at the call if the reference evaluation did not make it; one declared
+     `fixed_arguments=True` is refused at any call, a gradient wanted or not. The rule is the
+     same for threads and processes, for one row and several, and for a value that does
+     not in fact vary, which is stricter than the loop. A gradient-free fit and
+     `capabilities=` are not concerned by the first half. The ways out are to drop the
+     executor, or to call the inner routine unwrapped and pass what varies in it as a
+     differentiated argument of the outer. **Without an executor, under jax's `jit`, such a
+     nested call is not held at all** (since W8.20): the callback runs on a thread
+     that has no mark, so a value cut from the graph loses its slope there and nothing says so.
+   - **A single row is called directly**, and so has no timeout: every unbatched
+     evaluation, and a forward difference in one scalar argument.
+   - **An executor belongs to one process.** A pickle, `copy.copy` or
+     `copy.deepcopy` leaves it behind, and a forked child does not touch it, because the
+     threads that would answer are not copied: all call in series, and warn once.
+   - **It is recorded and never hashed.** The function's record in
+     `ampere_foreign_callables` gains the executor's class (`results.md` §9), from
+     `describe_executor()`; `describe()`, which the fingerprints hash, does not have it.
+   - It is refused with `vectorised=True`, and, for a process pool, where the callable
+     does not pickle.
 
-Where nothing foreign is being differentiated (the callable's arguments are all
-held fixed) no Jacobian is needed, and the native pieces around it carry their
-own gradient. A model cannot see that about itself, so holding a
-`ForeignFunction` with no Jacobian as a direct attribute sets the model
-instance's `DIFFERENTIABLE` to `False` when it is assigned, and an author who
-knows better sets it back afterwards. A function held any other way (in a
-container or a helper object, on an instrument step or a noise model) does not
-move the flag of the piece that holds it: that piece's author states it.
+**The flag is the piece's** (*amended W8.20*). A foreign function with no
+derivative anywhere in a piece makes that piece non-differentiable, and so the
+problem; the gradient engines then refuse it before the first draw, naming the
+function and where it is held (`FittingProblem.underivable_functions`). It is
+found by a walk over the piece and everything it holds, taken when the problem
+is composed, over the models, the instrument steps, the likelihood's noise model,
+solver, kernel and family, and the joint noise groups. Until W8.20 only a model's
+direct attribute cleared a flag; a function on a step failed loudly, but at the
+first gradient. An author's own `DIFFERENTIABLE = True` does not overrule the
+walk; `capabilities=` passed to the problem does. A core `ForeignFunction` in a
+native piece counts as having no derivative whatever `jacobian=` it declares,
+because it runs in numpy and cuts the graph; only `fixed_arguments=True`, which
+says that there is nothing to carry, leaves the piece differentiable. The gradient
+engines make the walk again when they are built, so a routine that a piece creates
+at its first evaluation, or is given after the problem was composed, is refused
+there, although `problem.differentiable` was settled without it.
 
-**What provenance does not see.** `ampere_foreign_callables` and the model hash
-record a `ForeignFunction` that is a direct attribute of a *model* (or an item
-of a list, tuple or mapping that is). They do not record one inside an
-instrument step, a noise model, or an object the model holds. Swapping such a
-routine changes the density and moves no hash, so a cached artefact can be
-served for the wrong one, and `version=` does not help, because it is recorded
-only where the function is. Until that changes, hold the function on the model
-itself; on a step or a noise model, register a numeric buffer standing for the
-routine's version, which the hashes do cover.
+Where nothing foreign is being differentiated, because the function's arguments
+are all held fixed, no Jacobian is needed and the piece stays differentiable:
+
+- **`ForeignModel` works it out.** Its parameters are its function's arguments,
+  so it has a gradient, an empty one, when none of them is free (a derived
+  parameter is free if anything it is computed from is). That holds for one that is
+  a part of another piece too. There its parameters are not the problem's, and the
+  piece round it decides what it is called with, so its calls are held to what they
+  were given at first, **only while a gradient is asked for**: by the realisation that
+  a gradient engine (or `realise`) makes, or by the engine for a density of the
+  caller's own. The first evaluation, at the reference values, is what they are held
+  to; a call is known by its order in the evaluation, so one background may serve two
+  models, or one model twice, with a constant each, and a call mapped over a stack of
+  constants (`vmap`) may pass any of them. A call that moves raises `TransformationError`
+  naming the argument, by the comparison below. Nothing is kept on the function, so
+  another problem cannot loosen the check, and `log_prob`, a gradient-free engine and
+  a simulation are not subject to it. A `capabilities=` given by hand turns it off,
+  as it does the flag.
+  **What is held is a call made inside that evaluation**: on the thread that evaluates
+  the density, and on jax in the trace that is made then, whoever compiles or maps
+  the density as a whole. Nothing can tell a constant from a value that moves in a call
+  made outside it, and these are the ways to make one, each with its remedy:
+  (1) from a helper (or a whole density) that the user compiled with `jit` and that was
+  traced before, as composing the problem does: do not compile it; (2) on jax, with no
+  `jit` of the user's, from a function that jax traces once and keeps because it is
+  stored or at module level (one wrapped in `jax.checkpoint`, the body of a `lax.scan` or
+  `lax.map`, a branch of a `lax.cond`): make it inside the evaluation, as a lambda
+  written there is; (3) from another thread, or another process: call on the thread that
+  evaluates; (4) from another fit or evaluation, in another thread, of a problem that
+  shares the function, during that one evaluation: build the engine first. (Engines
+  being built wait for one another, so they do not refuse each other.) "Traced before"
+  makes the order of engines count for a compiled helper that only the native path of a
+  step calls: NUTS and then emcee runs, but emcee first traces the helper unheld, and
+  NUTS is then refused. **Any of them is refused**, constant or not,
+  when the realisation or the engine is made: a function accepted on this ground that
+  the reference evaluation calls outside the hold raises `LoweringError` from
+  `realise` and `EngineError` from an engine, naming the function, the causes, their
+  remedies and the two that serve for all (`fixed_arguments=True`, which checks itself
+  wherever it is called; `capabilities=`). A call in another process is the exception: it
+  is not seen, so the function counts as not called.
+  One that the reference evaluation **does not call at all**, held or not, is warned
+  about by name and accepted, since a model may keep several and use one. A `lax.cond`
+  branch that is not taken there counts as called if it is traced in that evaluation,
+  and not if jax kept its trace. So the gaps that remain are: a function not called at
+  the reference, if a later evaluation calls it by one of those ways, or if it was called
+  in another process (a warning was given); a function called directly at the reference
+  and by one of them only at other values (**silent**), which on jax needs neither
+  `jit` nor a thread, only a stored or module-level `lax.cond` branch not taken at the
+  reference; and a function that the walk does not see at all, called by one of them
+  (**silent**). A function of the reference backend inside a native piece is held like any
+  other.
+  A piece whose calls change in number or order from one
+  evaluation to the next (a Python branch on a value, on torch), or one call that a
+  loop inside the trace repeats with several constants (`lax.scan`, `lax.map`), is
+  refused although nothing moves, the loop already by `realise`. The message says what
+  to do: map the call over the constants with `vmap`, which runs, or pass
+  `capabilities=`.
+- **Elsewhere the author declares it**, `ForeignFunction(fn, [...],
+  fixed_arguments=True)`, since which value reaches an argument is that piece's
+  own code. The declaration is checked as the fit runs: the first call's
+  arguments are kept, and one that differs by more than rounding raises
+  `TransformationError` naming the argument (rounding is 64 units in the last
+  place, element by element, in the coarser of the dtypes the caller passed the two in;
+  an exact zero also matches anything below 1e-15; an infinity or NaN
+  matches only itself), inside a compiled or a mapped call too, because the check is on the
+  host side of the crossing (jax wraps it there, as a `JaxRuntimeError` or a plain
+  `ValueError`, with the message inside). A gradient asked of it raises
+  `ForeignDerivativeError`. The kept values belong to the object, so a second fit
+  at another fixed value takes a function of its own. They are pickled with it: a
+  function already called in the parent process, as composing a problem calls it,
+  is compared with that call in every worker of a process pool. One never called
+  there arrives with nothing to compare with, and a pool that pickles it afresh for
+  each task may then never notice a change.
+- **The grid is not covered by the declaration.** It is not compared, since
+  channels and predictions have their own. A gradient with respect to it raises
+  `ForeignDerivativeError`, but only where the graph reaches it: a piece that moves
+  the grid with a fitted parameter and cuts it (`detach`, `stop_gradient`, a numpy
+  copy) gets a density that is right and a gradient that is **silently wrong**. A
+  function with fixed arguments called on more than 64 different grids therefore
+  warns, once (a grid equal to the last one is not looked at again); a short run, or a pool that pickles the function per task, may stay
+  below that. Such a parameter belongs among the arguments, with a `jacobian=`.
+
+**What provenance sees** (*amended W8.20*). `ampere_foreign_callables` and the
+model and problem hashes record every `ForeignFunction` the same walk finds, by
+component and path (`"sed"`, `"instrument.gain.helper.routine"`), with its
+argument names. `tests/core/test_foreign_walk.py` pins both columns of the table.
+
+**The walk runs none of the user's code.** It tests types with `type()`, reads
+attributes, slots and containers through Python's own descriptors, tells classes and
+objects apart by identity, and calls no `__getattr__`, property, iterator, `__str__`,
+`__hash__` or `__eq__`, because any of these can raise, or load a file, and the record
+is taken when the sampling is already done. So it opens only containers that keep
+their items the way Python's own do. **The exception is a mapping that a model holds
+itself**, one of the user's own class included: W8.0 read it by its own `items` and
+the text an f-string gives its keys (`__format__`), and is followed there so that those
+hashes stand (a library's mapping, such as an open `.npz`, is not read; where the
+user's code raises, the mapping is reported and left out). To know which attribute is
+one, every direct attribute of a model is asked for its `__class__` by `isinstance`, as
+W8.0 asked, which reaches a `__getattribute__` of the user's; one that raises is
+taken not to be a mapping, and looked into like any other object.
+
+**It warns when the problem is composed, on every backend**, naming the place, once for
+each of three things. (a) *An object that it could not read*, which includes one whose
+class puts something else over `__dict__`; what is beside that object, or on its class, is
+still read. (b) *A mapping with a function under a key that has no text another process
+would share*, an object of the user's own class: the function is recorded, and which
+key it goes with is not, so exchanging two of them moves no hash. (c) *A function of
+another piece that was left out* because the way to it leads back to this one (below),
+unless the problem records that function elsewhere. The table's other "no" rows are
+silent: nothing there tells the walk that anything was missed.
+
+**Each object is recorded once**, a function included: by its least private, then
+shortest, then alphabetically first path, whatever order a set or a mapping gives.
+So the walk ends on a cycle, and a private cache filled during a run renames
+nothing a public attribute leads to; a function first *built* during a run does join
+the record then. The exception is a model's own attributes and the items of the
+lists, tuples and mappings that are, which are each named, as W8.0 named them. There
+two keys whose text is the same (`{1: f, "1": g}`) are both recorded, but the one written
+last has the plain name, as in W8.0, so writing them in the other order moves the hash.
+
+**What a class offers is what attribute lookup finds**: a default that a subclass or
+the instance replaced does not count, and a method that was overridden counts only
+if the one over it calls it, by `super()` or by the base's name. The one over it is
+read through its decorators: `__wrapped__`, the closure of the function a decorator
+returned, and what a `partialmethod`, a `cached_property` or a wrapper object keeps.
+Where it is compiled and cannot be read, the base's version counts. **Another piece's functions are not a piece's own**: from
+an attribute of a class the walk does not enter other instances of that class (a
+registry), and from an object that leads back to the piece it does not enter the
+other pieces there (a project that lists its steps).
+
+| Held by the piece, or by anything it holds | Seen |
+|---|---|
+| an attribute, of a `threading.local` (this thread's) or a subclass of it, of `str` or of `int` too; a slot, a dataclass or named-tuple field; a class attribute | yes, the one that attribute lookup finds |
+| an item of a list, tuple, deque, set or object array, at any depth | yes; in a set, members are told apart by their content |
+| a value or a key of a `dict`, any subclass of it, `UserDict`, `ChainMap` or `MappingProxyType`, or of a view of one | yes; the key is named by its text (text, numbers, enumeration members, dates, paths, units, classes, ranges, and tuples and frozen sets of these), and one with none by its class |
+| a helper object, or a helper's helper, in a cycle or not | yes |
+| a closure, a default argument, a method (a special one such as `__getitem__` too) defined where the function was | yes |
+| a `functools.partial`, a bound method's object (`table.get` too), a `functools.wraps` or `lru_cache` wrapper | yes |
+| a class held as an object, on its attributes | yes, unless it is a library's or ampere's |
+| a module global that a method or a held function names | yes, if its own code names the `ForeignFunction` itself; not if only `__init__` or another method that makes, copies or prints the object does |
+| a compiled handle inside a `ForeignFunction` | yes, by its name and `version=`; nothing can hash the machine code |
+| a value made on request by a mapping or sequence class of the user's or a library's (an open `.npz`, an HDF5 group) | **no**; the attributes of such an object are looked into |
+| an attribute of an array or tensor, or of an `xarray` or `pandas` object (`attrs`); a field of a structured array | **no** |
+| an attribute of a metaclass; a class's attribute that is an instance of that class | **no** |
+| another piece, held by an object that also leads back to this one | **no**, with a warning if there is a function in it |
+| which of two places shares one function or helper object, except directly on a model | **no**: it is recorded at the first; wrap the routine once for each |
+| a module global reached through another function, or through a module's attribute | **no** |
+| in a module-level dictionary, list or helper object that a method names (`REGISTRY["line"]`) | **no**: only a global that is itself the `ForeignFunction` is found |
+| an item of a `pandas` `Series` or `DataFrame` of objects | **no** |
+| an argument of an exception; an end or the step of a `slice`; an item of a `queue.SimpleQueue` | **no** |
+| one built inside a method at each call | **no** |
+| behind a weak reference, in a generator or an iterator, or inside a compiled object (`operator.methodcaller`, a `ContextVar`) | **no** |
+| a host routine called with no `ForeignFunction` round it | **no** |
+
+Swapping a routine the walk does not see changes the density and moves no hash,
+so a cached artefact can be served for the wrong one, and `version=` does not
+help, because it is recorded only where the function is. Hold the function on the
+piece; where that cannot be done, register a numeric buffer standing for the
+routine's version, which the hashes do cover. The flag has the same blind spots
+and fails loudly in them, at the first gradient, except in the last row, where a
+numpy call on detached values is a silent zero that nothing here can detect.
 
 ### 8.2 A given covariance lowers as constants (*Added W8.16*)
 
@@ -1101,11 +1336,31 @@ it lowers as a site; it is §7's buffer case with one refinement.
   in numpy, on the retained samples, and what crosses per block is the whitener
   `L⁻¹`, the log-normaliser and the degrees of freedom. The native density is a
   matrix-vector product and a sum: no Cholesky is traced, and none is
-  differentiated. The container's uncertainties are in those constants, which
+  differentiated. For an estimated matrix beside uncertainties (*W8.28*) the
+  whitener is `VᵀR⁻¹`, the block's eigenvalues `e` and its lattice (a spacing, a
+  last node, a bound's constants and the matrix's rank) cross with it, and the sum runs over the
+  nodes. The container's uncertainties are in those constants, which
   is allowed because they are not parameters either.
 - **Added to a GP, the retained matrix crosses** and is summed with `K(θ)`
   before the backend's own Cholesky. Only a solver that forms the full matrix
   can do that, so `with_fixed_covariance` is refused by every other one.
+- **An estimated matrix added to a GP is one node with rules of its own**
+  (*W8.28*). `solver_for` returns the dense solver's
+  `with_estimated_covariance(estimate)`, whose native method hands `T`,
+  `A(θ) + T` and `r` to one function: Cholesky, eigendecomposition, lattice.
+  That function is not differentiated by the framework. Its cotangents are
+  `½ (Σ_q w_q b_q b_qᵀ − Σ_q w_q P_q)` for `A` and `−Σ_q w_q b_q` for `r` over the
+  nodes' weights, precisions and solves, all functions of the decomposition that
+  do not divide by differences of eigenvalues. jax holds the rule as a
+  `custom_jvp`, so `jit`, `vmap`, reverse and forward mode compose; torch as an
+  `autograd.Function` with its own `vmap`, reverse mode only. The second
+  derivative is a rule of the same kind, and a third raises `CapabilityError`
+  (a `NotImplementedError`) when it is asked for.
+- **The lattice's extent is data-dependent, its nodes are not.** The nodes are
+  the integers' multiples of a constant spacing and `θ` only moves which of them
+  are summed, where the terms are negligible, so the derivative of the sum is
+  the sum of the derivatives. jax sums blocks of 64 nodes in a `while_loop`
+  inside the rule; a mapped evaluation runs to the longest window in its batch.
 - **The solver is read per dataset**, through `noise.solver_for(observed,
   retain)` and not `noise.solver`, because the constants belong to the retained
   samples. One noise object on two datasets gives two solvers.
