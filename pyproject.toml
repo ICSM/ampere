@@ -1020,3 +1020,12 @@ hyperion = { features = ["py313", "dev", "zeus", "extinction", "netcdf", "torch"
 # W6.16: the GPU rows' environment (the `gpu` feature above). Its own solve
 # group, so no other environment's lock section can move when it is re-solved.
 gpu = { features = ["py313", "dev", "zeus", "extinction", "netcdf", "gpu"], solve-group = "gpu" }
+
+# W8.39 (Peter's ruling of 2026-12-29): the typecheck gate runs pyrefly's
+# `default` preset, written out because an unconfigured project gets `basic`,
+# "minimal checking", which lets `x: int = "x"` through. What is checked is
+# still the `typecheck` task's to say. There is no baseline file: a finding is
+# fixed, or suppressed on its line with pyrefly's own code and the reason --
+#     # pyrefly: ignore[missing-import] -- optional extra
+[tool.pyrefly]
+preset = "default"
