@@ -776,10 +776,10 @@ et al. (2019, *A&A* 632, A31, `arXiv:1910.03393
 <https://arxiv.org/abs/1910.03393>`_), whose authors fitted the same observations
 with CANDID. ::
 
-    python -m examples.vlti_binary --published                       # no fit
-    python -m examples.vlti_binary --split                           # by file, no sampling
-    python -m examples.vlti_binary                                   # emcee
-    python -m examples.vlti_binary --backend jax --arms independent  # NUTS
+    python -m examples.vlti_binary --published                       # no fit python -m
+examples.vlti_binary --split                           # by file, no sampling python -m
+examples.vlti_binary                                   # emcee python -m
+examples.vlti_binary --backend jax --arms independent  # NUTS
 
 **The conventions agree.** The paper's offsets are the secondary's position
 relative to the primary, east and north, and its flux ratio is the secondary's
@@ -1296,17 +1296,18 @@ each holds a third of the data or less, and their own errors are 0.006 to 0.013 
 
 **That is also why the flexible likelihood moves KW Hya.** The *flexible* arm lets the
 squared visibilities be wrong and takes the closure phases at their word. Its process is
-larger on file 2's squared visibilities (a median amplitude of 0.028, 0.017 to 0.045) than
-on file 1's (0.011, 0.006 to 0.021), so what gives way is the data that hold the answer near the paper's, and what
-gains is file 1's closure phases. The companion moves towards them, to 0.017 mas: inside
-the tolerance with little to spare, with an interval twice as wide in the east and a
-flux ratio two sigma low. When the closure phases may be wrong too, the process on file
-1's has a median amplitude of 0.049 rad (0.033 to 0.069) and the one on file 2's 0.007
-(0.002 to 0.021), and the companion comes back to within 0.005 mas of the published place. The likelihood picks
-out the same closure phases as the fits by file do, without being told there are two
-files that disagree; that arm's ESS is 91, so read its digits loosely. A flexible
-likelihood on *some* of the data is not automatically the safer choice: it hands the
-answer to the data it still trusts. NN Del has no such conflict, and does not move.
+larger on file 2's squared visibilities (a median amplitude of 0.028, 0.017 to 0.045)
+than on file 1's (0.011, 0.006 to 0.021), so what gives way is the data that hold the
+answer near the paper's, and what gains is file 1's closure phases. The companion moves
+towards them, to 0.017 mas: inside the tolerance with little to spare, with an interval
+twice as wide in the east and a flux ratio two sigma low. When the closure phases may be
+wrong too, the process on file 1's has a median amplitude of 0.049 rad (0.033 to 0.069)
+and the one on file 2's 0.007 (0.002 to 0.021), and the companion comes back to within
+0.005 mas of the published place. The likelihood picks out the same closure phases as
+the fits by file do, without being told there are two files that disagree; that arm's
+ESS is 91, so read its digits loosely. A flexible likelihood on *some* of the data is
+not automatically the safer choice: it hands the answer to the data it still trusts. NN
+Del has no such conflict, and does not move.
 
 **The flexible rows mix slowly.** The Gaussian processes' amplitudes and length scales
 are barely constrained by 36 samples a file, and the chains wander in them. At an ESS
@@ -1328,48 +1329,47 @@ could therefore mean a wrong sign in the reader or swapped components. The 2008
 contest's file, whose truth is stated from the bright component to the faint
 one, tells the two apart, and the test suite scores it next to these.
 
-**What one shared width costs.** The paper gives the two stars two
-limb-darkened diameters, held fixed (0.228 and 0.159 mas for KW Hya; 0.115 and 0.084 for NN
-Del). ``Binary`` gives them one Gaussian width, also fixed: here the width whose
-visibility matches the flux-weighted mean square of two uniform discs of those
-diameters, 0.123 and 0.062 mas. (The weight is the paper's fitted flux ratio, so one of
-its results does enter; any weight from 0.05 to one moves the offset by 0.0002 mas at
-most.) With two widths, the published parameters score 0.607 per squared
-visibility and 1.664 per closure phase for KW Hya, as an independent script
-finds with the paper's discs; with one, 0.644 and 1.614. At the best fit the
-shared width moves KW Hya's companion by 0.001 mas, a twentieth of the
-tolerance, and its flux ratio from 0.459 to 0.461; NN Del's stars are too small
-for it to matter (0.0001 mas and 0.0004).
+**What one shared width costs.** The paper gives the two stars two limb-darkened
+diameters, held fixed (0.228 and 0.159 mas for KW Hya; 0.115 and 0.084 for NN Del).
+``Binary`` gives them one Gaussian width, also fixed: here the width whose visibility
+matches the flux-weighted mean square of two uniform discs of those diameters, 0.123 and
+0.062 mas. (The weight is the paper's fitted flux ratio, so one of its results does
+enter; any weight from 0.05 to one moves the offset by 0.0002 mas at most.) With two
+widths, the published parameters score 0.607 per squared visibility and 1.664 per
+closure phase for KW Hya, as an independent script finds with the paper's discs; with
+one, 0.644 and 1.614. At the best fit the shared width moves KW Hya's companion by 0.001
+mas, a twentieth of the tolerance, and its flux ratio from 0.459 to 0.461; NN Del's
+stars are too small for it to matter (0.0001 mas and 0.0004).
 
 **Two things to copy into a fit of your own.** First, *give a compact source its own
 even grid, and do not let it adopt the instruments'*. Both ways of not doing so fail
 without a warning. Every number here is the largest error in a squared visibility at the
 published position, against the closed form; the files' own errors are about 0.02.
 
-* *The adopted grid at the default* ``oversampling=1`` is far too coarse. The
-  baselines ask for pixels of about 1 mas, and these stars' Gaussians have a sigma of 0.05
-  and 0.03 mas, so the model falls between the pixels. The error is **0.99** for KW Hya
-  and **1.3e4** for NN Del, and KW Hya's chi-square at the published answer is 1205 per
-  squared visibility instead of 0.64. One file is enough for an error of 0.99 on
-  either star; NN Del's larger one takes both.
+* *The adopted grid at the default* ``oversampling=1`` is far too coarse. The baselines
+  ask for pixels of about 1 mas, and these stars' Gaussians have a sigma of 0.05 and
+  0.03 mas, so the model falls between the pixels. The error is **0.99** for KW Hya and
+  **1.3e4** for NN Del, and KW Hya's chi-square at the published answer is 1205 per
+  squared visibility instead of 0.64. One file is enough for an error of 0.99 on either
+  star; NN Del's larger one takes both.
 * *A finer* ``oversampling`` *cures one dataset and not several.* With pixels of about
-  1.3 sigma or finer, one dataset's error is 4e-4 or less. Files whose baselines differ ask for slightly
-  different steps, and the negotiated grid is the union of their requests, which is
-  unevenly spaced: with a star's four datasets the error is **3e-4 to 1.1e-2**, and it
-  does not fall steadily as ``oversampling`` rises. A fit still runs, with a
-  prediction wrong by up to half an error bar.
+  1.3 sigma or finer, one dataset's error is 4e-4 or less. Files whose baselines differ
+  ask for slightly different steps, and the negotiated grid is the union of their
+  requests, which is unevenly spaced: with a star's four datasets the error is **3e-4 to
+  1.1e-2**, and it does not fall steadily as ``oversampling`` rises. A fit still runs,
+  with a prediction wrong by up to half an error bar.
 
 Until ampere merges such requests into one even grid, fit several OIFITS files as
 ``study.build_problem`` does: build the model with ``Binary.on_field(...,
 adopt_grid=False)``, a field of at least twice the largest separation, and enough pixels
 that the step is at most 1.25 of the narrowest component's sigma (its ``component_fwhm``
 over 2.355). The error is then 2e-5 or less here. Check it by doubling the number of
-pixels: the predictions should not change. Second, *look for the companion before sampling*. The
-likelihood has a maximum at every fringe, and a chain started from the prior stays
-at the one it lands on. ``study.find_companion`` scores a grid of offsets first,
-as CANDID does, and the chains start at its best. Their R-hat then says that
-they agree about that maximum, not that there is no other: for that, the grid and
-the nested-sampling rows, which draw from the whole prior, are the evidence.
+pixels: the predictions should not change. Second, *look for the companion before
+sampling*. The likelihood has a maximum at every fringe, and a chain started from the
+prior stays at the one it lands on. ``study.find_companion`` scores a grid of offsets
+first, as CANDID does, and the chains start at its best. Their R-hat then says that they
+agree about that maximum, not that there is no other: for that, the grid and the
+nested-sampling rows, which draw from the whole prior, are the evidence.
 
 Three engines, as the item asked
 -----------------------------------
