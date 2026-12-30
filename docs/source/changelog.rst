@@ -233,8 +233,24 @@ Unreleased
   given covariance over a dataset's samples, full or block-diagonal, as its
   noise model on every backend, alone or added to a ``GaussianProcessNoise``
   with ``+``. ``family="student_t", n_realisations=N`` is for a covariance
-  estimated from a finite sample; beside independent errors that density is a
-  moment-matched approximation, and with a Gaussian process it is refused. See :doc:`sed_composition`.
+  estimated from a finite sample. See :doc:`sed_composition`.
+* **An estimated covariance beside other noise is now exact, and fits that used it
+  change.** ``FixedCovarianceNoise(matrix, family="student_t", n_realisations=N)``
+  can be added to a ``GaussianProcessNoise`` with ``+``, and beside the container's
+  uncertainties it no longer uses a moment-matched approximation: both are the
+  exact marginal likelihood, integrated numerically. Results of a run with
+  uncertainties *and* an estimated covariance move. Its log-likelihood changes by
+  under 0.6 for three samples and by up to several units for hundreds (7.4 was
+  the largest of 4320 cases, 48.5 in an independent check); a fitted model
+  amplitude moved by up to 0.3 of its uncertainty. Evidences from such runs
+  should be recomputed. Such an evaluation costs 3 to 20 times what it did on torch
+  and jax, and 20 to 50 times on the numpy path, still 0.1 to 2 ms. A covariance with nothing beside it is
+  unchanged. More than ``p + 4`` realisations are no longer required, only more than
+  ``p``. ``quadrature_tolerance`` sets how far the integral may move the
+  log-likelihood, in nats; ``quadrature_step`` sets its spacing directly, instead. What
+  was resolved is in the noise model's ``repr``, in its ``quadrature_spacing``,
+  ``quadrature_nodes`` and ``quadrature_bound``, and in the log. See
+  :ref:`estimated-covariance`.
 * **Spitzer IRS spectra from CASSIS.**
   :func:`~ampere.spectroscopy.read_cassis` reads a low-resolution
   ``cassis_yaaar_*.fits`` file into a ``Spectrum``, stitched or one module or

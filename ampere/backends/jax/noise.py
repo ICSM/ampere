@@ -70,6 +70,7 @@ from ampere.core.fixed_covariance import FixedCovarianceSolver as _CoreFixedCova
 
 from ._config import BACKEND, require_x64
 from ._device import DEVICE, device_flag, resolve_device
+from . import _mixture
 from .gp import DenseGP
 
 __all__ = [
@@ -487,7 +488,8 @@ class FixedCovarianceSolver(_CoreFixedCovarianceSolver):
 
     Everything that needs a factorisation happened in numpy when the solver was
     built, because none of it depends on a parameter; what is left is a matrix
-    product per block, traceable and differentiable in the residual.
+    product per block, and beside uncertainties a quadrature (**W8.28**),
+    traceable and differentiable in the residual.
     """
 
     DIFFERENTIABLE: ClassVar[bool] = True
@@ -513,6 +515,13 @@ class FixedCovarianceSolver(_CoreFixedCovarianceSolver):
         for term in self.terms:
             size = term.index.size
             block = residual[term.index]
+            if term.rule is not None:
+                z = jnp.asarray(term.whitener) @ block
+                total = total + term.log_normaliser
+                total = total + _mixture.diagonal_log_density(
+                    term.rule, jnp.asarray(term.eigenvalues), z
+                )
+                continue
             quadratic = jnp.sum((jnp.asarray(term.whitener) @ block) ** 2)
             if term.degrees is None:
                 columns = 1 if block.ndim == 1 else block.shape[1]
@@ -550,7 +559,7 @@ class FixedCovarianceNoise(_CoreFixedCovarianceNoise):
 
     Parameters
     ----------
-    matrix, family, n_realisations, order
+    matrix, family, n_realisations, quadrature_tolerance, quadrature_step, order
         As :class:`ampere.core.FixedCovarianceNoise`.
     device
         As :class:`IndependentNoise`.
@@ -568,11 +577,20 @@ class FixedCovarianceNoise(_CoreFixedCovarianceNoise):
         *,
         family: str = "gaussian",
         n_realisations: int | None = None,
+        quadrature_tolerance: float | None = None,
+        quadrature_step: float | None = None,
         order: Any = None,
         device: Any = DEVICE,
     ) -> None:
         require_x64(f"a jax {type(self).__name__}")
-        super().__init__(matrix, family=family, n_realisations=n_realisations, order=order)
+        super().__init__(
+            matrix,
+            family=family,
+            n_realisations=n_realisations,
+            quadrature_tolerance=quadrature_tolerance,
+            quadrature_step=quadrature_step,
+            order=order,
+        )
         resolved = resolve_device(device, f"a jax {type(self).__name__}")
         object.__setattr__(self, "_device", resolved)
         object.__setattr__(self, "DEVICE", device_flag(device, resolved))

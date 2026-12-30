@@ -82,8 +82,10 @@ from ampere.core import JointGaussianProcessNoise as _CoreJointGaussianProcessNo
 from ampere.core import IndependentNoise as _CoreIndependentNoise
 from ampere.core import DTYPE, FunctionSamples, GPSolver, Kernel, LikelihoodError, NoiseModel
 from ampere.core.fixed_covariance import FixedCovarianceSolver as _CoreFixedCovarianceSolver
+from ampere.core.fixed_covariance import single_precision_refused
 
 from ._config import BACKEND, DEFAULT_DEVICE, DEFAULT_DTYPE, as_tensor, place, to_numpy
+from . import _mixture
 from .gp import DenseGP
 
 __all__ = [
@@ -510,7 +512,8 @@ class FixedCovarianceSolver(_CoreFixedCovarianceSolver):
 
     Everything that needs a factorisation happened in numpy when the solver was
     built, because none of it depends on a parameter; what is left is a matrix
-    product per block, differentiable in the residual.
+    product per block, and beside uncertainties a quadrature (**W8.28**),
+    differentiable in the residual.
     """
 
     DIFFERENTIABLE: ClassVar[bool] = True
@@ -537,6 +540,15 @@ class FixedCovarianceSolver(_CoreFixedCovarianceSolver):
         for term in self.terms:
             size = term.index.size
             block = residual[torch.as_tensor(term.index, device=residual.device)]
+            if term.rule is not None:
+                if residual.dtype != torch.float64:
+                    raise single_precision_refused(f"a torch problem in {residual.dtype}")
+                z = as_tensor(term.whitener, **where) @ block
+                total = total + term.log_normaliser
+                total = total + _mixture.diagonal_log_density(
+                    term.rule, as_tensor(term.eigenvalues, **where), z
+                )
+                continue
             quadratic = ((as_tensor(term.whitener, **where) @ block) ** 2).sum()
             if term.degrees is None:
                 columns = 1 if block.ndim == 1 else block.shape[1]
@@ -578,7 +590,7 @@ class FixedCovarianceNoise(_CoreFixedCovarianceNoise):
 
     Parameters
     ----------
-    matrix, family, n_realisations, order
+    matrix, family, n_realisations, quadrature_tolerance, quadrature_step, order
         As :class:`ampere.core.FixedCovarianceNoise`.
     dtype, device
         As :class:`IndependentNoise`.
@@ -597,12 +609,30 @@ class FixedCovarianceNoise(_CoreFixedCovarianceNoise):
         *,
         family: str = "gaussian",
         n_realisations: int | None = None,
+        quadrature_tolerance: float | None = None,
+        quadrature_step: float | None = None,
         order: Any = None,
         dtype: torch.dtype = DEFAULT_DTYPE,
         device: torch.device = DEFAULT_DEVICE,
     ) -> None:
-        super().__init__(matrix, family=family, n_realisations=n_realisations, order=order)
+        super().__init__(
+            matrix,
+            family=family,
+            n_realisations=n_realisations,
+            quadrature_tolerance=quadrature_tolerance,
+            quadrature_step=quadrature_step,
+            order=order,
+        )
         place(self, dtype, device)
+
+    def solver_for(
+        self, observed: FunctionSamples, retain: np.ndarray
+    ) -> _CoreFixedCovarianceSolver:
+        """As the core's; an estimated matrix beside uncertainties needs float64."""
+        solver = super().solver_for(observed, retain)
+        if self.dtype != torch.float64 and any(term.rule is not None for term in solver.terms):
+            raise single_precision_refused(f"a FixedCovarianceNoise in {self.dtype}")
+        return solver
 
 
 # ---------------------------------------------------------------------------
