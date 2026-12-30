@@ -226,7 +226,13 @@ def test_an_exact_group_is_not_marked() -> None:
 
 def recorded(problem: FittingProblem) -> str:
     """One digest of every attribute a run carries, the installed versions apart."""
-    attrs = provenance_attrs(problem)
+    attrs = dict(provenance_attrs(problem))
+    # W8.37 records a group's solver under the group's own label, in the one
+    # attribute nothing hashes. Taken out, the rest stands as it did before.
+    configs = json.loads(attrs["ampere_solver_config"])
+    for group in problem.datasets.joint:
+        configs.pop(group, None)
+    attrs["ampere_solver_config"] = canonical_json(configs)
     skipped = ("ampere_library_versions", "ampere_joint_noise")
     return hash_of({key: value for key, value in attrs.items() if key not in skipped})
 
