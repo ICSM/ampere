@@ -131,7 +131,7 @@ not be used here, and PIONIER products added to ESO's archive since September
 **Verifying.** `sha256sum tests/data/pionier_*.fits` must print the checksums
 above; the tests check them too. **A fresh download never matches**: ESO writes
 the time of the download into the last `COMMENT` card of the primary header
-(`processed by hotfly version 2.0 on …`), so every copy has its own checksum.
+(`processed by hotfly version 2.0 on …`, or `2.1` in `pionier_nn_del_2.fits`), so every copy has its own checksum.
 To compare one with these, compare the tables, not the bytes. No test downloads
 them.
 

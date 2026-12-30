@@ -8,12 +8,13 @@ east" in a sentence; it follows from the error ellipse's position angle, "measur
 from north through east", which its equations pair with ``Delta alpha`` through the
 sine, and the closure phases confirm it. The flux ratio ``f`` is the secondary's
 flux over the primary's, in per cent. The offsets were fitted by CANDID to the
-squared visibilities and the closure phases together, with the two uniform-disc
-diameters held fixed; the errors come from bootstrapping, with 0.35 per cent
+squared visibilities and the closure phases together, with the two stars'
+limb-darkened diameters held fixed; the errors come from bootstrapping, with 0.35 per cent
 "quadratically added" for PIONIER's wavelength calibration. **The printed axes
-cannot all contain that term**: 0.35 per cent of KW Hya's 1.381 mas separation is
-0.0048 mas, more than the printed 0.003, which is one reason the comparison here
-uses a tolerance in mas and not a number of the paper's sigmas.
+cannot all contain that term**: 0.35 per cent of the separation is 0.0048 mas for KW
+Hya, whose printed axes are 0.008 and 0.003, and 0.016 mas for NN Del, whose axes are
+0.008 and 0.017. One axis of each is too small, which is one reason the comparison
+here uses a tolerance in mas and not a number of the paper's sigmas.
 
 :class:`~ampere.backends.reference.Binary` uses the same conventions: its
 position angle is east of north, from the component it calls the primary to the
@@ -53,7 +54,8 @@ class Star:
     #: Secondary flux over primary flux, and its uncertainty.
     flux_ratio: float
     flux_ratio_error: float
-    #: The uniform-disc diameters the paper holds fixed, mas: primary, secondary.
+    #: The limb-darkened diameters the paper holds fixed, mas: primary, secondary. Used
+    #: here as uniform discs' (``study.equivalent_width``).
     diameters: tuple[float, float]
 
     @property
