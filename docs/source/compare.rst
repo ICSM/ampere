@@ -669,15 +669,22 @@ points double it, and make the bridge two to three times more precise. The bridg
 takes seconds, and the flow the better part of a minute, before the cost of your own
 model. So:
 
-* **Where the model is affordable, use the bridge**, with more ``proposal_draws`` if
-  its error is too large for your question.
-* **Where it is not, or can no longer be run**, the flow reaches a comparable
-  precision, and in two dimensions with two modes a better one, provided the chains
-  are long and have mixed.
-* **Where the chains are poor**, run them for longer. Neither method mends them, and
-  the flow can fail by far more than it states.
+* **Where you know the chains have mixed, use the flow.** It costs no model
+  evaluations, and with two modes it was the more precise of the two here.
+* **Where you are in doubt and the model is affordable, compare as many diagnostics
+  as you can**: R-hat and the effective sample size over all the chains, the
+  containment share above, and the bridge beside the flow.
+* **Where the two disagree**, the likeliest cause is chains that have not mixed.
+  Neither method mends them: run longer chains, or more of them, or take another
+  approach, a nested engine for one.
 
-If the two disagree, believe neither until a nested engine has settled it.
+The flow's worst case here was caught by the ordinary diagnostics. In the run where
+every walker of the inference half sat in one mode, the flow stated an error of 0.002
+and was wrong by 0.16; the bridge, on the same draws, was wrong by 0.13 and stated
+0.06. Over all 32 walkers R-hat was 1.23 and the bulk effective sample size 99, both
+outside this package's thresholds, although the autocorrelation time, 29 steps of
+20,000, looked harmless, and the inference half taken alone had an R-hat of 1.00.
+Look at the diagnostics over every chain before trusting either number.
 
 Three estimators on one problem
 -------------------------------
