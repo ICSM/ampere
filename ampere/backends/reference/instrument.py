@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Sequence
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import astropy.constants as const
 import astropy.units as u
@@ -393,11 +393,15 @@ class LSFConvolution(_Step):
             return None
         return float(self.buffers["fwhm"].value)
 
+    def _fixed_width(self) -> float:
+        """:meth:`width` where :meth:`power` is ``None``: exactly one of the two is declared."""
+        return float(cast("float", self.width()))
+
     def sigma(self, wavelength: Any) -> np.ndarray:
         """Kernel standard deviation, micron, at each of *wavelength*."""
         grid = np.asarray(wavelength, dtype=DTYPE)
         power = self.power()
-        width = grid / power if power is not None else np.full(grid.shape, float(self.width()))
+        width = grid / power if power is not None else np.full(grid.shape, self._fixed_width())
         return width / self.FWHM_PER_SIGMA
 
     def configure_from(self, downstream: Sequence[Transformation]) -> None:
@@ -461,7 +465,7 @@ class LSFConvolution(_Step):
                 "spectral_axis",
                 unit=COORDINATE_UNIT,
                 intervals=(max(low - pad_low, 0.0), high + pad_high),
-                max_step=float(self.width()) / _LSF_OVERSAMPLING,
+                max_step=self._fixed_width() / _LSF_OVERSAMPLING,
             ),
         )
 
@@ -487,7 +491,9 @@ class LSFConvolution(_Step):
         if self._influence_operator is not None and source is self._influence_source:
             return self._influence_operator
         grid = np.asarray(source, dtype=DTYPE)
-        if self._influence_operator is not None and np.array_equal(grid, self._influence_grid):
+        if self._influence_operator is not None and np.array_equal(
+            grid, cast("np.ndarray", self._influence_grid)
+        ):
             self._influence_source = source  # next call on *this* object is now the fast path
             return self._influence_operator
         sigma = self.sigma(grid)
@@ -776,10 +782,12 @@ CONTINUA: tuple[str, ...] = ("none", "linear")
 LINE_INPUT_UNIT = u.Jy
 LINE_FLUX_UNIT = u.W / u.m**2
 
+_C = const.c  # pyrefly: ignore[missing-attribute] -- astropy.constants is filled at import
+
 #: ``c`` in micron per second, times the jansky in W m⁻² Hz⁻¹: the factor that
 #: turns a Jy sample times a micron quadrature weight divided by a squared micron
 #: wavelength into W m⁻² (``dnu = c dlambda / lambda**2``).
-_JY_HZ_PER_MICRON = float((1.0 * u.Jy * const.c / u.micron).to_value(LINE_FLUX_UNIT))
+_JY_HZ_PER_MICRON = float((1.0 * u.Jy * _C / u.micron).to_value(LINE_FLUX_UNIT))
 
 
 class LineIntegration(_Step):
@@ -897,7 +905,7 @@ class LineIntegration(_Step):
             )
         windows = _window_half_widths(window, window_unit, len(names))
         if window_unit == "km/s":
-            half = rest * windows / float(const.c.to_value(u.km / u.s))
+            half = rest * windows / float(_C.to_value(u.km / u.s))
         else:
             half = windows.copy()
         if not bool(np.all(half < rest)):

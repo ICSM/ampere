@@ -24,7 +24,7 @@ import os
 import warnings
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import astropy.units as u
 import numpy as np
@@ -320,7 +320,7 @@ def _read(
     target_ids = {i for i in present if targets[i] == source_name}
 
     stations = _station_names(tables, array)
-    revisions = sorted({int(h.header.get("OI_REVN", 1)) for h in data})
+    revisions = sorted({int(cast("int", h.header.get("OI_REVN", 1))) for h in data})
     context = _Context(
         file=file,
         waves=waves,
@@ -377,8 +377,9 @@ def _station_names(tables: Sequence[fits.BinTableHDU], array: str | None) -> dic
 
 
 def _column_unit(hdu: fits.BinTableHDU, name: str) -> u.UnitBase | None:
-    position = hdu.columns.names.index(name)
-    unit = hdu.columns[position].unit
+    columns: Any = hdu.columns
+    position = columns.names.index(name)
+    unit = columns[position].unit
     if not unit or not str(unit).strip():
         return None
     try:
@@ -389,7 +390,8 @@ def _column_unit(hdu: fits.BinTableHDU, name: str) -> u.UnitBase | None:
 
 def _column(hdu: fits.BinTableHDU, name: str, unit: u.UnitBase | None = None) -> np.ndarray:
     """A column as float64, converted to *unit* from its ``TUNIT`` when it declares one."""
-    if name not in hdu.columns.names:
+    columns: Any = hdu.columns
+    if name not in columns.names:
         raise OIFITSError(f"read_oifits: the {hdu.name} table has no {name} column.")
     values = np.asarray(hdu.data[name], dtype=np.float64)
     declared = _column_unit(hdu, name)

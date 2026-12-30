@@ -37,7 +37,7 @@ import zlib
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 import astropy.units as u
 import numpy as np
@@ -654,7 +654,7 @@ def _read_npz(file: Path) -> _Table:
             f"read_uvtable: {file.name} has no array for {', '.join(missing)} (it has "
             f"{sorted(present)}). The form is u, v, V (or Re and Im) and weights."
         )
-    n = np.atleast_1d(wanted["u"]).size
+    n = np.atleast_1d(cast("np.ndarray", wanted["u"])).size
     if n == 0:
         raise UVTableError(f"read_uvtable: {file.name} holds no data rows (its u is empty).")
     for name, value in wanted.items():
@@ -1301,12 +1301,17 @@ def _container(
 # ---------------------------------------------------------------------------
 
 
+def _number(header: fits.Header, card: str, default: float) -> float:
+    """*card* as a float; a checker cannot see that a header's ``get`` honours its default."""
+    return float(cast("float", header.get(card, default)))
+
+
 def _axis_values(header: fits.Header, number: int) -> np.ndarray:
     """The world coordinates of FITS axis *number*."""
     pixels = np.arange(header[f"NAXIS{number}"]) + 1.0
-    crval = float(header.get(f"CRVAL{number}", 0.0))
-    crpix = float(header.get(f"CRPIX{number}", 1.0))
-    cdelt = float(header.get(f"CDELT{number}", 1.0))
+    crval = _number(header, f"CRVAL{number}", 0.0)
+    crpix = _number(header, f"CRPIX{number}", 1.0)
+    cdelt = _number(header, f"CDELT{number}", 1.0)
     return crval + (pixels - crpix) * cdelt
 
 
@@ -1383,13 +1388,13 @@ def _read_uvfits(
 ) -> VisibilitySet:
     with _open_uvfits(file) as hdus:
         primary = hdus[0]
-        if not isinstance(primary, fits.GroupsHDU) or primary.header.get("GCOUNT", 0) < 1:
+        if not isinstance(primary, fits.GroupsHDU) or _number(primary.header, "GCOUNT", 0) < 1:
             raise UVTableError(
                 f"read_uvtable: {file.name} is a FITS file but not a random-groups UVFITS file. "
                 f"FITS-IDI and image files are not read; OIFITS is read_oifits'."
             )
         header = primary.header
-        data = primary.data
+        data: Any = primary.data
 
         cube = np.asarray(data.data, dtype=np.float64)
         n_axes = int(header["NAXIS"])
@@ -1440,9 +1445,9 @@ def _read_uvfits(
                 f"in CASA and export one per file."
             )
         axis = dims["FREQ"][0]
-        pixels = np.arange(n_freq) + 1.0 - float(header.get(f"CRPIX{axis}", 1.0))
+        pixels = np.arange(n_freq) + 1.0 - _number(header, f"CRPIX{axis}", 1.0)
         to_hertz = _to_hertz(file, f"frequency axis (CUNIT{axis})", header.get(f"CUNIT{axis}"))
-        cdelt = float(header.get(f"CDELT{axis}", 1.0)) * to_hertz
+        cdelt = _number(header, f"CDELT{axis}", 1.0) * to_hertz
         offsets, widths = _if_setup(
             file,
             hdus,
@@ -1454,7 +1459,7 @@ def _read_uvfits(
             telescope=str(header.get("TELESCOP", "")).strip(),
         )
         channel_freqs = (
-            float(header.get(f"CRVAL{axis}", 0.0)) * to_hertz
+            _number(header, f"CRVAL{axis}", 0.0) * to_hertz
             + offsets[:, np.newaxis]
             + pixels[np.newaxis, :] * widths[:, np.newaxis]
         ).reshape(-1)

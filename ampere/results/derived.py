@@ -84,7 +84,7 @@ from __future__ import annotations
 import json
 import warnings
 from collections.abc import Collection, Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -95,7 +95,11 @@ from ampere.core.dataset import (
     sample_coordinates,
 )
 from ampere.core.exceptions import DatasetError, LikelihoodError, ResultsError
-from ampere.core.likelihood import GaussianProcessNoise, Marginalisation
+from ampere.core.likelihood import (
+    GaussianProcessNoise,
+    JointGaussianProcessNoise,
+    Marginalisation,
+)
 from ampere.core.results_schema import FunctionSamples, format_axis_label
 
 from . import _plotting as _p
@@ -479,6 +483,7 @@ def add_posterior_predictive(
                 variables[label][chain, draw] = replicate
     for label in labels:
         if complex_valued[label]:
+            assert component is not None  # _resolve_complex refused None above
             variables[label] = _component_of(variables[label], component)
     variables = _rename_for_component(variables, labels, complex_valued, component)
     dims, coords = _observed_axes(problem, labels)
@@ -626,6 +631,7 @@ def add_residuals(
                 )
     for label in labels:
         if complex_valued[label]:
+            assert component is not None  # _resolve_complex refused None above
             variables[label] = _component_of(variables[label], component)
     variables = _rename_for_component(variables, labels, complex_valued, component)
     dims, coords = _observed_axes(problem, labels)
@@ -801,6 +807,7 @@ def add_predictions(
         )
     for label in labels:
         if complex_valued[label]:
+            assert component is not None  # _resolve_complex refused None above
             variables[label] = _component_of(variables[label], component)
     variables = _rename_for_component(variables, labels, complex_valued, component)
     dims, coords = _observed_axes(problem, labels)
@@ -1118,6 +1125,7 @@ def gp_localisation(
                 ).reshape(size[label])
     for label in labels:
         if complex_valued[label]:
+            assert component is not None  # _resolve_complex refused None above
             variables[f"{label}_mean"] = _component_of(variables[f"{label}_mean"], component)
     variables = _rename_roles_for_component(variables, labels, complex_valued, component)
     extra_attrs: dict[str, str] = {}
@@ -1352,7 +1360,7 @@ def _joint_pointwise_of(
     that there are exactly ``T`` of each and they share one grid, so the group
     needs no coordinate axis of its own.
     """
-    noise = problem.datasets.joint[group]
+    noise = cast("JointGaussianProcessNoise", problem.datasets.joint[group])
     members = noise.datasets
     first = problem.datasets[members[0]]
     values = dict(routed.get(group, {}))

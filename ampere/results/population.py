@@ -182,7 +182,7 @@ import json
 import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, cast, runtime_checkable
 
 import numpy as np
 
@@ -906,8 +906,9 @@ def fit_population(
     sampler.run_mcmc(initial, int(steps), progress=False)
 
     # emcee stores (step, walker, dim); ArviZ wants (chain, draw, dim).
-    chain = np.swapaxes(sampler.get_chain(discard=int(burn_in), thin=int(thin)), 0, 1)
-    log_prob = np.swapaxes(sampler.get_log_prob(discard=int(burn_in), thin=int(thin)), 0, 1)
+    kept = {"discard": int(burn_in), "thin": int(thin)}
+    chain = np.swapaxes(cast("np.ndarray", sampler.get_chain(**kept)), 0, 1)
+    log_prob = np.swapaxes(cast("np.ndarray", sampler.get_log_prob(**kept)), 0, 1)
 
     alpha_mean = chain.reshape(-1, n_hyper).mean(axis=0)
     ess = effective_sample_sizes(prepared, model, alpha_mean)

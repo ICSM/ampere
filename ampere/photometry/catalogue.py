@@ -511,6 +511,7 @@ def _fluxes(table: Table, origin: str, column: str | None, unit: Any) -> np.ndar
             f"unit={str(unit)!r} was given; unit= is only for columns that declare none."
         )
     chosen = given if declared is None else declared
+    assert chosen is not None  # the first refusal above
     # astropy converts mag(AB) or dex(Jy) to Jy, but not by a factor: refuse them first.
     if isinstance(chosen, FunctionUnitBase) or not chosen.is_equivalent(FLUX_UNIT):
         raise PhotometryError(

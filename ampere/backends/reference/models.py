@@ -57,9 +57,9 @@ FLUX_UNIT = u.Jy
 # (DEVELOPMENT_PLAN.md §7: units are converted at composition time, never per
 # evaluation). 2h/c^2 carries J s^3 m^-2, so multiplying it by nu^3 in Hz gives
 # J s^-1 m^-2 Hz^-1 sr^-1 -- the SI spectral radiance B_nu.
-_TWO_H_OVER_C2 = float((2.0 * const.h / const.c**2).to_value(u.J * u.s**3 / u.m**2))
-_H_OVER_K = float((const.h / const.k_B).to_value(u.s * u.K))
-_C_MICRON_HZ = float(const.c.to_value(u.micron * u.Hz))
+_TWO_H_OVER_C2 = float((2.0 * const.h / const.c**2).to_value(u.J * u.s**3 / u.m**2))  # pyrefly: ignore[missing-attribute] -- astropy.constants is filled at import
+_H_OVER_K = float((const.h / const.k_B).to_value(u.s * u.K))  # pyrefly: ignore[missing-attribute] -- astropy.constants is filled at import
+_C_MICRON_HZ = float(const.c.to_value(u.micron * u.Hz))  # pyrefly: ignore[missing-attribute] -- astropy.constants is filled at import
 #: 1 Jy in SI (W m^-2 Hz^-1).
 _JY = 1.0e-26
 

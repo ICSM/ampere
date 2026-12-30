@@ -879,7 +879,7 @@ def _built(
     layout: EncodingLayout | None = None,
 ) -> _Embedding:
     """One of the four shipped nets, with its hyperparameters translated."""
-    from sbi.neural_nets import embedding_nets  # pyrefly: ignore[missing-import]
+    from sbi.neural_nets import embedding_nets  # pyrefly: ignore[missing-import] -- optional extra
 
     table = {
         "CNN": _CNN_KEYS,
@@ -2274,7 +2274,7 @@ class SBIEngine(Engine):
             # dict (sbi 0.27.0, W5.32 (b)): the same values, translated into
             # the dataclass build_posterior now wants; sbi 0.25 deprecated the
             # dict and 0.27.0 (the locked version) raises a FutureWarning for it.
-            from sbi.inference.posteriors.posterior_parameters import (  # pyrefly: ignore[missing-import]
+            from sbi.inference.posteriors.posterior_parameters import (  # pyrefly: ignore[missing-import] -- optional extra
                 MCMCPosteriorParameters,
             )
 
@@ -2624,7 +2624,7 @@ class SBIEngine(Engine):
         if embedding.module is None:
             return architecture, architecture
         builder_name, keyword = _BUILDERS[self.method]
-        from sbi import neural_nets  # pyrefly: ignore[missing-import]
+        from sbi import neural_nets  # pyrefly: ignore[missing-import] -- optional extra
 
         builder = getattr(neural_nets, builder_name)
         options: dict[str, Any] = {keyword: embedding.module}
@@ -2745,7 +2745,7 @@ class SBIEngine(Engine):
         if self.sample_with == "mcmc":
             # posterior_parameters= rather than the deprecated mcmc_parameters=
             # dict (sbi 0.27.0, W5.32 (b)) -- see calibrate()'s own note above.
-            from sbi.inference.posteriors.posterior_parameters import (  # pyrefly: ignore[missing-import]
+            from sbi.inference.posteriors.posterior_parameters import (  # pyrefly: ignore[missing-import] -- optional extra
                 MCMCPosteriorParameters,
             )
 
@@ -3323,9 +3323,9 @@ def _require_sbi() -> tuple[Any, Any]:
     extra whichever of the two is missing.
     """
     try:
-        import sbi  # pyrefly: ignore[missing-import]
-        import sbi.inference  # pyrefly: ignore[missing-import]
-        import torch  # pyrefly: ignore[missing-import]
+        import sbi  # pyrefly: ignore[missing-import] -- optional extra
+        import sbi.inference  # pyrefly: ignore[missing-import] -- optional extra
+        import torch  # pyrefly: ignore[missing-import] -- optional extra
     except ImportError as error:
         missing = getattr(error, "name", None) or "sbi"
         raise OptionalDependencyError(

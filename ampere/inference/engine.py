@@ -120,7 +120,7 @@ import os
 import random
 import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import numpy as np
 
@@ -1107,7 +1107,8 @@ class Engine(abc.ABC):
             attrs["failure_summary"] = summary
         if registered_lowerings is None and self._cache.realisation is not None:
             provenance = getattr(self._cache.realisation, "lowering_provenance", None)
-            registered_lowerings = provenance() if callable(provenance) else None
+            if callable(provenance):
+                registered_lowerings = cast("Sequence[Mapping[str, Any]] | None", provenance())
         tree = emit(
             self.problem,
             array,
@@ -1233,11 +1234,11 @@ def _warn_approximate_jacobian(engine: str, problem: FittingProblem) -> None:
 def _native_point(problem: FittingProblem, point: np.ndarray) -> Any:
     """*point* as the array that a run on *problem*'s backend passes to a density."""
     if problem.backend == "torch":
-        import torch  # pyrefly: ignore[missing-import]
+        import torch  # pyrefly: ignore[missing-import] -- optional extra
 
         return torch.as_tensor(point, dtype=torch.float64)
     if problem.backend == "jax":
-        import jax  # pyrefly: ignore[missing-import]
+        import jax  # pyrefly: ignore[missing-import] -- optional extra
 
         return jax.numpy.asarray(point)
     return point

@@ -110,7 +110,7 @@ def from_specutils(spectrum: Any, *, require_uncertainty: bool = False) -> Spect
         finite wavelength or none left unmasked.
     """
     try:
-        import specutils  # pyrefly: ignore[missing-import]
+        import specutils  # pyrefly: ignore[missing-import] -- optional extra
     except ImportError as error:
         raise OptionalDependencyError(
             "specutils",
@@ -126,7 +126,7 @@ def from_specutils(spectrum: Any, *, require_uncertainty: bool = False) -> Spect
             f"of its spectra at a time."
         )
     # Asked of ``spectrum.unit``: ``spectrum.flux`` itself fails on a logarithmic one.
-    unit = spectrum.unit
+    unit: Any = spectrum.unit
     if isinstance(unit, u.FunctionUnitBase) or any(
         base in (u.mag, u.dex, u.dB) for base in unit.bases
     ):

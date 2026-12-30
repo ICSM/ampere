@@ -37,7 +37,7 @@ import warnings
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import astropy.units as u
 import numpy as np
@@ -282,7 +282,7 @@ class Filter:
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Filter) and self.to_dict() == other.to_dict()
 
-    __hash__ = None  # type: ignore[assignment]
+    __hash__ = None
 
     def __repr__(self) -> str:
         return f"<{type(self).__name__} {self.name!r} detector={self.detector!r}>"
@@ -381,7 +381,7 @@ class TabulatedFilter(Filter):
             return float(np.trapezoid(np.interp(x, grid, curve), x))
 
         self._check_cover(wanted, np.array([[grid[0], grid[-1]]]), area)
-        return np.interp(wanted, grid, curve, left=0.0, right=0.0)
+        return cast("np.ndarray", np.interp(wanted, grid, curve, left=0.0, right=0.0))
 
     @property
     def pivot(self) -> float:
@@ -871,7 +871,7 @@ class FilterLibrary:
     def __eq__(self, other: object) -> bool:
         return isinstance(other, FilterLibrary) and self._filters == other._filters
 
-    __hash__ = None  # type: ignore[assignment]
+    __hash__ = None
 
     def __repr__(self) -> str:
         return f"<FilterLibrary of {len(self)} filters, cache={str(self.cache)!r}>"

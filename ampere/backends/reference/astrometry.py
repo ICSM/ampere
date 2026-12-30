@@ -181,7 +181,7 @@ class EpochSample(_Step):
         """
         return (AxisRequirement("time", unit=TIME_UNIT, points=self._data("epochs")),)
 
-    def apply(self, samples: TimeSeries, values: Any) -> TimeSeries:
+    def apply(self, samples: Any, values: Any) -> TimeSeries:
         return samples
 
 

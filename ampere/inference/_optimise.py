@@ -91,7 +91,7 @@ import math
 import os
 import warnings
 from collections.abc import Callable, Mapping
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 import numpy as np
 
@@ -245,7 +245,7 @@ def constrained_objective(problem: FittingProblem) -> Callable[[np.ndarray], flo
 # ---------------------------------------------------------------------------
 
 
-def _bounds_of(bijection: Any) -> tuple[float | None, float | None] | None:
+def _bounds_of(bijection: Any) -> tuple[float, float | None] | None:
     """``(lower, upper)`` of a ``Logit`` box or ``(lower, None)`` of a ``Log`` floor.
 
     ``None`` for the identity and for any bijection whose bounds are not known
@@ -366,7 +366,9 @@ class _Coordinates:
         self.reflect = bool(reflect)
         self.kinds: list[str] = [UNCONSTRAINED] * size
         self.bounds: list[tuple[float | None, float | None]] = [(None, None)] * size
-        self._pieces: list[tuple[slice, Any, float, np.ndarray, bool, bool, float, float]] = []
+        self._pieces: list[
+            tuple[slice, Any, float, np.ndarray, np.ndarray | None, bool, float, float]
+        ] = []
         for where, bijection, lower, boxed, scale in _bounded_entries(problem):
             low, high = _BOUND_MARGIN, (1.0 - _BOUND_MARGIN) if boxed else math.inf
             log_width = _log_width(lower, scale) if boxed else None
@@ -1196,7 +1198,7 @@ def _torch_fit(
     The fallback is :func:`_quasi_newton_then_adam`'s: Adam from the best
     finite point L-BFGS reached (or the start), then L-BFGS again to polish.
     """
-    import torch  # pyrefly: ignore[missing-import]
+    import torch  # pyrefly: ignore[missing-import] -- optional extra
 
     calls = 0
 
@@ -1309,7 +1311,7 @@ def _quasi_newton_then_adam(
 
 
 def _torch_hessian(realised: Any, mode: np.ndarray) -> np.ndarray:
-    import torch  # pyrefly: ignore[missing-import]
+    import torch  # pyrefly: ignore[missing-import] -- optional extra
 
     point = torch.tensor(np.asarray(mode, dtype=float), dtype=torch.float64)
     hessian = torch.autograd.functional.hessian(realised.log_prob_unconstrained, point)
@@ -1318,7 +1320,7 @@ def _torch_hessian(realised: Any, mode: np.ndarray) -> np.ndarray:
 
 def _torch_gradient(realised: Any) -> Callable[[np.ndarray], np.ndarray]:
     """The realised density's reverse-mode gradient, numpy in and out."""
-    import torch  # pyrefly: ignore[missing-import]
+    import torch  # pyrefly: ignore[missing-import] -- optional extra
 
     def gradient(u: np.ndarray) -> np.ndarray:
         point = torch.tensor(u, dtype=torch.float64, requires_grad=True)
@@ -1336,8 +1338,8 @@ def _jax_objective(problem: FittingProblem, realised: Any) -> Callable[[Any], An
     tangent is ``∇J · t`` — linear in ``t``, so reverse mode can transpose it
     and ``jax.value_and_grad`` sees the exact gradient.
     """
-    import jax  # pyrefly: ignore[missing-import]
-    import jax.numpy as jnp  # pyrefly: ignore[missing-import]
+    import jax  # pyrefly: ignore[missing-import] -- optional extra
+    import jax.numpy as jnp  # pyrefly: ignore[missing-import] -- optional extra
 
     def value(u: Any) -> np.ndarray:
         return np.asarray(jacobian_term(problem, np.asarray(u, dtype=float)), dtype=np.float64)
@@ -1369,10 +1371,10 @@ def _jax_fit(
 
     The strategy is :func:`_quasi_newton_then_adam`'s, as on torch.
     """
-    import jax  # pyrefly: ignore[missing-import]
-    import jax.numpy as jnp  # pyrefly: ignore[missing-import]
-    import optax  # pyrefly: ignore[missing-import]
-    from jax.scipy.optimize import minimize  # pyrefly: ignore[missing-import]
+    import jax  # pyrefly: ignore[missing-import] -- optional extra
+    import jax.numpy as jnp  # pyrefly: ignore[missing-import] -- optional extra
+    import optax  # pyrefly: ignore[missing-import] -- optional extra
+    from jax.scipy.optimize import minimize  # pyrefly: ignore[missing-import] -- optional extra
 
     negative = _jax_objective(problem, realised)
     value_and_grad = jax.jit(jax.value_and_grad(negative))
@@ -1421,8 +1423,8 @@ def _jax_fit(
 
 
 def _jax_hessian(realised: Any, mode: np.ndarray) -> np.ndarray:
-    import jax  # pyrefly: ignore[missing-import]
-    import jax.numpy as jnp  # pyrefly: ignore[missing-import]
+    import jax  # pyrefly: ignore[missing-import] -- optional extra
+    import jax.numpy as jnp  # pyrefly: ignore[missing-import] -- optional extra
 
     point = jnp.asarray(np.asarray(mode, dtype=float), dtype=jnp.float64)
     try:
@@ -1438,8 +1440,8 @@ def _jax_hessian(realised: Any, mode: np.ndarray) -> np.ndarray:
 
 def _jax_gradient(realised: Any) -> Callable[[np.ndarray], np.ndarray]:
     """The realised density's reverse-mode gradient, compiled once, numpy in and out."""
-    import jax  # pyrefly: ignore[missing-import]
-    import jax.numpy as jnp  # pyrefly: ignore[missing-import]
+    import jax  # pyrefly: ignore[missing-import] -- optional extra
+    import jax.numpy as jnp  # pyrefly: ignore[missing-import] -- optional extra
 
     slope = jax.jit(jax.grad(realised.log_prob_unconstrained))
     return lambda u: np.asarray(slope(jnp.asarray(u, dtype=jnp.float64)), dtype=float)
@@ -1663,7 +1665,8 @@ def _roots(function: Callable[[float], float], low: float, high: float) -> list[
     for i in range(grid.size - 1):
         a, b = values[i], values[i + 1]
         if np.isfinite(a) and np.isfinite(b) and a < 0.0 <= b:
-            found.append(float(brentq(function, grid[i], grid[i + 1], xtol=1e-12)))
+            root = cast("float", brentq(function, grid[i], grid[i + 1], xtol=1e-12))
+            found.append(float(root))
     return found
 
 

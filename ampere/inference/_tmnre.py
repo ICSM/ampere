@@ -627,7 +627,7 @@ def restricted_prior_class(base: Any) -> Any:
     said for a ratio-based method anyway.
     """
 
-    class QuietRestrictedPrior(base):  # type: ignore[misc, valid-type]
+    class QuietRestrictedPrior(base):
         """A :class:`~sbi.utils.RestrictedPrior` that is quiet and unnormalised."""
 
         def sample(self, sample_shape: Any = None, **options: Any) -> Any:
@@ -652,7 +652,7 @@ def restricted_prior_class(base: Any) -> Any:
 
 def rebuild_restricted_prior(prior: Any, accept_reject_fn: Any, device: str) -> Any:
     """Unpickle hook for :func:`restricted_prior_class`'s lazily-built subclass."""
-    import sbi.utils  # pyrefly: ignore[missing-import]
+    import sbi.utils  # pyrefly: ignore[missing-import] -- optional extra
 
     return restricted_prior_class(sbi.utils.RestrictedPrior)(
         prior, accept_reject_fn, sample_with="rejection", device=device

@@ -86,7 +86,7 @@ import json
 import warnings
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -339,8 +339,11 @@ def _check_slot(slot: _Slot, container: FunctionSamples, index: int) -> None:
 #: the form a budget larger than memory arrives in.
 Budget = Iterable[Simulation] | SimulationBatch | Iterable[SimulationBatch]
 
+#: One chunk of a budget, as :func:`_chunks_of` yields it.
+_Chunk = Sequence[Simulation] | SimulationBatch
 
-def _chunks_of(simulations: Budget) -> Iterator[Sequence[Simulation]]:
+
+def _chunks_of(simulations: Budget) -> Iterator[_Chunk]:
     """Normalise a budget into chunks, holding one chunk at a time.
 
     Three shapes reach the writers and all three mean the same thing —
@@ -372,7 +375,7 @@ def _chunks_of(simulations: Budget) -> Iterator[Sequence[Simulation]]:
             yield chunk
         return
     first_draw: Simulation = first
-    yield [first_draw, *iterator]
+    yield [first_draw, *cast("Iterator[Simulation]", iterator)]
 
 
 def write_training_set(
@@ -438,7 +441,7 @@ def write_training_set(
 
 def _write_first(
     path: str | Path,
-    batch: Sequence[Simulation],
+    batch: _Chunk,
     problem: FittingProblem,
     *,
     engine: str | None,
@@ -608,7 +611,7 @@ def _check_encoding_layout(existing: Any) -> None:
         )
 
 
-def _check_context(existing: Any, batch: Sequence[Simulation]) -> None:
+def _check_context(existing: Any, batch: _Chunk) -> None:
     """Refuse a batch whose observation context disagrees with the file's (**W5.10**).
 
     A training set is one budget. Half of it drawn under a context prior and
@@ -639,7 +642,7 @@ def _check_context(existing: Any, batch: Sequence[Simulation]) -> None:
     )
 
 
-def _slots_from(batch: Sequence[Simulation]) -> dict[str, _Slot]:
+def _slots_from(batch: _Chunk) -> dict[str, _Slot]:
     """The slots a batch implies, checked for consistency across its samples."""
     slots: dict[str, _Slot] = {}
     for index, simulation in enumerate(batch):
@@ -664,7 +667,7 @@ def _containers_of(simulation: Simulation) -> list[tuple[str, FunctionSamples]]:
 
 
 def _tree_from(
-    batch: Sequence[Simulation],
+    batch: _Chunk,
     slots: Mapping[str, _Slot],
     problem: FittingProblem,
     *,
@@ -706,7 +709,7 @@ def _tree_from(
     return tree
 
 
-def _context_variables(batch: Sequence[Simulation]) -> dict[str, Any] | None:
+def _context_variables(batch: _Chunk) -> dict[str, Any] | None:
     """The ``context`` group's one variable, or ``None`` for a budget without one.
 
     **W5.10.** One JSON string per draw — what the context prior drew for that
@@ -740,7 +743,7 @@ def _context_variables(batch: Sequence[Simulation]) -> dict[str, Any] | None:
     }
 
 
-def _theta_variables(batch: Sequence[Simulation], problem: FittingProblem) -> dict[str, Any]:
+def _theta_variables(batch: _Chunk, problem: FittingProblem) -> dict[str, Any]:
     """One variable per merged parameter name, dtype and all.
 
     ``Simulation.parameters`` is keyed by merged name and is what §11's table
@@ -783,7 +786,7 @@ def _variable_width_strings(dataset: Any) -> Any:
     return dataset
 
 
-def _sample_stats(batch: Sequence[Simulation]) -> dict[str, Any]:
+def _sample_stats(batch: _Chunk) -> dict[str, Any]:
     """``failed`` plus the whole :class:`~ampere.core.dataset.Failure` record.
 
     ``serialisation_review.md`` §4's second named loss was that "``Failure``
@@ -819,7 +822,7 @@ def _sample_stats(batch: Sequence[Simulation]) -> dict[str, Any]:
     return variables
 
 
-def _slot_dataset(xarray: Any, slot: _Slot, batch: Sequence[Simulation], count: int) -> Any:
+def _slot_dataset(xarray: Any, slot: _Slot, batch: _Chunk, count: int) -> Any:
     """One channel's per-sample arrays, with the slot's constants as attributes."""
     dims = (SAMPLE_DIM, *slot.dims)
     values = _filled(slot.dtype, (count, *slot.shape))
@@ -1134,7 +1137,7 @@ def _failure_records(stats: Any, failed: np.ndarray) -> list[Mapping[str, Any] |
         if not bool(failed[index]):
             records.append(None)
             continue
-        record = {
+        record: dict[str, Any] = {
             key: str(stats[f"failure_{key}"].values[index])
             for key in ("reason", "message", "where", "exception_type")
             if f"failure_{key}" in stats.variables

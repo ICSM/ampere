@@ -26,7 +26,7 @@ import os
 import warnings
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import astropy.units as u
 import numpy as np
@@ -194,7 +194,7 @@ def read_jwst(
             f"read_jwst: no JWST file at {str(file)!r} (resolved to {str(file.resolve())!r})."
         )
     with fits.open(file, memmap=False) as hdus:
-        primary = hdus[0].header
+        primary = cast("fits.PrimaryHDU", hdus[0]).header
         tables = [
             (number, hdu)
             for number, hdu in enumerate(hdus)
@@ -289,7 +289,8 @@ def _select(
 
 def _unit(file: Path, table: fits.BinTableHDU, name: str) -> u.UnitBase:
     """A column's ``TUNIT`` as an astropy unit, refused by name when absent or unparseable."""
-    declared = table.columns[table.columns.names.index(name)].unit
+    columns: Any = table.columns
+    declared = columns[columns.names.index(name)].unit
     text = _text(declared)
     if text is None:
         raise JWSTError(
@@ -325,7 +326,7 @@ def _value_columns(
     The flux's uncertainty is ``FLUX_ERROR`` in an ``x1d`` table and ``ERROR``
     in the ``c1d`` layout the pipeline documents; either is accepted.
     """
-    names = table.columns.names
+    names = cast("Any", table.columns).names
     flux_error = "FLUX_ERROR" if "FLUX_ERROR" in names or "ERROR" not in names else "ERROR"
     flux, brightness = ("FLUX", flux_error), ("SURF_BRIGHT", "SB_ERROR")
     wanted, other, keyword = (
@@ -390,7 +391,7 @@ def _read(
     surface_brightness: bool,
 ) -> Spectrum:
     value_name, error_name = _value_columns(file, table, surface_brightness)
-    names = table.columns.names
+    names = cast("Any", table.columns).names
 
     wave_unit = _unit(file, table, "WAVELENGTH")
     value_unit = _unit(file, table, value_name)
@@ -442,7 +443,7 @@ def _read(
     meta.update(
         target=_text(primary.get("TARGNAME")) or _text(primary.get("TARGPROP")),
         product=SPECTRUM_TABLES[table.name],
-        extension=int(table.ver),
+        extension=int(cast("int", table.ver)),
         hdu=number,
         slit=_text(table.header.get("SLTNAME")),
         source_id=_text(table.header.get("SOURCEID")),

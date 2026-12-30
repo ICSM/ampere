@@ -41,7 +41,8 @@ from __future__ import annotations
 
 import importlib.metadata
 import warnings
-from typing import Any, ClassVar
+from collections.abc import Iterable
+from typing import Any, ClassVar, cast
 
 import numpy as np
 
@@ -178,7 +179,7 @@ class NumpyroEngine(Engine):
             )
         self.method = str(method)
         #: Read by ``Engine.__init__``'s ``check_engine``: per method, not per class.
-        self.OFFERS_GRADIENTS = self.method == "barker"
+        self.OFFERS_GRADIENTS = self.method == "barker"  # pyrefly: ignore[read-only] -- set per method
         if self.OFFERS_GRADIENTS:
             _refuse_foreign_parts(self.NAME, problem)
         elif problem.foreign_parts:
@@ -378,9 +379,9 @@ class NumpyroEngine(Engine):
         dense_mass: bool,
         progress: bool,
     ) -> Any:
-        import jax  # pyrefly: ignore[missing-import]
-        import numpyro  # pyrefly: ignore[missing-import]
-        from numpyro.infer import MCMC, SA, BarkerMH  # pyrefly: ignore[missing-import]
+        import jax  # pyrefly: ignore[missing-import] -- optional extra
+        import numpyro  # pyrefly: ignore[missing-import] -- optional extra
+        from numpyro.infer import MCMC, SA, BarkerMH  # pyrefly: ignore[missing-import] -- optional extra
 
         self.start()
         positions = self._start_positions(
@@ -476,10 +477,10 @@ class NumpyroEngine(Engine):
         likelihood as a factor. The prior is mapped from the unit cube by each
         distribution's inverse CDF, so a family without one is refused.
         """
-        import jax  # pyrefly: ignore[missing-import]
-        import numpyro  # pyrefly: ignore[missing-import]
+        import jax  # pyrefly: ignore[missing-import] -- optional extra
+        import numpyro  # pyrefly: ignore[missing-import] -- optional extra
         from dynesty.utils import resample_equal
-        from numpyro.contrib.nested_sampling import (  # pyrefly: ignore[missing-import]
+        from numpyro.contrib.nested_sampling import (  # pyrefly: ignore[missing-import] -- optional extra
             NestedSampler,
         )
 
@@ -608,7 +609,7 @@ class NumpyroEngine(Engine):
             chain,
             extra_attrs=attrs,
             realised=True,
-            registered_lowerings=list(rows()) if callable(rows) else None,
+            registered_lowerings=(list(cast("Iterable[Any]", rows())) if callable(rows) else None),
             log_likelihood_terms=decomposition,
         )
 

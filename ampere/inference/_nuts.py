@@ -91,8 +91,8 @@ had just computed — and ``engine_draws_recomputed`` says how many times.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable
-from typing import Any, ClassVar
+from collections.abc import Callable, Iterable
+from typing import Any, ClassVar, cast
 
 import numpy as np
 
@@ -347,7 +347,7 @@ class NUTSEngine(Engine):
         if self.realisation is None:
             return None
         rows = getattr(self.realisation, "lowering_provenance", None)
-        return list(rows()) if callable(rows) else None
+        return list(cast("Iterable[Any]", rows())) if callable(rows) else None
 
     def run(
         self,
@@ -511,9 +511,9 @@ class NUTSEngine(Engine):
         cannot resolve these and would report unresolvable imports rather than
         type errors. The real check is ``pixi run -e jax typecheck``.
         """
-        import jax  # pyrefly: ignore[missing-import]
-        import numpyro  # pyrefly: ignore[missing-import]
-        from numpyro.infer import MCMC, NUTS  # pyrefly: ignore[missing-import]
+        import jax  # pyrefly: ignore[missing-import] -- optional extra
+        import numpyro  # pyrefly: ignore[missing-import] -- optional extra
+        from numpyro.infer import MCMC, NUTS  # pyrefly: ignore[missing-import] -- optional extra
 
         kernel = NUTS(
             potential_fn=self._potential,
@@ -595,9 +595,9 @@ class NUTSEngine(Engine):
           objection to ``set_default_dtype``, applied to the other piece of
           global state a library can disturb).
         """
-        import pyro  # pyrefly: ignore[missing-import]
-        import torch  # pyrefly: ignore[missing-import]
-        from pyro.infer import MCMC, NUTS  # pyrefly: ignore[missing-import]
+        import pyro  # pyrefly: ignore[missing-import] -- optional extra
+        import torch  # pyrefly: ignore[missing-import] -- optional extra
+        from pyro.infer import MCMC, NUTS  # pyrefly: ignore[missing-import] -- optional extra
 
         def potential(params: dict[str, Any]) -> Any:
             return -self.density(params[_PYRO_SITE])

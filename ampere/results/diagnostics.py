@@ -108,7 +108,7 @@ from __future__ import annotations
 import dataclasses
 import warnings
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import scipy.stats as st
@@ -672,7 +672,7 @@ def _resolve_seed(tree: Any, seed: int | None) -> int:
     recorded = run_seed(tree)
     if recorded is not None:
         return int(recorded)
-    return int((np.random.SeedSequence().entropy or 0) % (2**31))
+    return int(cast("int", np.random.SeedSequence().entropy or 0) % (2**31))
 
 
 # ---------------------------------------------------------------------------
