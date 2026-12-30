@@ -1834,6 +1834,14 @@ UV_BOUNDARY_FACTOR = 3.0
 #: to the same claim: a rank-``m`` covariance that converges to the kernel's.
 SPECTRAL_KINDS: tuple[SolverKind, ...] = (SolverKind.HILBERT, SolverKind.FOURIER)
 
+#: The same, with ``EquispacedFourierGP`` once on each of its two assemblies: the
+#: direct sums and the non-uniform FFT are held to one battery (*W8.37*).
+SPECTRAL_ROWS: tuple[tuple[SolverKind, str], ...] = (
+    (SolverKind.HILBERT, "auto"),
+    (SolverKind.FOURIER, "direct"),
+    (SolverKind.FOURIER, "nufft"),
+)
+
 
 def counts_for(kind: SolverKind, basis_size: Any) -> Any:
     """*basis_size* as *kind* declares the same frequency reach.
@@ -1911,7 +1919,10 @@ def converges(
     )
 
 
-@pytest.mark.parametrize("kind", SPECTRAL_KINDS, ids=str)
+@pytest.mark.parametrize(
+    ("kind", "assembly"), SPECTRAL_ROWS, ids=["hilbert", "fourier-direct", "fourier-nufft"]
+)
+@pytest.mark.usefixtures("forced_assembly")
 class TestApproximateSolverConvergence:
     """``HilbertSpaceGP`` and ``EquispacedFourierGP``↔``DenseGP``: convergence.
 
@@ -2277,6 +2288,8 @@ def large_n_problem(shape: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, Cov
     [("spectrum", LONG_SPECTRUM_SWEEP), ("image", IMAGE_SWEEP)],
     ids=["long-spectrum", "image"],
 )
+@pytest.mark.parametrize("assembly", ["direct", "nufft"])
+@pytest.mark.usefixtures("forced_assembly")
 class TestLargeNSolverAgreement:
     """Every solver that could serve a shape, on that shape, against ``DenseGP``.
 
@@ -2341,6 +2354,8 @@ class TestLargeNSolverAgreement:
         assert got == pytest.approx(exact, rel=tolerances.cross_solver)
 
 
+@pytest.mark.parametrize("assembly", ["direct", "nufft"])
+@pytest.mark.usefixtures("forced_assembly")
 def test_the_hilbert_space_floor_falls_with_the_box_and_not_the_basis(
     backend: ConformanceBackend,
 ) -> None:

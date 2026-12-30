@@ -88,7 +88,7 @@ from ampere.core.foreign import (
     held_foreign_functions,
     walking_once,
 )
-from ampere.core.likelihood import GPSolver, Kernel, Likelihood, describe_solver
+from ampere.core.likelihood import ROTATED_ROUTE, GPSolver, Kernel, Likelihood, describe_solver
 from ampere.core.parameter import HierarchicalPrior, describe_prior
 from ampere.core.results_schema import FunctionSamples
 from ampere.core.transform import Instrument
@@ -842,6 +842,17 @@ def package_versions(extra: Sequence[str] = ()) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 
+def _solved_in_turn(problem: FittingProblem, noise: Any) -> bool:
+    """Whether a joint group takes its rotated route, which the uncertainties decide."""
+    channels = [problem.datasets[label].observed for label in noise.datasets]
+    columns = [
+        np.asarray(channel.uncertainty, dtype=float).ravel()[np.asarray(channel.valid).ravel()]
+        for channel in channels
+        if channel.uncertainty is not None
+    ]
+    return not columns or noise.route(np.column_stack(columns)) == ROTATED_ROUTE
+
+
 def solver_configs(problem: FittingProblem) -> dict[str, Any]:
     """Each dataset's GP solver configuration, by label. Recorded, never hashed.
 
@@ -856,16 +867,31 @@ def solver_configs(problem: FittingProblem) -> dict[str, Any]:
     that section makes. So it travels here instead, and nothing hashes this
     function's output.
 
+    A joint noise group's one solver is recorded under the group's own label
+    (**W8.37**; no dataset holds it), which no dataset can share. The size a
+    solver is asked about is the number of rows its likelihood is evaluated on:
+    the samples a dataset retains, and for a group the samples *each* channel
+    retains, since the channels share one grid and are solved for in turn. A
+    group whose channels carry unequal uncertainties is not solved by the solver
+    at all, only from its features, so what depends on a size is left out there.
+
     Datasets with no GP, and solvers with nothing to report (the reference
     ones), are omitted, so the common case records an empty mapping.
     """
     configs: dict[str, Any] = {}
-    for label in problem.datasets:
-        noise = problem.datasets[label].likelihood.noise
+    scored = [
+        (label, problem.datasets[label].likelihood.noise, label) for label in problem.datasets
+    ]
+    scored += [(group, noise, noise.datasets[0]) for group, noise in problem.datasets.joint.items()]
+    for label, noise, member in scored:
         solver = getattr(noise, "solver", None)
         if solver is None:
             continue
-        config = dict(solver.provenance_config())
+        observed = problem.datasets[member].observed
+        if label in problem.datasets.joint and not _solved_in_turn(problem, noise):
+            config = dict(solver.provenance_config())
+        else:
+            config = dict(solver.provenance_at(int(np.sum(np.asarray(observed.valid)))))
         if config:
             configs[label] = config
     return configs

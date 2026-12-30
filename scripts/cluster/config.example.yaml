@@ -30,3 +30,11 @@ pixi_home: CHANGE_ME
 # `module spider`), e.g. [cuda/12.4.0]. Usually empty: the CUDA 12 wheels
 # bundle their own libraries.
 modules: []
+# Modules for `run.sh nufft` alone (W8.37): a CUDA 12 toolkit with nvcc, and a C++
+# compiler it accepts, e.g. [gcc/12.3.0, cuda/12.4.0]. Empty: only cufinufft is
+# installed, and jax's non-uniform FFT rows skip.
+nufft_modules: []
+# The CUDA architecture `run.sh nufft` compiles jax-finufft for: the GPU's compute
+# capability without its point. 80 is the A100's and the default; 90 an H100's, 86 an
+# A40's. It has to be the card's own.
+cuda_arch: 80

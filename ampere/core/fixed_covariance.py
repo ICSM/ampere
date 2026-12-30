@@ -12,15 +12,18 @@ observed container's own uncertainties — each term present only if declared.
 
 When the matrix was *estimated* from a finite number of realisations a Gaussian
 is over-confident, and ``family="student_t"`` is the marginal over the unknown
-true covariance (Sellentin & Heavens 2016, MNRAS 456, L132), with
-independent Gaussian errors folded in by moment matching (Heavens, Whiteway &
-Sellentin 2026, arXiv:2604.19463). See :class:`FixedCovarianceSolver`.
+true covariance (Sellentin & Heavens 2016, MNRAS 456, L132). Whatever is added
+to it -- independent errors, a Gaussian process or both -- enters exactly, by a
+one-dimensional quadrature over the Student-t's scale (**W8.28**). See
+:class:`FixedCovarianceSolver`, :class:`EstimatedCovarianceGP` and
+:mod:`ampere.core.scale_mixture`.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import itertools
+import logging
 import math
 import warnings
 from collections.abc import Mapping, Sequence
@@ -39,13 +42,29 @@ from .likelihood import (
     LikelihoodFamily,
     NoiseModel,
     NoiseParams,
+    _as_points,
     _observed_sigma,
+    attach_fixed_covariance,
 )
 from .results_schema import SORT_ORDER, FunctionSamples
+from .scale_mixture import (
+    NODES_MAX,
+    TOLERANCE,
+    MixtureNodes,
+    MixtureRule,
+    error_bound,
+    evaluate,
+    fewest_nodes,
+    largest_step,
+    mixture_rule,
+    threshold,
+)
 
 __all__ = [
     "COVARIANCE_FAMILIES",
     "CovarianceTerm",
+    "EstimatedCovariance",
+    "EstimatedCovarianceGP",
     "FixedCovarianceNoise",
     "FixedCovarianceSolver",
 ]
@@ -59,6 +78,15 @@ _ROUNDING = 1e-10
 
 _LOG_2PI = math.log(2.0 * math.pi)
 
+_LOGGER = logging.getLogger("ampere.core")
+
+#: The largest proved bound on the relative error that a given ``quadrature_step``
+#: may have, and the largest ``quadrature_tolerance`` in nats. The log-density then
+#: moves by at most a millionth of a nat, far below what a posterior or an evidence
+#: can show; past it the error grows by orders of magnitude for a few per cent of
+#: the spacing, and nothing else would say so.
+_COARSEST_BOUND = 1e-6
+
 #: The kernel slot of a sum with no Gaussian process in it: zero covariance.
 #: :class:`FixedCovarianceSolver` never evaluates it; it is there because a
 #: correlated :class:`~ampere.core.NoiseParams` carries a kernel by contract.
@@ -69,27 +97,38 @@ _NO_KERNEL = Matern32(0.0, 1.0)
 class CovarianceTerm:
     """One independent block of the likelihood, reduced to constants.
 
-    ``log p = log_normaliser - q / 2`` for a Gaussian and
-    ``log_normaliser - (degrees + n) / 2 * log1p(q / degrees)`` for a Student-t,
-    with ``q = |whitener @ r[index]|**2``. Nothing in it depends on a parameter,
-    which is what lets a backend lower it as arrays.
+    With ``z = whitener @ r[index]`` and ``q = |z|**2``:
+
+    * a Gaussian, ``log p = log_normaliser - q / 2``;
+    * a Student-t alone,
+      ``log_normaliser - (degrees + n) / 2 * log1p(q / degrees)``;
+    * a Student-t beside independent errors, ``log_normaliser`` plus the
+      logarithm of :attr:`rule`'s quadrature over ``(eigenvalues, z)``, see
+      :mod:`ampere.core.scale_mixture`.
+
+    Nothing in it depends on a parameter, which is what lets a backend lower it
+    as arrays.
     """
 
     #: Which retained samples the block covers.
     index: np.ndarray
-    #: The inverse Cholesky factor of the block's covariance (or scale) matrix.
+    #: The inverse Cholesky factor of the block's covariance (or scale) matrix;
+    #: for a quadrature, ``V^T R^-1`` of :mod:`ampere.core.scale_mixture`.
     whitener: np.ndarray
     log_normaliser: float
     #: Degrees of freedom, or ``None`` for a Gaussian.
     degrees: float | None
+    #: The quadrature's ``e``, or ``None`` where the density is a closed form.
+    eigenvalues: np.ndarray | None = None
+    #: The quadrature's lattice, or ``None`` where the density is a closed form.
+    rule: MixtureRule | None = None
 
 
 def _log_gamma_ratio(large: float, step: float) -> float:
     """``log Gamma(large + step) - log Gamma(large)``, without their cancellation.
 
-    A matched Student-t whose Gaussian part dominates has 1e10 degrees of
-    freedom and more, where the two log-gammas differ in their last digits; the
-    difference of their Stirling series does not cancel.
+    With many degrees of freedom the two log-gammas differ in their last digits;
+    the difference of their Stirling series does not cancel.
     """
     if large < 1e3:
         return math.lgamma(large + step) - math.lgamma(large)
@@ -114,6 +153,232 @@ def _factor(matrix: np.ndarray) -> np.ndarray:
         if values[0] < -_ROUNDING * max(float(values[-1]), 0.0) or values[-1] < 0.0:
             raise
         return vectors * np.sqrt(np.clip(values, 0.0, None))
+
+
+def _decompose(
+    lower: np.ndarray, scale: np.ndarray, rank: int, warned: list[str]
+) -> tuple[np.ndarray, np.ndarray]:
+    """``(e, V^T R^-1)`` of :mod:`ampere.core.scale_mixture`, from ``R = lower`` and ``T``.
+
+    Says so, once per noise component, when a direction ``T`` has was lost.
+    """
+    inverse = scipy.linalg.solve_triangular(lower, np.eye(len(lower)), lower=True)
+    half = scipy.linalg.solve_triangular(lower, scale, lower=True)
+    reduced = scipy.linalg.solve_triangular(lower, half.T, lower=True)
+    eigenvalues, vectors = np.linalg.eigh(0.5 * (reduced + reduced.T))
+    kept = np.asarray(threshold(np, eigenvalues, rank))
+    if np.count_nonzero(kept) < rank:
+        _warn_of_loss(len(lower), warned)
+    return kept, vectors.T @ inverse
+
+
+def _rank(scale: np.ndarray) -> int:
+    """How many directions a covariance has, each sample measured in its own standard deviation.
+
+    As a correlation matrix, so that a sample whose variance is far below its
+    neighbours' counts; one with a variance of zero does not.
+    """
+    deviation = np.sqrt(np.diag(scale))
+    present = deviation > 0.0
+    if not np.any(present):
+        return 0
+    deviation = deviation[present]
+    values = np.linalg.eigvalsh((scale[np.ix_(present, present)] / deviation).T / deviation)
+    return int(np.count_nonzero(values > values.size * np.finfo(DTYPE).eps * values[-1]))
+
+
+def _rule(size: int, n_realisations: int, step: float | None, rank: int) -> MixtureRule:
+    """The lattice of a block of *size* samples, with a refused spacing named."""
+    degrees = _degrees(size, n_realisations)
+    try:
+        return mixture_rule(degrees, size, step, rank)
+    except ValueError as error:
+        problem = (
+            f"FixedCovarianceNoise's quadrature cannot be made for a block of {size} samples and "
+            f"{n_realisations} realisations: "
+        )
+        if step is None or step >= largest_step(0.5 * n_realisations):
+            raise LikelihoodError(
+                f"{problem}with degrees of freedom N - p = {degrees:.0f}, that many samples need "
+                f"too many nodes even at the derived spacing. Estimate the covariance from more "
+                f"realisations, or bin the data."
+            ) from error
+        raise LikelihoodError(
+            f"{problem}{error}. Leave quadrature_tolerance and quadrature_step out and it is "
+            f"derived."
+        ) from error
+
+
+def _check_setting(name: str, value: Any, meaning: str) -> float:
+    """*value* of a quadrature keyword as a finite number above zero, or refused by name."""
+    number, shown = math.nan, value
+    if isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool):
+        try:
+            number = float(value)
+        except OverflowError:
+            shown = "an integer too large for float64"
+    if not math.isfinite(number) or number <= 0.0:
+        raise LikelihoodError(
+            f"FixedCovarianceNoise's {name} is {meaning}, a finite number above zero, or None to "
+            f"have it derived; got {shown!r}."
+        )
+    return number
+
+
+def _is_derived(step: float, derived: float) -> bool:
+    """Whether *step* is the derived spacing, but for the rounding of what computed it."""
+    return math.isclose(step, derived, rel_tol=1e-12)
+
+
+def _step_of_tolerance(tolerance: float, n_realisations: int, blocks: int) -> float:
+    """The widest spacing that keeps the log-likelihood within *tolerance* nats of the integral.
+
+    A relative error of the density of at most ``B`` moves its logarithm by at most
+    ``-log(1 - B)``, and the blocks' errors add. It is rounded down to six digits:
+    the last bits of a logarithm differ between machines, and the spacing is hashed.
+    """
+    if tolerance > _COARSEST_BOUND:
+        raise LikelihoodError(
+            f"FixedCovarianceNoise's quadrature_tolerance={tolerance:.3g} is too loose: the most "
+            f"accepted is {_COARSEST_BOUND:.0e} nats. A looser one would widen the spacing, and "
+            f"save time, only a little, with nothing but the answer to show the error."
+        )
+    share = tolerance / blocks
+    if share == 0.0:
+        raise LikelihoodError(
+            f"FixedCovarianceNoise's quadrature_tolerance={tolerance:.3g} is too small a number "
+            f"to share between {blocks} blocks. Leave it out: the default is already below "
+            f"float64's rounding."
+        )
+    step = largest_step(0.5 * n_realisations, -math.expm1(-share))
+    if _is_derived(step, largest_step(0.5 * n_realisations)):
+        return step  # the caller puts the derived one in its place
+    digits = 10 ** (5 - math.floor(math.log10(step)))
+    return math.floor(step * digits) / digits
+
+
+def _check_step(step: float, n_realisations: int) -> None:
+    """Refuse a spacing with too poor a guarantee, and warn of one poorer than the default.
+
+    ``(nu + p) / 2`` is half the realisations whatever a block's size or mask, so the
+    bound is known at construction.
+    """
+    shape = 0.5 * n_realisations
+    derived = largest_step(shape)
+    if step <= derived or _is_derived(step, derived):
+        return
+    bound = error_bound(step, shape)
+    advice = (
+        f"The derived spacing for {n_realisations} realisations is {derived:.3g}, with a bound of "
+        f"{TOLERANCE:.0e}; leave quadrature_step out to use it."
+    )
+    if bound > _COARSEST_BOUND:
+        raise LikelihoodError(
+            f"FixedCovarianceNoise's quadrature_step={step:.3g} is too coarse: it bounds the "
+            f"relative error of the density by nothing better than {bound:.2g}, and the most "
+            f"accepted is {_COARSEST_BOUND:.0e} ({largest_step(shape, _COARSEST_BOUND):.3g} "
+            f"here). {advice}"
+        )
+    warnings.warn(
+        f"ampere.FixedCovarianceNoise: quadrature_step={step:.3g} is coarser than the derived "
+        f"spacing, and the density's relative error is now bounded by {bound:.2g} only. {advice}",
+        UserWarning,
+        stacklevel=3,
+    )
+
+
+def _degrees(size: int, n_realisations: int) -> float:
+    """``nu = N - p``, refused when there is none."""
+    if n_realisations <= size:
+        raise LikelihoodError(
+            f"FixedCovarianceNoise(family='student_t') has {n_realisations} "
+            f"realisations for a block of {size} samples. The marginal over the true "
+            f"covariance needs more realisations than samples; bin the data, or estimate "
+            f"the covariance from more."
+        )
+    return float(n_realisations - size)
+
+
+def _mixture_loo(nodes: MixtureNodes, whitener: np.ndarray) -> np.ndarray:
+    """Each sample's density given the others: ``p(r) / p(r_-i)``, node by node.
+
+    ``p(r_-i)`` is the average of ``N(r | lambda) / p(r_i | r_-i, lambda)`` over the
+    same Gamma variable, whose degrees of freedom losing a sample does not change.
+    """
+    precision = nodes.precision @ whitener**2
+    alpha = nodes.b @ whitener
+    given = 0.5 * (np.log(precision) - _LOG_2PI) - 0.5 * alpha**2 / precision
+    with np.errstate(divide="ignore"):
+        terms = np.log(nodes.weights)[:, None] - given
+    peak = np.max(terms, axis=0)
+    return -(peak + np.log(np.sum(np.exp(terms - peak), axis=0)))
+
+
+def _warn_of_cut(nodes: MixtureNodes, rule: MixtureRule, warned: list[str]) -> None:
+    """Say so, once per noise component, when a lattice was cut short."""
+    if not nodes.cut or "cut" in warned:
+        return
+    warned.append("cut")
+    warnings.warn(
+        f"ampere.FixedCovarianceNoise: the residual is so large, for a covariance estimated with "
+        f"{rule.degrees:.3g} degrees of freedom, that the Student-t's quadrature would need more "
+        f"than {NODES_MAX} nodes. It was cut there, and this log-density is too low, "
+        f"possibly by a large factor. A starting point nearer the data avoids it; so does "
+        f"family='gaussian', which that many realisations justify. Reported "
+        f"once for this noise model.",
+        UserWarning,
+        stacklevel=4,
+    )
+
+
+def _warn_of_loss(size: int, warned: list[str]) -> None:
+    """Say so, once per noise component, when float64 has lost part of an estimated covariance."""
+    if "loss" in warned:
+        return
+    warned.append("loss")
+    warnings.warn(
+        f"ampere.FixedCovarianceNoise: relative to the other noise terms (the uncertainties, the "
+        f"Gaussian process), the estimated covariance is more than "
+        f"{1.0 / (size * np.finfo(DTYPE).eps):.0e} times smaller in one direction than in "
+        f"another. float64 cannot resolve the smaller one, which is treated as zero: a residual "
+        f"there meets a Gaussian's tail instead of a Student-t's, and an outlier there makes the "
+        f"log-density too low, by up to hundreds of nats at 20 sigma. If some samples have a "
+        f"covariance that is negligible beside their uncertainties, set their rows and columns "
+        f"of the matrix to zero, which says so exactly; otherwise check their units, and that "
+        f"the kernel's amplitude prior stops at the scale of the data. Reported once for this "
+        f"noise model.",
+        UserWarning,
+        stacklevel=4,
+    )
+
+
+def single_precision_refused(what: str) -> LikelihoodError:
+    """The refusal of a backend asked for the quadrature in less than float64 (**W8.28**)."""
+    return LikelihoodError(
+        f"{what} cannot score an estimated covariance, FixedCovarianceNoise(family='student_t'), "
+        f"beside other noise terms: the quadrature needs float64. Its eigenvalues are resolved to "
+        f"some 1e-7 of the largest in float32, so a direction in which the matrix is fainter than "
+        f"that would be given a Student-t's tail of rounding's size, silently. Use float64."
+    )
+
+
+def _drawn(
+    blocks: Sequence[tuple[np.ndarray, np.ndarray, np.ndarray]],
+    n_realisations: int | None,
+    size: int,
+    whitened: np.ndarray,
+) -> np.ndarray:
+    """The matrix's own error, from *size* normals and, if estimated, each block's chi-square's."""
+    drawn = np.empty((size, *whitened.shape[1:]), dtype=DTYPE)
+    offset = size
+    for index, _, factor in blocks:
+        drawn[index] = factor @ whitened[index]
+        if n_realisations is not None:
+            degrees = n_realisations - index.size
+            chi_square = float(np.sum(whitened[offset : offset + degrees] ** 2))
+            drawn[index] *= math.sqrt((n_realisations - 1) / chi_square)
+            offset += degrees
+    return drawn
 
 
 def _as_blocks(matrix: Any) -> tuple[tuple[np.ndarray, ...], u.UnitBase | None]:
@@ -179,38 +444,23 @@ class FixedCovarianceSolver(GPSolver):
                \left[1 + \frac{r^T \Sigma^{-1} r}{N-1}\right]^{-N/2},
 
     a multivariate Student-t with :math:`\nu = N - p` degrees of freedom and
-    scale matrix :math:`T = \Sigma (N-1)/\nu`. If the container also carries
+    scale matrix :math:`T = \Sigma (N-1)/\nu`. The realisations are taken to be
+    Gaussian, with their mean estimated from them. If the container also carries
     uncertainties, :math:`G = \mathrm{diag}\,\sigma^2`, the sum of the two errors is
-    not a Student-t; Heavens, Whiteway & Sellentin (2026) approximate it by the
-    one with the same covariance and the same Mardia kurtosis:
+    not a Student-t; its density is
 
     .. math::
-        V = G + \tfrac{\nu}{\nu-2} T, \quad M = V^{-1} T, \quad
-        \kappa = \frac{2\nu^2}{(\nu-2)^2(\nu-4)}
-                 \left[(\mathrm{tr} M)^2 + 2\,\mathrm{tr} M^2\right],
+        p(r) = \int_0^\infty \mathrm{Gamma}(\lambda; \nu/2, \nu/2)\,
+               N(r; 0, G + T/\lambda)\, d\lambda,
 
-    .. math::
-        \nu_* = 4 + 2p(p+2)/\kappa, \qquad T_* = \tfrac{\nu_*-2}{\nu_*} V,
-
-    which needs :math:`\nu > 4` and reduces to the exact form at
-    :math:`G = 0`. Being an approximation it is good where the data are, not in
-    the tail: for three samples and 24 realisations with comparable errors it was
-    measured within about 0.06 of the exact log-density out to a Mahalanobis
-    distance of 3 in every direction (0.03 in most), and up to about 2 either
-    way at 6. With few degrees of freedom the level is worse than the shape.
-    Three samples and 8 realisations (:math:`\nu = 5`) can give a log-density of
-    0.017 where the exact sum's is 0.203, and errors of either sign up to about
-    0.35 were measured within a distance of 3, while the density's 68 and 95 per
-    cent regions still hold 0.66 to 0.69 and 0.95 to 0.96 of the exact sum's
-    draws for :math:`\nu` from 5 to 50. So it is safe for inferring parameters,
-    but at small :math:`\nu` do not use the level of this log-likelihood in an
-    evidence or a model comparison.
+    exactly, and is computed by the quadrature of
+    :mod:`ampere.core.scale_mixture`, whose relative error is at most 1e-12. One
+    decomposition of :math:`G + T`, made here, serves every evaluation.
 
     Blocks are independent, so their log-densities add.
 
-    A draw is made from the error process itself — a Student-t for the matrix
-    plus a Gaussian for the uncertainties — so with uncertainties present it
-    is the exact sum that the moment-matched density approximates.
+    A draw is a Student-t for the matrix plus a Gaussian for the uncertainties:
+    the same sum.
     """
 
     NAME: ClassVar[str] = "FixedCovariance"
@@ -223,11 +473,16 @@ class FixedCovarianceSolver(GPSolver):
         blocks: Sequence[tuple[np.ndarray, np.ndarray, np.ndarray]],
         variance: np.ndarray,
         n_realisations: int | None,
+        quadrature_step: float | None = None,
+        warned: list[str] | None = None,
     ) -> None:
         #: ``(index, matrix, factor)`` per block, on the retained samples.
         self._blocks = tuple(blocks)
         self._variance = variance
         self._n_realisations = n_realisations
+        self._quadrature_step = quadrature_step
+        #: Shared with the noise component, so that a loss is reported once.
+        self._warned = [] if warned is None else warned
         self.terms: tuple[CovarianceTerm, ...] = tuple(
             self._term(index, matrix, factor) for index, matrix, factor in self._blocks
         )
@@ -237,45 +492,16 @@ class FixedCovarianceSolver(GPSolver):
         diagonal = self._variance[index]
         independent = bool(np.any(diagonal))
         degrees: float | None = None
-        if self._n_realisations is None:
-            total = matrix + np.diag(diagonal)
-        else:
-            nu = float(self._n_realisations - size)
-            if nu <= 0.0:
-                raise LikelihoodError(
-                    f"FixedCovarianceNoise(family='student_t') has {self._n_realisations} "
-                    f"realisations for a block of {size} samples. The marginal over the true "
-                    f"covariance needs more realisations than samples; bin the data, or estimate "
-                    f"the covariance from more."
-                )
-            degrees = nu
-            total = matrix * ((self._n_realisations - 1) / nu)
-            if independent:
-                if nu <= 4.0:
-                    raise LikelihoodError(
-                        f"FixedCovarianceNoise(family='student_t') with uncertainties on the "
-                        f"container matches the kurtosis of the summed errors, which is finite "
-                        f"only for more than samples + 4 realisations; this block has {size} "
-                        f"samples and {self._n_realisations} realisations. Estimate the "
-                        f"covariance from more, or put the uncertainties in the matrix."
-                    )
-                covariance = np.diag(diagonal) + total * (nu / (nu - 2.0))
-                ratio = np.linalg.solve(covariance, total)
-                excess = (
-                    2.0
-                    * nu**2
-                    / ((nu - 2.0) ** 2 * (nu - 4.0))
-                    * (float(np.trace(ratio)) ** 2 + 2.0 * float(np.sum(ratio * ratio.T)))
-                )
-                # An all-zero block has no excess: the sum is then Gaussian.
-                degrees = 4.0 + 2.0 * size * (size + 2) / excess if excess else None
-                total = covariance * (1.0 if degrees is None else (degrees - 2.0) / degrees)
+        scale = matrix
+        if self._n_realisations is not None:
+            degrees = _degrees(size, self._n_realisations)
+            scale = matrix * ((self._n_realisations - 1) / degrees)
         try:
             # Σ's own factor, from construction, when nothing is added to it.
             lower = (
                 factor
-                if not independent and self._n_realisations is None and _is_lower(factor)
-                else np.linalg.cholesky(total)
+                if not independent and degrees is None and _is_lower(factor)
+                else np.linalg.cholesky(scale + np.diag(diagonal))
             )
         except np.linalg.LinAlgError as error:
             raise LikelihoodError(
@@ -285,6 +511,18 @@ class FixedCovarianceSolver(GPSolver):
                 f"GaussianProcessNoise with a jitter."
             ) from error
         normaliser = -float(np.sum(np.log(np.diag(lower))))
+        if degrees is not None and independent:
+            assert self._n_realisations is not None  # degrees come from it
+            rank = _rank(scale)
+            eigenvalues, whitener = _decompose(lower, scale, rank, self._warned)
+            return CovarianceTerm(
+                index,
+                whitener,
+                normaliser - 0.5 * size * _LOG_2PI,
+                degrees,
+                eigenvalues,
+                _rule(size, self._n_realisations, self._quadrature_step, rank),
+            )
         if degrees is None:
             normaliser -= 0.5 * size * _LOG_2PI
         else:
@@ -293,6 +531,15 @@ class FixedCovarianceSolver(GPSolver):
             )
         whitener = scipy.linalg.solve_triangular(lower, np.eye(size), lower=True)
         return CovarianceTerm(index, whitener, normaliser, degrees)
+
+    def _nodes(self, position: int, block: np.ndarray) -> MixtureNodes:
+        """The quadrature of one block."""
+        term = self.terms[position]
+        assert term.rule is not None and term.eigenvalues is not None  # the caller has checked
+        z = term.whitener @ block
+        nodes = evaluate(term.rule, term.eigenvalues, z)
+        _warn_of_cut(nodes, term.rule, self._warned)
+        return nodes
 
     def _check_variance(self, variance: np.ndarray) -> None:
         if not np.array_equal(np.asarray(variance), self._variance):
@@ -313,8 +560,11 @@ class FixedCovarianceSolver(GPSolver):
         del kernel, coordinates, values
         self._check_variance(variance)
         total = 0.0
-        for term in self.terms:
+        for position, term in enumerate(self.terms):
             block = residual[term.index]
+            if term.rule is not None:
+                total += term.log_normaliser + self._nodes(position, block).log_density
+                continue
             quadratic = float(np.sum((term.whitener @ block) ** 2))
             if term.degrees is None:
                 columns = block.size // term.index.size
@@ -337,13 +587,18 @@ class FixedCovarianceSolver(GPSolver):
 
         For the Student-t, the conditional of a multivariate t: ``nu + p - 1``
         degrees of freedom, the Gaussian conditional's location, and its scale
-        inflated by the other samples' own ``(nu + q_-i) / (nu + p - 1)``.
+        inflated by the other samples' own ``(nu + q_-i) / (nu + p - 1)``. With
+        uncertainties beside it, the ratio of the two densities, node by node.
         """
         del kernel, coordinates, values
         self._check_variance(variance)
         terms = np.empty(residual.shape[0], dtype=DTYPE)
-        for term in self.terms:
+        for position, term in enumerate(self.terms):
             size = term.index.size
+            if term.rule is not None:
+                nodes = self._nodes(position, residual[term.index])
+                terms[term.index] = _mixture_loo(nodes, term.whitener)
+                continue
             block = residual[term.index].reshape(size, -1)
             alpha = term.whitener.T @ (term.whitener @ block)
             precision = np.sum(term.whitener**2, axis=0)
@@ -387,17 +642,7 @@ class FixedCovarianceSolver(GPSolver):
     ) -> np.ndarray:
         """A draw of the matrix's own error, without the container's uncertainties."""
         del kernel, coordinates, values, jitter
-        size = self._variance.size
-        drawn = np.empty((size, *whitened.shape[1:]), dtype=DTYPE)
-        offset = size
-        for index, _, factor in self._blocks:
-            drawn[index] = factor @ whitened[index]
-            if self._n_realisations is not None:
-                degrees = self._n_realisations - index.size
-                chi_square = float(np.sum(whitened[offset : offset + degrees] ** 2))
-                drawn[index] *= math.sqrt((self._n_realisations - 1) / chi_square)
-                offset += degrees
-        return drawn
+        return _drawn(self._blocks, self._n_realisations, self._variance.size, whitened)
 
     def condition(
         self,
@@ -414,6 +659,177 @@ class FixedCovarianceSolver(GPSolver):
             "is no process to condition elsewhere. Add a GaussianProcessNoise to localise a "
             "misfit."
         )
+
+
+@dataclasses.dataclass(frozen=True)
+class EstimatedCovariance:
+    """An estimated covariance over the retained samples, as a GP's solver takes it (**W8.28**).
+
+    Built by :meth:`FixedCovarianceNoise.estimate_for`. Constants, like
+    :class:`CovarianceTerm`'s; the decomposition is not among them, because beside a
+    Gaussian process it depends on the hyperparameters.
+    """
+
+    #: The Student-t's scale matrix ``T = S (N - 1) / nu``.
+    scale: np.ndarray
+    #: ``F`` with ``F F^T = S``, for the draws.
+    factor: np.ndarray
+    n_realisations: int
+    rule: MixtureRule
+    #: What the noise component has already warned about; shared with it.
+    warned: list[str]
+
+
+class EstimatedCovarianceGP(GPSolver):
+    r"""A dense GP beside an estimated covariance: the exact marginal (**W8.28**).
+
+    What :meth:`DenseGP.with_estimated_covariance <ampere.core.DenseGP>` returns,
+    never built by hand. With :math:`A = K(\theta) + \mathrm{diag}(\sigma^2)` and
+    the Student-t's scale matrix :math:`T`,
+
+    .. math::
+        p(r \mid \theta) = \int_0^\infty \mathrm{Gamma}(\lambda; \nu/2, \nu/2)\,
+                           N(r; 0, A + T/\lambda)\, d\lambda,
+
+    by the quadrature of :mod:`ampere.core.scale_mixture`: one Cholesky and one
+    symmetric eigendecomposition per evaluation, both :math:`O(N^3)`, and
+    :math:`O(N)` per node. It assumes that the process and the uncertainties are
+    independent of the true covariance, and that the realisations contained
+    neither; :math:`\lambda` scales the estimated covariance alone.
+    """
+
+    NAME: ClassVar[str] = "DenseGP with an estimated covariance"
+    EXACT: ClassVar[bool] = True
+    IMPLEMENTED: ClassVar[bool] = True
+
+    def __init__(self, dense: Any, estimate: Any) -> None:
+        self._dense = dense
+        self._estimate: EstimatedCovariance = estimate
+        #: The dense solver whose covariance is ``A + T``.
+        self._summed = None if estimate is None else attach_fixed_covariance(dense, estimate.scale)
+
+    @property
+    def jitter(self) -> float:
+        """The dense solver's own, which is part of ``A``."""
+        return float(self._dense.jitter)
+
+    def provenance_config(self) -> Mapping[str, Any]:
+        """The dense solver's."""
+        return self._dense.provenance_config()
+
+    # -- what a backend's twin computes with its own dense solver ---------------
+
+    def _lower(
+        self, kernel: Kernel, coordinates: Any, variance: Any, values: Mapping[str, Any]
+    ) -> np.ndarray:
+        """The Cholesky factor of ``A + T``, or the dense solver's refusals."""
+        assert self._summed is not None  # only a composition check builds one without
+        return np.tril(self._summed._factor(kernel, coordinates, variance, values)[0])
+
+    @staticmethod
+    def _array(value: Any) -> np.ndarray:
+        """A kernel's own array type, as numpy."""
+        return np.asarray(value, dtype=DTYPE)
+
+    # -- the contract path --------------------------------------------------------
+
+    def _evaluated(
+        self,
+        kernel: Kernel,
+        coordinates: Any,
+        residual: np.ndarray,
+        variance: np.ndarray,
+        values: Mapping[str, Any],
+    ) -> tuple[MixtureNodes, np.ndarray, float]:
+        """``(nodes, V^T R^-1, -log|R| - (N/2) log 2 pi)`` at one parameter vector."""
+        estimate = self._estimate
+        lower = self._lower(kernel, coordinates, variance, values)
+        eigenvalues, whitener = _decompose(
+            lower, estimate.scale, estimate.rule.rank, estimate.warned
+        )
+        z = whitener @ np.asarray(residual, dtype=DTYPE)
+        nodes = evaluate(estimate.rule, eigenvalues, z)
+        _warn_of_cut(nodes, estimate.rule, estimate.warned)
+        normaliser = -float(np.sum(np.log(np.diag(lower)))) - 0.5 * z.size * _LOG_2PI
+        return nodes, whitener, normaliser
+
+    def log_marginal_likelihood(
+        self,
+        kernel: Kernel,
+        coordinates: np.ndarray,
+        residual: np.ndarray,
+        variance: np.ndarray,
+        values: Mapping[str, Any],
+    ) -> float:
+        """The log-density of the class docstring."""
+        nodes, _, normaliser = self._evaluated(kernel, coordinates, residual, variance, values)
+        return normaliser + nodes.log_density
+
+    def conditional_loo(
+        self,
+        kernel: Kernel,
+        coordinates: np.ndarray,
+        residual: np.ndarray,
+        variance: np.ndarray,
+        values: Mapping[str, Any],
+    ) -> np.ndarray:
+        """Each sample's density given the others: the ratio of the two marginals."""
+        nodes, whitener, _ = self._evaluated(kernel, coordinates, residual, variance, values)
+        return _mixture_loo(nodes, whitener)
+
+    def condition(
+        self,
+        kernel: Kernel,
+        coordinates: np.ndarray,
+        residual: np.ndarray,
+        variance: np.ndarray,
+        values: Mapping[str, Any],
+        at: np.ndarray | None = None,
+    ) -> GPConditional:
+        """The process given the data: the mean and variance of a mixture of normals.
+
+        One normal per node, weighted by the scale's posterior. The mixture is not
+        itself normal; these are its first two moments, the spread of the nodes'
+        means included.
+        """
+        nodes, whitener, _ = self._evaluated(kernel, coordinates, residual, variance, values)
+        points = _as_points(coordinates, "data coordinates")
+        target = (
+            points
+            if at is None
+            else _as_points(at, "conditioning grid", dimensions=points.shape[1])
+        )
+        cross = self._array(kernel.matrix(target, points, values)) @ whitener.T
+        means = nodes.b @ cross.T
+        mean = nodes.weights @ means
+        prior = self._array(kernel.diagonal(target, values))
+        explained = cross**2 @ (nodes.weights @ nodes.precision)
+        between = nodes.weights @ (means - mean) ** 2
+        return GPConditional(mean=mean, variance=prior - explained + between)
+
+    def latent_size(self, kernel: Kernel, n_samples: int) -> int:
+        """The process's normals, then the matrix's, then its chi-square's ``nu``."""
+        estimate = self._estimate
+        return int(self._dense.latent_size(kernel, n_samples)) + estimate.n_realisations
+
+    def latent_transform(
+        self,
+        kernel: Kernel,
+        coordinates: np.ndarray,
+        whitened: np.ndarray,
+        values: Mapping[str, Any],
+        *,
+        jitter: float = 1e-10,
+    ) -> np.ndarray:
+        """A draw of the process plus the matrix's own Student-t error."""
+        estimate = self._estimate
+        size = len(estimate.scale)
+        own = self._dense.latent_size(kernel, size)
+        process = self._dense.latent_transform(
+            kernel, coordinates, whitened[:own], values, jitter=jitter
+        )
+        block = (np.arange(size), estimate.scale, estimate.factor)
+        return process + _drawn([block], estimate.n_realisations, size, whitened[own:])
 
 
 def _is_lower(factor: np.ndarray) -> bool:
@@ -458,6 +874,17 @@ class FixedCovarianceNoise(NoiseModel):
     n_realisations
         How many realisations the matrix was estimated from. Required by, and
         only meaningful for, ``"student_t"``.
+    quadrature_tolerance
+        Only for ``"student_t"`` with something added to it, whose density is a
+        one-dimensional integral. The most that computing the integral may move
+        the log-likelihood, in nats: a proved upper bound, at most 1e-6. The spacing
+        of the integral's nodes is the widest that meets it. Left at ``None``, the
+        relative error is held to 1e-12 for each block, which is as good as float64
+        gives; see "The quadrature" below.
+    quadrature_step
+        The alternative to *quadrature_tolerance*, which sets the same thing: the
+        spacing itself, in the logarithm of the Student-t's scale. Passing both is
+        refused.
     order
         The permutation already applied to the matrix, for a container that
         sorted its samples; see "Row order" below.
@@ -499,8 +926,29 @@ class FixedCovarianceNoise(NoiseModel):
 
     ``family`` here is the matrix's, not the likelihood's: compose either with
     :class:`~ampere.core.GaussianFamily`, which is the distribution of the data
-    given the true covariance. The Student-t is refused with a Gaussian process
-    beside it — the moment matching it rests on is for a fixed Gaussian term.
+    given the true covariance.
+
+    **An estimated matrix beside a Gaussian process** is exact, like one beside
+    uncertainties, and costs an eigendecomposition per evaluation
+    (:class:`EstimatedCovarianceGP`). It takes *one* matrix: with several blocks
+    the integral has one dimension per block, and the sum is refused by name.
+
+    **The quadrature.** The number of nodes is the width of the scale's
+    distribution, which the degrees of freedom and the residual set, over the
+    spacing. Half the derived spacing is twice the nodes and the same number to
+    rounding, so nothing is gained by a tolerance below the default; the loosest one
+    accepted saves about a third of the nodes. What was resolved is in
+    :attr:`quadrature_spacing`, :attr:`quadrature_nodes` and
+    :attr:`quadrature_bound`, in the ``repr``, and in one INFO record of the
+    ``"ampere.core"`` logger at construction. With several blocks the bound is their
+    sum, and a tolerance is shared between them.
+
+    A given *quadrature_step* coarser than the derived one warns, once, with its
+    bound, and one whose bound for any block is above 1e-6 is refused. So is a
+    setting so fine that more than 4096 nodes would cover the prior of the scale
+    alone. Because the spacing can change the log-density, it is part of the
+    likelihood's spec and so of the run's hash when it is not the derived one; which
+    keyword set it does not matter.
 
     Examples
     --------
@@ -526,6 +974,8 @@ class FixedCovarianceNoise(NoiseModel):
         *,
         family: str = "gaussian",
         n_realisations: int | None = None,
+        quadrature_tolerance: float | None = None,
+        quadrature_step: float | None = None,
         order: Sequence[int] | np.ndarray | None = None,
     ) -> None:
         if family not in COVARIANCE_FAMILIES:
@@ -546,6 +996,37 @@ class FixedCovarianceNoise(NoiseModel):
             raise LikelihoodError(
                 f"n_realisations is a count of at least 2, got {n_realisations!r}."
             )
+        given = {
+            name: value
+            for name, value in (
+                ("quadrature_tolerance", quadrature_tolerance),
+                ("quadrature_step", quadrature_step),
+            )
+            if value is not None
+        }
+        if given and family != "student_t":
+            raise LikelihoodError(
+                f"FixedCovarianceNoise takes {' and '.join(given)} only with family='student_t': a "
+                f"known covariance has a closed form and no quadrature."
+            )
+        if len(given) > 1:
+            raise LikelihoodError(
+                "FixedCovarianceNoise was given both quadrature_tolerance and quadrature_step. "
+                "They set the same thing, the spacing of the quadrature's nodes: the first by the "
+                "error it may leave, the second directly. Pass one."
+            )
+        if quadrature_tolerance is not None:
+            quadrature_tolerance = _check_setting(
+                "quadrature_tolerance",
+                quadrature_tolerance,
+                "the most the quadrature may move the log-likelihood, in nats",
+            )
+        if quadrature_step is not None:
+            quadrature_step = _check_setting(
+                "quadrature_step", quadrature_step, "a spacing in log(scale)"
+            )
+            assert n_realisations is not None  # family='student_t' has one
+            _check_step(quadrature_step, int(n_realisations))
         blocks, unit = _as_blocks(matrix)
         factors = []
         for position, block in enumerate(blocks):
@@ -561,6 +1042,11 @@ class FixedCovarianceNoise(NoiseModel):
                 ) from error
         self._family = family
         self._n_realisations = None if n_realisations is None else int(n_realisations)
+        self._quadrature_tolerance = quadrature_tolerance
+        self._quadrature_step = quadrature_step
+        self._quadrature = self._resolve_quadrature([len(block) for block in blocks])
+        #: Losses already warned about; shared by copies and by the solvers built here.
+        self._warned_losses: list[str] = []
         self._matrices = tuple(
             self.register_buffer("covariance" if len(blocks) == 1 else f"covariance_{i}", block)
             for i, block in enumerate(blocks)
@@ -579,6 +1065,40 @@ class FixedCovarianceNoise(NoiseModel):
         #: uncertainties they were built for: a fit asks for the same ones each time.
         self._cached_solver: tuple[tuple[bytes, bytes], FixedCovarianceSolver] | None = None
         self._cached_matrix: tuple[bytes, np.ndarray] | None = None
+        self._cached_estimate: tuple[bytes, EstimatedCovariance] | None = None
+
+    def _resolve_quadrature(self, sizes: Sequence[int]) -> tuple[float, int | None, float] | None:
+        """``(spacing, nodes, bound)``, logged; ``None`` for a known covariance."""
+        count = self._n_realisations
+        if count is None:
+            return None
+        derived = largest_step(0.5 * count)
+        if self._quadrature_step is not None:
+            spacing, origin = self._quadrature_step, "as given by quadrature_step"
+        elif self._quadrature_tolerance is not None:
+            spacing = _step_of_tolerance(self._quadrature_tolerance, count, len(sizes))
+            origin = f"from quadrature_tolerance={self._quadrature_tolerance:.3g}"
+        else:
+            spacing, origin = derived, "derived"
+        if _is_derived(spacing, derived):
+            spacing = derived
+        bound = -len(sizes) * math.log1p(-error_bound(spacing, 0.5 * count))
+        try:
+            nodes = sum(fewest_nodes(_rule(size, count, spacing, size)) for size in sizes)
+        except LikelihoodError:
+            # Refused where it is used, if it is: a matrix with nothing beside it has a
+            # closed form, and a mask leaves more degrees of freedom.
+            nodes = None
+        _LOGGER.info(
+            "ampere.FixedCovarianceNoise: quadrature spacing %.6g (%s), nodes %s, moving the "
+            "log-likelihood by at most %.2g nats. Used where uncertainties or a Gaussian process "
+            "stand beside the matrix.",
+            spacing,
+            origin,
+            "not counted" if nodes is None else f"{nodes} or more",
+            bound,
+        )
+        return spacing, nodes, bound
 
     def _permutation(self, order: Sequence[int] | np.ndarray) -> list[int]:
         given = np.asarray(order)
@@ -607,6 +1127,43 @@ class FixedCovarianceNoise(NoiseModel):
         return self._n_realisations
 
     @property
+    def quadrature_tolerance(self) -> float | None:
+        """The error allowed to the Student-t's quadrature, in nats, or ``None`` if not given."""
+        return self._quadrature_tolerance
+
+    @property
+    def quadrature_step(self) -> float | None:
+        """The spacing given for the Student-t's quadrature, or ``None`` if not given."""
+        return self._quadrature_step
+
+    @property
+    def quadrature_spacing(self) -> float | None:
+        """The spacing in use, whichever way it was set; ``None`` for a known covariance."""
+        return None if self._quadrature is None else self._quadrature[0]
+
+    @property
+    def quadrature_nodes(self) -> int | None:
+        """How many nodes an evaluation uses, over all blocks, for a residual of zero.
+
+        An outlier adds some. It is for no sample masked: with few more realisations
+        than samples, masking a few can take away most of the nodes. ``None`` for a
+        known covariance, and where the quadrature would be refused with no sample
+        masked: for no more realisations than samples, or for too many nodes.
+        """
+        return None if self._quadrature is None else self._quadrature[1]
+
+    @property
+    def quadrature_bound(self) -> float | None:
+        """The most the quadrature can move the log-likelihood, in nats, over all blocks.
+
+        A proved bound on the error of the spacing, which that error approaches where
+        the matrix dominates the other noise. The ends of the lattice leave out some
+        1e-17 of each block's density more, and float64 rounds by more than either.
+        ``None`` for a known covariance.
+        """
+        return None if self._quadrature is None else self._quadrature[2]
+
+    @property
     def n_samples(self) -> int:
         """How many observed samples the matrix covers."""
         return self._size
@@ -619,20 +1176,31 @@ class FixedCovarianceNoise(NoiseModel):
         """The declaration :meth:`~ampere.core.Likelihood.to_spec` records.
 
         Shape and family only; the entries are content, which provenance
-        fingerprints through this object's buffers.
+        fingerprints through this object's buffers. The quadrature's spacing is
+        recorded when it is not the derived one, which follows from the rest. It is
+        recorded as a spacing whichever keyword set it, so that a tolerance and the
+        spacing it resolves to are one problem.
         """
-        return {
+        described: dict[str, Any] = {
             "blocks": [int(matrix.shape[0]) for matrix in self._matrices],
             "family": self._family,
             "n_realisations": self._n_realisations,
         }
+        spacing = self.quadrature_spacing
+        if self._n_realisations is not None and spacing != largest_step(0.5 * self._n_realisations):
+            described["quadrature_step"] = spacing
+        return described
 
     def __repr__(self) -> str:
         sizes = [matrix.shape[0] for matrix in self._matrices]
         shape = f"{sizes[0]}x{sizes[0]}" if len(sizes) == 1 else f"blocks of {sizes}"
-        estimated = (
-            "" if self._n_realisations is None else f", student_t from {self._n_realisations}"
-        )
+        estimated = ""
+        if self._quadrature is not None:
+            spacing, nodes, bound = self._quadrature
+            estimated = (
+                f", student_t from {self._n_realisations}, quadrature_spacing={spacing:.6g}, "
+                f"quadrature_nodes={nodes}, quadrature_bound={bound:.2g} nats"
+            )
         return f"{type(self).__name__}({shape}{estimated})"
 
     # -- the sum of components -------------------------------------------------
@@ -650,13 +1218,16 @@ class FixedCovarianceNoise(NoiseModel):
                 f"in the sum; a scale or a jitter on them is an argument of the "
                 f"GaussianProcessNoise."
             )
-        if self._family == "student_t":
+        if self._family == "student_t" and len(self._matrices) > 1:
             raise LikelihoodError(
-                "FixedCovarianceNoise(family='student_t') cannot be summed with a "
-                "GaussianProcessNoise: a Student-t plus a Gaussian process is not a Student-t, "
-                "and the moment-matched one ampere uses for fixed uncertainties would change its "
-                "degrees of freedom and its approximation error with the kernel's "
-                "hyperparameters. Use family='gaussian' beside a GP."
+                f"FixedCovarianceNoise(family='student_t') with {len(self._matrices)} blocks "
+                f"cannot be summed with a GaussianProcessNoise: each block was estimated "
+                f"separately and has a scale of its own to integrate over, and a process that "
+                f"couples the blocks leaves one integral of {len(self._matrices)} dimensions, "
+                f"which ampere does not compute. Give one matrix if the covariance between the "
+                f"blocks was estimated too (a different likelihood, with fewer degrees of "
+                f"freedom), or leave out the Gaussian process, beside which several blocks are "
+                f"exact."
             )
         if other.BACKEND != self.BACKEND:
             raise LikelihoodError(
@@ -688,6 +1259,12 @@ class FixedCovarianceNoise(NoiseModel):
                 f"FixedCovarianceNoise's covariance is in {self._unit} but the observed "
                 f"{type(observed).__name__} is in {observed.unit}, whose covariance is in "
                 f"{observed.unit**2}. Convert it with .to(...)."
+            )
+        if self._family == "student_t" and family.ALLOWS_COMPLEX:
+            raise LikelihoodError(
+                "FixedCovarianceNoise(family='student_t') is for real data: a complex sample is "
+                "two draws from the shared covariance, whose estimate's sample size and marginal "
+                "are not the real formula's. Use family='gaussian'."
             )
         self._check_order(observed)
         self._warn_unitless(observed)
@@ -774,12 +1351,6 @@ class FixedCovarianceNoise(NoiseModel):
     def check_compatible(self, family: LikelihoodFamily, observed: FunctionSamples) -> None:
         """The checks of :meth:`check_covers`, and that the sum has a density."""
         self.check_covers(family, observed)
-        if self._family == "student_t" and family.ALLOWS_COMPLEX:
-            raise LikelihoodError(
-                "FixedCovarianceNoise(family='student_t') is for real data: a complex sample is "
-                "two draws from the shared covariance, whose estimate's sample size and marginal "
-                "are not the real formula's. Use family='gaussian'."
-            )
         retain = np.asarray(observed.valid).ravel()
         if np.any(retain):
             self.solver_for(observed, retain)
@@ -817,8 +1388,37 @@ class FixedCovarianceNoise(NoiseModel):
                     factor = _factor(matrix)
                 blocks.append((np.arange(start, start + count), matrix, factor))
                 start += count
-            self._cached_solver = (key, self.SOLVER(blocks, sigma**2, self._n_realisations))
+            self._cached_solver = (
+                key,
+                self.SOLVER(
+                    blocks,
+                    sigma**2,
+                    self._n_realisations,
+                    self.quadrature_spacing,
+                    self._warned_losses,
+                ),
+            )
         return self._cached_solver[1]
+
+    def estimate_for(self, observed: FunctionSamples, retain: np.ndarray) -> EstimatedCovariance:
+        """The estimated covariance of the retained samples, for a GP's solver (**W8.28**)."""
+        matrix = self.retained_matrix(observed, retain)
+        key = retain.tobytes()
+        if self._cached_estimate is None or self._cached_estimate[0] != key:
+            assert self._n_realisations is not None  # the family is student_t
+            size = len(matrix)
+            degrees = _degrees(size, self._n_realisations)
+            self._cached_estimate = (
+                key,
+                EstimatedCovariance(
+                    scale=matrix * ((self._n_realisations - 1) / degrees),
+                    factor=_factor(matrix),
+                    n_realisations=self._n_realisations,
+                    rule=_rule(size, self._n_realisations, self.quadrature_spacing, _rank(matrix)),
+                    warned=self._warned_losses,
+                ),
+            )
+        return self._cached_estimate[1]
 
     def kernel_for(self, observed: FunctionSamples) -> Kernel:
         """A kernel of zero amplitude: this component has no process of its own."""

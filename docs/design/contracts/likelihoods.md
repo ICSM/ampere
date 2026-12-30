@@ -685,33 +685,157 @@ of `p` retained samples and `ν = N − p`:
 p(r) = Γ(N/2) / ( [π(N−1)]^{p/2} Γ(ν/2) ) · |Σ_P|^{−1/2} · [1 + rᵀ Σ_P⁻¹ r / (N−1)]^{−N/2}
 ```
 
-a multivariate t with `ν` degrees of freedom and scale `T = Σ_P (N−1)/ν`.
-Independent errors `G = diag(σ²)` beside it have no closed form; they enter by
-the moment matching of Heavens, Whiteway and Sellentin (2026,
-arXiv:2604.19463, eqs. 11 to 14), which keeps the sum's covariance and its
-multivariate kurtosis and needs `ν > 4`:
+a multivariate t with `ν` degrees of freedom and scale `T = Σ_P (N−1)/ν`. It
+assumes that the realisations are Gaussian and that their mean was estimated
+from them (a mean known in advance would leave one more degree of freedom).
+
+**Anything added to it enters exactly** (*Amended W8.28: the moment-matched form
+of W8.16 is replaced, and the sum with a GP, refused until then, is admitted*).
+A Student-t is a normal whose covariance is divided by a Gamma variable `λ`, so
+with `A` the covariance of everything else, `diag(σ²)`, `K(θ)` or both, the
+marginal over the true covariance is one integral over one variable:
 
 ```
-V  = G + ν/(ν−2) T,        M = V⁻¹ T
-κ  = 2ν² / ((ν−2)² (ν−4)) · [ (tr M)² + 2 tr M² ]
-ν* = 4 + 2p(p+2)/κ,        T* = (ν*−2)/ν* · V
+p(r | θ) = ∫₀^∞ Gamma(λ; ν/2, ν/2) · N(r; 0, A(θ) + T/λ) dλ
 ```
 
-It is the exact form at `G = 0` and a normal as `G` dominates. In between it is
-good where the data are and not in the tail: for three samples, 24
-realisations and comparable errors it was measured within about 0.06 of the
-exact log-density to a Mahalanobis distance of 3 in every direction (0.03 in
-most), and up to about 2 either way at 6. Draws are made from the exact sum, not
-from the matched t.
+exactly, provided that the process and the errors are independent of the true
+covariance and the realisations contained neither. `λ` scales the matrix alone:
+scaling the whole sum would be a Student-t *process*, a different model, which
+ampere does not have. With `R Rᵀ = A + T`, `R⁻¹ T R⁻ᵀ = V diag(e) Vᵀ` and
+`z = Vᵀ R⁻¹ r`, the normal at every `λ` is a sum over `N` numbers,
 
-*The matched form's level is not its shape.* At small `ν` the level is off: for
-`p = 3`, `N = 8` (`ν = 5`) and `σ = 0.1` it gives a log-density of 0.017 where
-the exact convolution gives 0.203, an error of about 0.2 nats, and up to about
-0.35 of either sign was measured within a distance of 3. Its 68 and 95 per
-cent regions nevertheless hold 0.66 to 0.69 and 0.95 to 0.96 of the exact sum's
-draws for `ν` from 5 to 50. Parameter inference is therefore safe; the level of
-the log-likelihood should not be used for an evidence or a model comparison at
-small `ν`.
+```
+log N(r; 0, A + T/λ) = −(N/2) log 2π − log|R| − ½ Σᵢ [ log mᵢ + zᵢ²/mᵢ ],
+mᵢ = 1 − eᵢ + eᵢ/λ
+```
+
+so one evaluation is one Cholesky and one symmetric eigendecomposition, O(N³),
+and O(N) per node. Beside uncertainties alone the decomposition is a constant
+and is made once per block.
+
+*The quadrature* is the trapezoid rule in `log λ`. Its error is bounded by a
+proof, not by an experiment: in the strip `|Im log λ| < π/2` the integrand is at
+most `cos(y)^{−(ν+N)/2}` times its value at a shifted real point, whatever `A`,
+`T`, `r` and the kernel are, and the relative error of a lattice of spacing `h`
+is therefore at most
+
+```
+B(h) = min_{0<y<π/2}  2 cos(y)^{−(ν+N)/2} / (e^{2πy/h} − 1).
+```
+
+The spacing is **derived** as the largest with `B(h) = 10⁻¹²`. The extent of the
+lattice is derived too, from `ν`, `N` and the residual, since an outlier moves
+the integrand to small `λ`: the number of nodes follows (78 for one sample at
+`ν = 5`, 166 for 50, 391 for 300, and about 1400 at `ν = 1`, `N = 300`; more for
+an outlier).
+
+Two keywords override it, one of them at a time: giving both is a
+`LikelihoodError`, because they set the same thing (*ruled by Peter, 2026-12-29*).
+
+- **`quadrature_tolerance=ε`**, in nats, is the one offered first. It is the most the
+  quadrature may move the log-likelihood. A relative error of the density of at
+  most `B` moves its logarithm by at most `−log(1 − B)`, and the errors of `b`
+  independent blocks add, so the spacing is the largest with
+  `B(h) = 1 − e^{−ε/b}`, rounded down to six digits. It must be finite, above zero and **at most 10⁻⁶**. The
+  proof would support any `B < 1`; the ceiling is a choice. A millionth of a nat is
+  invisible in any posterior or evidence, and past it a wider spacing saves
+  little time while the error grows by orders of magnitude for a few tenths of
+  the spacing (0.19 nats at a bound of 0.55), with nothing else to show it.
+- **`quadrature_step=h`** gives the spacing itself. One **coarser than the derived
+  one warns**, once, with its bound; one whose bound for a block **exceeds 10⁻⁶ is
+  refused**, at construction, because the bound depends on `ν + N`, the number of
+  realisations, whatever the mask. A tolerance does not warn: it is the user's
+  statement of the error accepted.
+
+Neither is a number of nodes, because the extent moves with the residual: a fixed
+number would move every node with the parameters. A quadrature that needs more than
+4096 nodes to cover the prior of `λ` alone is refused, **where it is used**: when a
+block's constants are computed, not at construction, because a matrix with nothing
+beside it has a closed form and a mask leaves more degrees of freedom. A very fine
+setting asks for that many, and so does the derived spacing with one degree of
+freedom beyond some 3000 samples; the message names the cause.
+
+The bound is on the error of the spacing, and the error can come close to it where `T`
+dominates `A`. It leaves out what the lattice's two ends omit, at most some 10⁻¹⁷ of
+a block's density each, and float64's rounding, which is larger than either.
+
+What was resolved is read from `quadrature_spacing`, `quadrature_nodes` (over all
+blocks, for a residual of zero and no mask) and `quadrature_bound` (nats, over all
+blocks), is in the `repr`, and is logged once at construction, at `INFO` on
+`"ampere.core"`, for the default as for either keyword.
+
+A spacing can change the density, so one **that is not the derived one** is recorded in
+the likelihood's description, as `quadrature_step`, and enters the problem's hash
+with it. Which keyword set it is not recorded: a tolerance and the spacing it
+resolves to are one problem, and so are the default, the derived spacing given
+by hand and a tolerance of 10⁻¹² per block (a spacing within 10⁻¹² of the derived one,
+relatively, is replaced by it). The number recorded is the number used. A
+spacing from a tolerance is rounded because the last bits of `largest_step` follow
+the machine's `log` and `sin`, and a hash must not.
+
+*What 10⁻¹² is not.* It is the error of the **quadrature**, relative to the
+density. The computed log-density also carries the rounding of the
+decomposition. The `eᵢ` are known to about `N × 2·10⁻¹⁶` **of the largest of
+them**, not of one, so a matrix that is small beside the rest in *every* direction
+loses nothing, however small it is. Two things follow.
+
+- A direction `T` does not have, because its rank is below `N` or a row was struck,
+  must keep a Gaussian's tail. The rank is counted once, from the correlation
+  matrix of `T`, and all but that many of the largest `eᵢ` are set to zero, whatever
+  rounding left in them.
+- A direction `T` does have, but with an `eᵢ` below `N × 2·10⁻¹⁶` of the largest, is
+  set to zero as well, and a residual there meets a Gaussian's tail instead of a
+  Student-t's. **That is a loss**, of nothing for a typical residual and of 160 to
+  180 nats per direction for one of 20σ at `ν = 1`, and it is warned about **whatever
+  the residual**, once per noise model, naming the cause and the remedy. The size
+  is not stated, because it belongs to a residual and the warning to the model.
+  It takes one block whose directions differ by some fifteen orders of magnitude
+  relative to the other noise. An `eᵢ` a little above that limit is less exact
+  than `10⁻¹²`, silently: the worst of 1200 full-rank cases checked, at 30σ beside a
+  smooth kernel with a jitter of `10⁻¹⁰`, was off by 0.02 nats.
+
+What the conditioning of `A + T` costs any Gaussian likelihood it costs this one
+too, and no more. The check is made on the numpy path, when a block's constants
+are computed or a GP is evaluated. The compiled densities of torch and jax cannot
+warn; the engines that sample them evaluate the numpy path too, at the start and
+for each draw's pointwise terms, but a point only the compiled path visited is
+not covered. One evaluation uses at most 16384 nodes. Many degrees of freedom (10⁷ or more) and
+a residual of 10⁴σ or more can need more; the lattice is then cut, the
+log-density is far too low (by a factor of three at `ν = 10⁸`, 10⁵σ), and that
+warns likewise. The numpy and torch paths hold several arrays of nodes × `N`, which a
+finer spacing enlarges (four times the nodes took twelve times as long at
+`N = 400`); jax works in blocks of 64 nodes.
+
+*Its limits.* At `A = 0` it is the closed form above, which is what is evaluated.
+As `ν → ∞` it is the Gaussian of covariance `A + Σ_P`, approached as `1/ν`: the
+prior of `λ` is evaluated without cancellation, so nothing switches over and no
+`ν` is too large. Where `T = 0` it is the Gaussian of `A` alone.
+
+*Derivatives.* The gradient and the Hessian with respect to `A` and `r` are
+written out, not found by differentiating the decomposition, whose derivatives
+divide by differences of eigenvalues that may be equal. A third derivative is
+refused by name (`CapabilityError`); on torch so is forward mode, by torch. Where
+`A + T` has no Cholesky factor the value is `−∞` and the gradient NaN, as for
+`DenseGP` alone: not zero, which would read as a stationary point.
+
+*Reading its regions.* The density is calibrated for a true covariance drawn
+from *its* posterior given the matrix: 68 and 95 per cent regions of `r` held
+0.681 and 0.951 of such draws, and those of a kernel's fitted amplitude 0.70 and
+0.92 (±0.04 and 0.02; 30 samples, `ν = 5`). For a true covariance held *fixed*
+while matrices are drawn around it, neither holds when `N` is close to `p` and
+other noise is present. The regions of `r` **over-cover** (0.833 and 0.991 at
+`p = 10`, `N = 20`). A kernel's hyperparameters may **under-cover**: with 35
+realisations of 30 samples, and a matrix larger than the process, the amplitude
+came out too large by a factor 1.5 on average, with coverages 0.44 and 0.66 (0.35 and
+0.61, ±0.04, on other data sets of the same kind). Such
+a matrix is far too small in some directions, and the process takes up what it
+misses. How much depends on the matrix's size beside the process as well as on
+`ν`: with 60 realisations they were 0.70 and 0.91 where the two had the same
+standard deviation, and 0.62 and 0.90 (±0.02 and 0.01) where the matrix's was twice
+the process's. That is a property of the
+marginalisation's prior, not an error of the computation; the remedy is more
+realisations, or fewer, wider bins.
 
 *Blocks are separate estimates*, each with its own `ν_b = N − p_b`. One dense
 matrix that happens to be block-diagonal is a different likelihood under
@@ -747,20 +871,43 @@ the fit does not use is more often a mistake than not, so the reader zeroes
 that row and column to say it is meant); a singular matrix with nothing added
 to it; a container that sorted its samples, unless `order=` matches; a container
 reordered to the model's labels (a matrix has no names to
-follow); an estimated covariance with `N ≤ p`; an estimated covariance **with a
-GP** (below); a GP solver other than `DenseGP`; `IndependentNoise` as an
+follow); an estimated covariance with `N ≤ p`; an estimated covariance in
+**several blocks with a GP** (below); a GP solver other than `DenseGP`; `IndependentNoise` as an
 addend, whose `σ` is already in the sum; two fixed covariances, which are one.
 Uncertainties equal to the matrix's own diagonal are scored, with a warning
 that the variance is counted twice.
 
-**Why `student_t` plus a GP is refused.** The density exists: a t is a normal
-whose scale is divided by a Gamma variable `τ`, so the sum's density is
-`∫ Gamma(τ; ν/2, ν/2) N(r; 0, K(θ) + G + T/τ) dτ`. It has no closed form. The
-moment-matched stand-in was derived for a *fixed* Gaussian part; with `K(θ)` in
-it, `ν*` and the error of the approximation both move with the
-hyperparameters, which biases the very parameters being fitted by an amount
-nobody has measured. Integrating over `τ` numerically would be exact, at one
-factorisation per node.
+**`student_t` beside a GP takes one matrix and `DenseGP`.** With several blocks
+each has its own `λ_b`, and a process that couples the blocks leaves an integral
+of one dimension per block that does not factorise: refused by name, the ways
+out being one matrix, if the covariance between the blocks was estimated too, or
+no GP. (Beside uncertainties the blocks stay independent, and any number of
+them is exact.) Every other solver exists because it never forms the matrix that
+has to be decomposed here, and refuses: `QuasisepGP`, `HilbertSpaceGP`,
+`EquispacedFourierGP` and `VecchiaGP`, through
+`GPSolver.with_estimated_covariance`, the hook a solver implements to admit it. So does
+a dense solver in less than float64, and on torch a `FixedCovarianceNoise` in
+less than float64 beside uncertainties. *Refusing float32 only for a matrix it
+cannot resolve was tried and is not possible before the density is evaluated.*
+Beside a GP the `eᵢ` belong to `T` against `A(θ) = K(θ) + diag(σ²)`, so they move
+with the hyperparameters, and their spread does not decide the error by itself.
+Measured with a 20σ residual in the faintest direction (the largest of twelve
+random bases, against the exact decomposition): with `T` as large as `σ²`, 10
+samples and 15 realisations, the error is 4·10⁻⁶ nats when that direction's `eᵢ` is
+as large as the rest, 2·10⁻⁴ at 10⁻² of the largest `eᵢ`, 0.01 at 10⁻⁴, 2 at 10⁻⁶; at
+the one ratio of 0.1 it is 2·10⁻⁵ nats for `T = σ²` and 2 for `T = 10⁶σ²` (30 with 100
+samples). Beside uncertainties alone nothing would be gained: the decomposition is
+made once in float64, and a lowered torch problem scores in float64 whatever the
+`dtype` of its noise model. A sum takes one
+process: a second one, or a joint group's, is refused by name. `conditional` returns the mean and variance
+of the mixture, the leave-one-out terms are ratios of two such marginals
+(losing a sample leaves `ν` unchanged), and the draws are a Student-t plus a
+normal.
+
+*The degrees of freedom under a mask.* A masked sample whose row and column were
+struck to zero is excised, and `ν = N − p` counts the samples *retained*. A
+row struck for a sample that is **not** masked stays in `p`, so its block keeps
+the smaller `ν`.
 
 ## 6. Kernels: declared neutrally, hyperparameters are ordinary parameters
 
@@ -1193,7 +1340,7 @@ definition of the right answer.
 | `DenseGP` | yes | anything, O(N³) | **implemented** — the correctness anchor |
 | `QuasisepGP` | yes | one ordered axis, quasiseparable kernels and `Sum`s of them, O(N) | **implemented** (W2.3, celerite2; six families and `Sum` since W4.5) — `conditional_loo` deferred on the numpy solver; supplied by both differentiable backends' own |
 | `HilbertSpaceGP` | **no** | stationary kernels with a closed-form spectral density (the three Matérns, `SquaredExponential`, `SHO`, `Sum`s of those, and so `SpectralMixture`), 1–3 axes, O(N m + m³) | **implemented** (W5.4) on all three backends — `conditional_loo` exact in the approximation; latent block of size `m` |
-| `EquispacedFourierGP` | **no** | as `HilbertSpaceGP`, on an *equispaced* frequency grid, `O(N 2^d m + m³)` | **shipped** (W5.6's prototype, promoted at W8.7) on all three backends — `conditional_loo` exact in the approximation; latent block of size `m`; batchable on torch and jax |
+| `EquispacedFourierGP` | **no** | as `HilbertSpaceGP`, on an *equispaced* frequency grid, `O(N + m log m + m³)` by non-uniform FFT from 10⁴ points up, `O(N 2^d m + m³)` by direct sums below | **shipped** (W5.6's prototype, promoted at W8.7; the transform at W8.37) on all three backends — `conditional_loo` exact in the approximation; latent block of size `m`; batchable on torch and jax |
 | `VecchiaResponseGP` | **no** | any kernel, any dimension, no rank limit, `O(N k³)` | **implemented** (W5.6) — a bake-off prototype on the reference backend only, not a shipped strategy |
 | `WindowedSparseGP` | no | any kernel, any dimension | slot; see below |
 | `InducingPointGP` (SVGP) | no | 2D+ | slot; Phase 5 |
@@ -1362,8 +1509,8 @@ column is the approximation and nothing else.
 (False, False)
 >>> (EquispacedFourierGP.DIFFERENTIABLE, VecchiaResponseGP.DIFFERENTIABLE)
 (False, False)
->>> EquispacedFourierGP(basis_size=(17, 17)).provenance_config()
-{'basis_size': [17, 17], 'boundary_factor': 2.0}
+>>> EquispacedFourierGP(basis_size=(17, 17), assembly="direct").provenance_config()
+{'basis_size': [17, 17], 'boundary_factor': 2.0, 'assembly': 'direct'}
 >>> VecchiaResponseGP(neighbours=30).provenance_config()
 {'neighbours': 30, 'ordering': 'random', 'seed': 0}
 
@@ -1566,12 +1713,9 @@ name: `DIFFERENTIABLE`, `BATCHABLE`, and in the conformance battery at the same
   (`tests/core/test_efgp.py`, and the twins' own rows at `1e-9`).
 * **`log|M|` is an exact Cholesky, never a stochastic estimate**, for the reason
   above.
-* **There is no FFT in the likelihood.** `G` is a sum over samples at arbitrary
-  coordinates, so it is assembled by the separable products of W5.6
-  (`O(N 2^d m)`), not by a transform; a non-uniform FFT would reach
-  `O(N + m log m)` for that step at the price of a tolerance of its own. The direct
-  sums are the first assembly and not the intended one: W8.37 is to replace them
-  with non-uniform FFTs (`finufft`) on every backend. The uniform FFT remains in
+* **`G` is a sum over samples at arbitrary coordinates**, which W8.7 assembled by the
+  separable products of W5.6 (`O(N 2^d m)`) with no FFT in it. *Superseded at W8.37*
+  for large N by the subsection below. The uniform FFT remains in
   `toeplitz_matvec` and the conjugate-gradient route built on it, which W5.6
   measured and no solver calls.
 * **`condition`'s mean is one solve against the factor**, on every backend:
@@ -1618,6 +1762,102 @@ jax, and Vecchia, on the reference alone, 0.64, 2.6 and 10.2 s at the three size
 Which solver to use, by data shape and device, is
 `docs/source/solvers.rst`'s table, from the measurement in
 `docs/design/performance_memo.md` §10.
+
+### `EquispacedFourierGP`'s sums by non-uniform FFT (*Amended W8.37*)
+
+Ruled by Peter on 2026-12-28: a non-uniform FFT replaces the direct sums on every
+backend. The declaration, the grid, the represented covariance, the exact Cholesky
+and `approximation_envelope` are unchanged; what changes is how the solver's sums
+over the data are taken, and what its per-sample quantities cost.
+
+* **The coordinates are rescaled** to `x′ = h (x − c)`, with `h` the grid's spacing
+  and `c` its centre, so that every phase is an integer order times `x′`. With
+  `D = σ² + jitter²`:
+
+  | Quantity | Sum | Transform |
+  |---|---|---|
+  | Toeplitz generator | `G[δ] = Σ_p D_p⁻¹ e^(−iδ·x′_p)`, `2n_a − 1` orders an axis | type 1 |
+  | right-hand side | `b[j] = Σ_p (r_p/D_p) e^(−ij·x′_p)`, `n_a` orders | type 1 |
+  | conditional mean | `μ(x) = Re Σ_j √w_j β_j e^(ij·x′)`, `β = M⁻¹(√w ⊙ b)` | type 2 |
+  | conditional variance | `v(x) = Re Σ_δ a[δ] e^(iδ·x′)`, `a[δ] = Σ_(j−k=δ) √(w_j w_k) (M⁻¹)_jk` | type 2 |
+  | leave-one-out | `(A⁻¹r)_p = (r_p − μ_p)/D_p`, `(A⁻¹)_pp = 1/D_p − v_p/D_p²` | the two above |
+  | latent draw | the real columns' coefficients folded into one complex grid | type 2 |
+
+  The variance and the leave-one-out terms cost `O(N m²)` before; they now cost
+  `O(m³)` once and `O(1)` a sample. The twins read the same `G` through its cosine
+  and sine halves, as at W8.7.
+* **The rule.** The transform from `ASSEMBLY_THRESHOLD = 10 000` points up, the direct
+  sums below, one number on every backend. It is **provisional**, read off a CPU
+  table, and is set again when the accelerator is measured. It is applied to each
+  sum's own points, so a conditioning grid is judged by its own size. The direct sums
+  are kept as the small-N path and as the tests' oracle.
+* **The switch is `assembly=`**, keyword-only: `"auto"` (the default), `"direct"` or
+  `"nufft"`. It is an `InitVar`, like the jax solvers' `precision` and `device`:
+  **configuration, not a declaration**, absent from `to_spec()` and from every hash.
+  No stored hash moved. `provenance_config()` records the assembly asked for, the
+  threshold, the tolerance, and the library with its version. A new
+  `GPSolver.provenance_at(n_samples)`, which is what a run stores under
+  `ampere_solver_config`, adds the path taken (`assembly_used`); for every other
+  solver it is `provenance_config()`.
+* **The tolerance is fixed at 1e-12** (`TRANSFORM_TOLERANCE`), relative to the sum of
+  the strengths' magnitudes, and is not a setting. At 1e-9 the backends stop
+  agreeing to `tolerances.cross_backend`, which stays where it was; and because the
+  value is in no hash, two runs that share one may not differ by more than the
+  backends already do. The two assemblies agree to about 1e-10 nats at N = 100 and
+  1e-8 at 2 × 10⁴.
+* **A high signal-to-noise ratio costs digits on both paths.** The quadratic form is
+  `rᵀD⁻¹r − bᵀM⁻¹b`, two numbers of order `Σ r²/D` whose difference is of order N, so
+  the relative error of either sum, whether rounding or the transform's tolerance, is
+  multiplied by the square of the ratio. Against a 50-digit truth at N = 12 000 and
+  m = 33 (three backends): at 10³ the direct sums are 6e-6 to 2e-5 nats out and the
+  transform 2e-5; at 10⁴ 0.001 to 0.003 and 0.001; at 10⁵ 0.02 to 0.04 and 0.12 to
+  0.15; at 10⁶ 7 to 36 and 5 to 7. **Neither is good to 0.01 nats from 10⁵ up**, and
+  `assembly="direct"` is no remedy. At N = 1500, where `"auto"` takes the direct sums,
+  they are the better by 10 to 100 times (0.003 to 0.005 nats at 10⁵).
+* **Derivatives are held to a truth, not to the other path** (*amended W8.37*). jax's
+  own differentiation of `|L⁻¹b|²` multiplies rounding by the condition number of
+  `L`: until W8.37 the jax twin's gradient and Hessian had no correct digit at 10⁴, on
+  either path, with a value right to 1e-4. Its two scalars now carry implicit rules
+  (`ampere.backends.jax._definite`), and `tests/backends/test_fourier_assembly.py`
+  checks every backend's gradient and Hessian against 50-digit numbers. **torch's
+  forward mode still has the fault** (`torch.func.jacfwd`, and `torch.func.hessian`,
+  which uses it): at 10⁴ they were 9 to 61 % and 2 to 12 % out. Its reverse mode, which
+  is all ampere uses (`torch.autograd.functional.hessian` in the optimisers), gave a gradient within
+  5e-5 of the truth there; the worst case was the length scale's in two axes with unequal
+  noise, where jax's is now 2e-8 out.
+* **The libraries.** `finufft` for the reference path and torch, a base dependency;
+  `jax-finufft` for jax, in the `jax` extra except on Windows, where it has no wheel;
+  `cufinufft` for torch on a CUDA device, looked for and never required. The torch
+  binding is ampere's own (`ampere.backends.torch._nufft`): the transform is linear
+  and each type is the other's adjoint, so its backward pass is itself
+  differentiable. `pytorch-finufft` 0.1.0 returns a wrong Hessian with no error, and
+  the optimisers here take one. **A change to either binding is therefore held to
+  the Hessian**, not to the gradient alone (`tests/backends/test_fourier_assembly.py`).
+* **Every assembly is in float64**, whatever precision the solve runs in.
+* **Where the library is missing**, `"auto"` keeps the direct sums: silently below the
+  threshold; above it with an `AmpereAssemblyFallbackWarning` that names the fix; and
+  on a CPU with a `LikelihoodError` once the direct tables would pass 0.5 GB. On an
+  accelerator it warns and carries on. `assembly="direct"` asks for the sums by
+  name and neither warns nor refuses.
+* **Two hazards of the library are guarded in one place** (`ampere.core._nufft`). A
+  coordinate that is not finite ends the process inside finufft, so it is refused
+  first. Its threads: **a CPU transform runs on one unless the user asks for more**,
+  whatever `OMP_NUM_THREADS` says. On all cores a small transform was up to a hundred
+  times slower on a busy machine; on an idle one the threads gain a factor of 1.5 to
+  four from 10⁵ points up.
+* **`nufft_threads: int | None = 1` sets the count**, a keyword-only `InitVar` beside
+  `assembly` and like it: in no spec and no hash, and recorded by
+  `provenance_config()`. A positive integer is handed to every CPU transform; `None`
+  hands the library no count, so it takes OpenMP's default; anything else is refused at
+  construction. Where the argument is left at its default, the environment variable
+  `AMPERE_NUFFT_THREADS` decides, read at each transform (on jax, at each trace): an
+  integer, or `none` or nothing for `None`; anything else raises at the first transform.
+  **An argument that was passed wins, an explicit `1` included.** A GPU ignores both. The
+  last bits of a result depend on the count. For any count above one finufft 2.6 starts
+  OpenMP's whole pool, so `OMP_NUM_THREADS` has to match for the count to help. After a parallel transform a second one in a
+  forked child waits for ever, so in a process forked from one that had imported ampere
+  the count is held to one, with an `AmpereForkedTransformWarning`; `spawn` and
+  `forkserver` workers keep theirs.
 
 ### The right-hand side may carry several realisations (*Amended W4.2*)
 
@@ -2938,7 +3178,8 @@ Each is a decision, not an oversight. Each has an extension point.
    (§5): a GP's kernel is a function of coordinates, and `σ` is a diagonal.
    What remains: beside a GP it needs `DenseGP`, since an arbitrary matrix has
    no quasiseparable or reduced-rank form; the Student-t for an estimated
-   matrix is refused with a GP and on complex data; it does not enter a
+   matrix is refused with a GP when it comes in several blocks, and on complex
+   data (*amended W8.28*); it does not enter a
    `JointGaussianProcessNoise`; and it follows row order, not names.
 
 ## 16. What this contract hands to the specs downstream

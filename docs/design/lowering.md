@@ -1336,11 +1336,31 @@ it lowers as a site; it is §7's buffer case with one refinement.
   in numpy, on the retained samples, and what crosses per block is the whitener
   `L⁻¹`, the log-normaliser and the degrees of freedom. The native density is a
   matrix-vector product and a sum: no Cholesky is traced, and none is
-  differentiated. The container's uncertainties are in those constants, which
+  differentiated. For an estimated matrix beside uncertainties (*W8.28*) the
+  whitener is `VᵀR⁻¹`, the block's eigenvalues `e` and its lattice (a spacing, a
+  last node, a bound's constants and the matrix's rank) cross with it, and the sum runs over the
+  nodes. The container's uncertainties are in those constants, which
   is allowed because they are not parameters either.
 - **Added to a GP, the retained matrix crosses** and is summed with `K(θ)`
   before the backend's own Cholesky. Only a solver that forms the full matrix
   can do that, so `with_fixed_covariance` is refused by every other one.
+- **An estimated matrix added to a GP is one node with rules of its own**
+  (*W8.28*). `solver_for` returns the dense solver's
+  `with_estimated_covariance(estimate)`, whose native method hands `T`,
+  `A(θ) + T` and `r` to one function: Cholesky, eigendecomposition, lattice.
+  That function is not differentiated by the framework. Its cotangents are
+  `½ (Σ_q w_q b_q b_qᵀ − Σ_q w_q P_q)` for `A` and `−Σ_q w_q b_q` for `r` over the
+  nodes' weights, precisions and solves, all functions of the decomposition that
+  do not divide by differences of eigenvalues. jax holds the rule as a
+  `custom_jvp`, so `jit`, `vmap`, reverse and forward mode compose; torch as an
+  `autograd.Function` with its own `vmap`, reverse mode only. The second
+  derivative is a rule of the same kind, and a third raises `CapabilityError`
+  (a `NotImplementedError`) when it is asked for.
+- **The lattice's extent is data-dependent, its nodes are not.** The nodes are
+  the integers' multiples of a constant spacing and `θ` only moves which of them
+  are summed, where the terms are negligible, so the derivative of the sum is
+  the sum of the derivatives. jax sums blocks of 64 nodes in a `while_loop`
+  inside the rule; a mapped evaluation runs to the longest window in its batch.
 - **The solver is read per dataset**, through `noise.solver_for(observed,
   retain)` and not `noise.solver`, because the constants belong to the retained
   samples. One noise object on two datasets gives two solvers.
