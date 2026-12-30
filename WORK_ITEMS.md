@@ -6130,7 +6130,10 @@ else is declared by the author** through a hook such as
 `foreign_functions()`; (3) **the present walk stays as a detector that
 warns** when it finds a function outside the set that is not declared. The
 hashes of holdings outside the guaranteed set move, which is cheapest before
-a release records any. (4) **The hold is stated as narrowly**, its documented
+a release records any. **Ruled 2026-12-30 (a):** an undeclared function that the detector finds
+**still enters the hash**, and draws the warning; so no hash moves, and the
+hash of such a holding rests on a detector whose reach is not promised (say
+so in `results.md` §9). (4) **The hold is stated as narrowly**, its documented
 jax gap with it: held when called directly on the evaluating thread,
 otherwise refused where ampere can tell, and the silent cases listed. The
 known one is a constant direct call plus a stored or module-level `lax.cond`
@@ -6146,10 +6149,7 @@ field is recorded as a marker, for datasets and joint groups alike; the walk
 already records the function itself.
 
 **Questions the record does not settle:** the hook's spelling, and which
-classes may carry it; the depth; whether an undeclared function that the
-detector finds still enters the hash (the third review's variant, under which
-no hash moves) or only draws the warning (under which those holdings' hashes
-move, as the ruling expects); whether the `lax.cond` case can be closed (the
+classes may carry it; the depth; whether the `lax.cond` case can be closed (the
 fix agent says it needs a check while the fit runs) or stays documented; what
 the marker says. **Not in scope:** the spellings `fixed_arguments=True` and
 `realise(problem, *, gradient=True)`, both ruled kept. **Depends:** W8.20 (PR
@@ -6529,6 +6529,74 @@ script that shows it, and how often over 20 runs; the cause named, or what
 was ruled out; if it is ampere's, a fix and a subprocess test asserting exit
 code 0; if it is another package's, a known-issues line with a way round it,
 and a report drafted for Peter and not posted; gates torch.
+
+### W8.60 — The examples' convergence at their default budgets [M; Opus] (drafted 2026-12-30 from Peter's ruling of 2026-12-29 on PR #109; wanted before `1.0.0b3`)
+Three examples fail their own convergence check as shipped, on the old grids
+and the new alike: `linear_sed` (R-hat about 2.6), the GP arms of
+`photometry_spectra` (up to about 2) and `sed_composition` (up to 1.33).
+Their pages say so since PR #109, and `linear_sed`'s quoted intervals are
+narrower than converged ones (the intercept's about half). Longer runs tried
+at review still stood at R-hat 1.13–1.16, so a larger number is not known to
+be enough. **Ruled:** measure first, change second. **Questions the record
+does not settle:** whether each example keeps emcee at a larger budget or
+moves to another engine; what `tests/examples` may cost on CI. **Depends:**
+W8.26 (PR #109). **Accept:** for each of the three, a table with every
+quantity for every arm tried — engine, budget, wall time, R-hat range,
+minimum bulk ESS, the quoted parameters with intervals — and the time
+`tests/examples` takes before and after in each environment; the examples
+passing their own check at the budgets chosen, or the reason one cannot,
+stated on its page; quoted numbers re-derived wherever a budget changes; no
+pin on draws (pin ESS); a changelog line; gates dev, torch and jax for
+`tests/examples`, and the docs build.
+
+### W8.61 — The twins' calibration priors: a width on ln where legacy's is on log10 [S; Opus] (drafted 2026-12-30 from Peter's ruling of 2026-12-29 on PR #112)
+The star-disc twin's RVS calibration prior is `lognorm(0.10)`, a width on the
+natural logarithm, where legacy's `calUnc=0.10` is a width on log10: the
+twin's prior is 2.3 times narrower (95 per cent range 0.822–1.217 against
+0.637–1.570). It predates PR #112, which corrected the same confusion for
+the IRS arms and lists this one under "Still different".
+`phoenix_star.py`'s `calUnc=0.0025` probably has it too. **Ruled:**
+corrected here, with its own re-runs, not in PR #112. **Depends:** W8.30 (PR
+#112). **Accept:** each calibration prior in the two twins checked against
+the legacy class to rounding, as PR #112's test does for the IRS scale; the
+recorded runs re-run with `recorded_runs.py` (about 1.5 h of NUTS at the
+measured rates) and every table and quoted number that moves replaced, old
+beside new in the PR; `migrating.rst`'s "Still different" list shortened;
+the held HD 105 optical diagnosis not touched; a changelog line; gates
+`tests/examples` in dev, torch and jax, and the docs build.
+
+### W8.62 — An error-weighted GP kernel for the star-disc twin's IRS arms [M; Opus] (drafted 2026-12-30 from Peter's word of 2026-12-29 on PR #112: an exploration, for later; not before `1.0.0b3`)
+Legacy weights its GP's amplitude by each sample's quoted error; the twin has
+one amplitude per arm, accepted by Peter as a stated difference. The quoted
+errors vary 9 times along SL and 23 times along LL, so the twin loosens the
+best-measured samples more than legacy does (the smallest-error LL sample by
+1.18 against 1.08) and barely touches the worst (1.002 against 1.08).
+**An exploration:** what a kernel scaled by the samples' errors would take
+on the three backends, and whether it belongs in the package or in the
+example. **Questions the record does not settle:** whether it is a kernel, a
+warp of an existing one, or a noise model; which solvers can take it (the
+quasiseparable one keeps its structure under a diagonal scaling); whether
+any other example wants it. **Depends:** W8.30, W8.61. **Accept:** a memo
+with the options and their costs, a prototype on the reference backend that
+reproduces legacy's widening factors along both arms to the precision PR
+#112's table gives them, and a recommendation for Peter; nothing under
+`ampere/` changed without his ruling on the memo.
+
+### W8.63 — torch: a noise model's `dtype` that a lowered fit does not use [S; Opus] (drafted 2026-12-30; found by W8.28's agent, PR #129; not ruled: for Peter to order)
+On torch, `dtype=torch.float32` on a `FixedCovarianceNoise` beside
+uncertainties has no effect on how a lowered fit scores it: the residual
+arrives in float64 whatever the noise model was given (the agent recorded
+its dtype). A user who asks for float32 gets float64 and is not told. The
+other noise models were not checked, and the finding has not been confirmed
+by a reviewer. **Questions the record does not settle:** which noise models
+and solvers honour the setting in a lowered fit and which do not; whether
+the setting should be honoured, refused or warned about where it is not.
+**Depends:** W8.28's stage 2 (PR #129); near W8.47. **Accept:** a table of
+every torch noise model and solver against the dtype a lowered fit actually
+uses, measured; then, on Peter's ruling, the setting honoured or a loud
+package-named warning where it is not; `architecture.md` §5's rule that a
+float32 opt-out is visible in a run's record checked against the result;
+gates torch.
 
 **Named, evidence not found.** Two faults on the drafting list are not items,
 because the handoff has no record that supports them. **"The ensembles'
