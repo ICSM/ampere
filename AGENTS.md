@@ -146,8 +146,9 @@ read:
   tests/characterisation`, slower; it defines "legacy still works") — or
   the equivalent pixi tasks above.
 - Lint/format: `ruff check .` / `ruff format` (or `pixi run lint` /
-  `pixi run format-check`). Types: `pyrefly check` (scoped to the new
-  namespaces), or `pixi run typecheck`.
+  `pixi run format-check`). Types: `pixi run typecheck`, which is scoped to
+  the new namespaces; a bare `pyrefly check` from the root is not, and also
+  reports on legacy, tests, docs and examples.
 
 ## Workflow for a work item
 

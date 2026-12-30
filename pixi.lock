@@ -5976,7 +5976,7 @@ packages:
   - pytest-benchmark ; extra == 'dev'
   - pytest-xdist ; extra == 'dev'
   - ruff ; extra == 'dev'
-  - pyrefly ; extra == 'dev'
+  - pyrefly>=1.2,<2 ; extra == 'dev'
   - build ; extra == 'dev'
   - twine ; extra == 'dev'
   - check-wheel-contents ; extra == 'dev'

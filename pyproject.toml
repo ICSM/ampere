@@ -226,7 +226,9 @@ dev = [
     "pytest-xdist",
     # lint/format + types
     "ruff",
-    "pyrefly",
+    # Bounded (W8.39): the typecheck gate fails on any finding, and a new
+    # version may add some. Raise the bound on purpose.
+    "pyrefly>=1.2,<2",
     # W6.5: the release build, run by `pixi run build-dist` / `check-dist`
     # locally and by .github/workflows/release.yml on a tag. `build` makes the
     # sdist and wheel, `twine check` validates the metadata PyPI will render,
