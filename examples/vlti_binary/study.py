@@ -432,10 +432,8 @@ def fit(
     problem = build_problem(star, backend, arm)
     if budget.engine == "dynesty":
         started = time.perf_counter()
-        return (
-            DynestyEngine(problem, nlive=budget.draws).run(),
-            time.perf_counter() - started,
-        )
+        run = DynestyEngine(problem, live_points=budget.draws).run()
+        return run, time.perf_counter() - started
     if best is None:
         best = find_companion(star)
     starts = _starts(problem, best, budget.chains)
