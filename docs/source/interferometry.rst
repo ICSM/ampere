@@ -987,13 +987,35 @@ of the published one, for both stars. The flux ratio is reported and not tested.
      - -1.78
    * - flexible
      - reference
-     - emcee, 24 x 1500 after 400
-     - 449
-     - 1.237
-     - 75
-     - 0.1099 (+0.0036, -0.0034)
-     - 4.6482 (+0.0052, -0.0050)
-     - 0.0116
+     - emcee, 32 x 4000 after 1500
+     - 1958
+     - 1.094
+     - 253
+     - 0.1102 (+0.0036, -0.0035)
+     - 4.6481 (+0.0054, -0.0051)
+     - 0.0115
+     - 0.579 (+0.004, -0.004)
+     - -1.91
+   * - flexible
+     - torch
+     - NUTS, 2 x 400 after 250
+     - 7433
+     - 1.147
+     - 11
+     - 0.1103 (+0.0036, -0.0038)
+     - 4.6475 (+0.0056, -0.0051)
+     - 0.0108
+     - 0.580 (+0.004, -0.004)
+     - -1.80
+   * - flexible
+     - torch
+     - emcee, 32 x 4000 after 1500
+     - 4431
+     - 1.094
+     - 253
+     - 0.1102 (+0.0036, -0.0035)
+     - 4.6481 (+0.0054, -0.0051)
+     - 0.0115
      - 0.579 (+0.004, -0.004)
      - -1.91
    * - flexible
@@ -1016,8 +1038,8 @@ paper's error added in quadrature. Wall times are of one shared desktop machine
 with other work running, so read them as orders of magnitude.
 
 **Every arm of both stars passes.** Under independent noise the four samplers
-agree with one another to better than 0.001 mas, and put KW Hya's companion 0.009
-mas and NN Del's 0.012 mas from the published positions. The
+agree with one another to better than 0.001 mas in each coordinate, and put KW
+Hya's companion 0.009 mas and NN Del's 0.012 mas from the published positions. The
 nested sampler, which was told nothing about where to look, finds the same place.
 The published and fitted offsets are nevertheless not equal within the paper's own
 error ellipse for KW Hya: least squares on the same files, without ampere, lands
@@ -1041,10 +1063,19 @@ is at fault these files cannot say; that they disagree, the independent fit's na
 interval does not show. NN Del's two observables agree, and its answer does not
 move.
 
-**The flexible rows mix slowly.** The Gaussian processes' amplitudes and length
-scales are barely constrained by 36 samples a file, and the chains wander in them.
-A NUTS row with an ESS of about 60 is long enough to place a median, to about an
-eighth of a posterior sigma, and too short to describe a tail.
+**The flexible rows mix slowly, and one has not converged.** The Gaussian
+processes' amplitudes and length scales are barely constrained by 36 samples a
+file, and the chains wander in them. An ESS of about 60 is long enough to place a
+median, to about an eighth of a posterior sigma, and too short to describe a tail.
+NN Del's NUTS row on torch, with an ESS of 11 after two hours, is long enough for
+neither: it is shown because it was run, and the row to read for that backend is
+emcee's, on the same torch density. NN Del's two flexible
+emcee rows are second runs, made because shorter ones stopped at an R-hat of 1.24
+and 1.14; the medians moved by 0.0003 mas at most. They agree to every figure shown
+because the seed is the same and so is the density: that checks the torch lowering,
+and is not a second opinion on the star. The *flexible, phases* arm was run on jax
+for KW Hya only. The test suite holds the three backends' log posteriors to one another at a
+point, to nine figures, for the first two noise models and both stars.
 
 **A mirrored companion is rejected outright.** Put on the opposite side of the
 primary, the published companion scores a chi-square of 4071 per closure phase
