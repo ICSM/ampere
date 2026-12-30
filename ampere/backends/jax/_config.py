@@ -37,7 +37,7 @@ from __future__ import annotations
 import logging
 
 import jax
-import numpyro  # pyrefly: ignore[missing-import]
+import numpyro
 
 # W5.31 (2026-09-24): ``numpyro`` is touched here, in the first module the
 # package imports, before any sibling imports ``numpyro.distributions``.

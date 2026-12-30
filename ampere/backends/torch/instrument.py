@@ -48,7 +48,7 @@ instrument binds the same channel.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import astropy.units as u
 import numpy as np
@@ -145,6 +145,10 @@ class TorchStep(Transformation):
     #: named device. Never auto-detected (``architecture.md`` §5).
     DEVICE: ClassVar[str] = "cpu"
     BACKEND: ClassVar[str] = BACKEND
+
+    # Set by ``_config.place``, which an untyped owner reaches.
+    dtype: torch.dtype
+    device: torch.device
 
     def __init__(
         self,
@@ -478,7 +482,7 @@ class LSFConvolution(TorchStep):
         if power is not None:
             widths = wavelength / self._tensor("resolving_power")
         else:
-            widths = torch.full_like(wavelength, float(self.width()))
+            widths = torch.full_like(wavelength, float(cast("float", self.width())))
         return widths / self.FWHM_PER_SIGMA
 
     def sigma(self, wavelength: Any) -> np.ndarray:
@@ -547,7 +551,7 @@ class LSFConvolution(TorchStep):
                 "spectral_axis",
                 unit=COORDINATE_UNIT,
                 intervals=(max(low - pad_low, 0.0), high + pad_high),
-                max_step=float(self.width()) / _LSF_OVERSAMPLING,
+                max_step=float(cast("float", self.width())) / _LSF_OVERSAMPLING,
             ),
         )
 
@@ -915,6 +919,10 @@ class LineIntegration(_ReferenceLineIntegration):
     BATCHABLE: ClassVar[bool] = True
     DEVICE: ClassVar[str] = "cpu"
     BACKEND: ClassVar[str] = BACKEND
+
+    # Set by ``_config.place``, which an untyped owner reaches.
+    dtype: torch.dtype
+    device: torch.device
 
     def __init__(
         self,

@@ -369,6 +369,10 @@ class _TorchKernel(Kernel):
     #: The hyperparameters may be tracers; positivity is the declaration's job.
     VALIDATES: ClassVar[bool] = False
 
+    # Set by ``_config.place``, which an untyped owner reaches.
+    dtype: torch.dtype
+    device: torch.device
+
     def _place(self, dtype: Any, device: Any) -> None:
         """Record where this kernel's covariance is built. Called from ``__init__``.
 
@@ -2271,9 +2275,7 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
 
     def _transforms(self, grid: FourierGrid, points: np.ndarray) -> TorchTransforms:
         coordinates = transform_coordinates(points, grid.centre, grid.spacing)
-        return TorchTransforms(
-            coordinates, self.TENSOR_DTYPE, self.TENSOR_DEVICE, self.nufft_threads
-        )
+        return TorchTransforms(coordinates, self.TENSOR_DTYPE, self.TENSOR_DEVICE, self._threads)
 
     def _centred(self, grid: FourierGrid, points: np.ndarray) -> tuple[FourierGrid, torch.Tensor]:
         """*points* about the data's centre on this device, and the grid about zero with them.
@@ -2319,7 +2321,7 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         ]
         return solve.root[:, None] * torch.stack(columns, dim=-1)
 
-    def _posterior(
+    def _posterior_native(
         self, solve: _FourierSolve, coefficients: torch.Tensor, target: np.ndarray
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """The posterior mean ``(n, k)`` and variance ``(n,)`` at *target*. See the core solver."""
@@ -2441,7 +2443,7 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         rows, columns = int(residuals.shape[0]), _columns(residuals)
         coefficients = torch.cholesky_solve(self._projected(solve, residuals), solve.factor)
         block = residuals.reshape(rows, columns)
-        mean, posterior = self._posterior(solve, coefficients, solve.points)
+        mean, posterior = self._posterior_native(solve, coefficients, solve.points)
         alpha = (block - mean) / solve.diagonal[:, None]
         precision = 1.0 / solve.diagonal - posterior / (solve.diagonal * solve.diagonal)
         terms = columns * (0.5 * torch.log(precision) - 0.5 * _LOG_2PI) - (alpha * alpha).sum(
@@ -2473,7 +2475,7 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
             axes = int(_as_points(to_numpy(coordinates), "data coordinates").shape[1])
             block = _as_points(at, "conditioning grid", axes)
             target = np.asarray(kernel.select(block), dtype=DTYPE)
-        mean, posterior = self._posterior(solve, coefficients, target)
+        mean, posterior = self._posterior_native(solve, coefficients, target)
         return GPConditional(
             mean=to_numpy(mean[:, 0] if residuals.ndim == 1 else mean).astype(DTYPE, copy=False),
             variance=to_numpy(posterior).astype(DTYPE, copy=False),

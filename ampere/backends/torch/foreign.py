@@ -45,7 +45,7 @@ class _Jacobian(torch.autograd.Function):
     """``(function, levels, active, output, grid, *values)`` -> one tensor per active value."""
 
     @staticmethod
-    def forward(  # pyrefly: ignore[bad-override]
+    def forward(
         function: Any, levels: int, active: tuple[bool, ...], output: torch.Tensor, *rest: Any
     ) -> tuple[torch.Tensor, ...]:
         # A float32 output was rounded on its way in. A difference taken against
@@ -61,7 +61,7 @@ class _Jacobian(torch.autograd.Function):
         ctx.function = inputs[0]
 
     @staticmethod
-    def vmap(  # pyrefly: ignore[bad-override]
+    def vmap(  # pyrefly: ignore[bad-override] -- torch's own is a variadic stub
         info: Any, in_dims: Any, function: Any, levels: int, active: Any, *tensors: Any
     ) -> tuple[Any, Any]:
         moved = [_lead(t, d) for t, d in zip(tensors, in_dims[3:], strict=True)]
@@ -69,7 +69,7 @@ class _Jacobian(torch.autograd.Function):
         return found, (0,) * len(found)
 
     @staticmethod
-    def backward(ctx: Any, *cotangents: Any) -> Any:  # pyrefly: ignore[bad-override]
+    def backward(ctx: Any, *cotangents: Any) -> Any:
         raise ForeignDerivativeError(ctx.function.no_second_derivative())
 
 
@@ -82,9 +82,7 @@ class _Call(torch.autograd.Function):
     """
 
     @staticmethod
-    def forward(  # pyrefly: ignore[bad-override]
-        function: Any, crossing: Crossing, levels: int, *tensors: Any
-    ) -> torch.Tensor:
+    def forward(function: Any, crossing: Crossing, levels: int, *tensors: Any) -> torch.Tensor:
         grid = tensors[0]
         ranks = _ranks(levels, tensors)
         result = function.host_values(ranks, *(_host(t) for t in tensors), crossing=crossing)
@@ -96,14 +94,14 @@ class _Call(torch.autograd.Function):
         ctx.save_for_backward(output, *inputs[3:])
 
     @staticmethod
-    def vmap(  # pyrefly: ignore[bad-override]
+    def vmap(  # pyrefly: ignore[bad-override] -- torch's own is a variadic stub
         info: Any, in_dims: Any, function: Any, crossing: Any, levels: int, *tensors: Any
     ) -> tuple[Any, int]:
         moved = [_lead(t, d) for t, d in zip(tensors, in_dims[3:], strict=True)]
         return _Call.apply(function, crossing, levels + 1, *moved), 0
 
     @staticmethod
-    def backward(ctx: Any, cotangent: Any) -> Any:  # pyrefly: ignore[bad-override]
+    def backward(ctx: Any, cotangent: Any) -> Any:  # pyrefly: ignore[bad-override] -- torch's own is a variadic stub
         function, levels = ctx.function, ctx.levels
         output, grid, *values = ctx.saved_tensors
         if ctx.needs_input_grad[3]:

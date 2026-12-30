@@ -92,7 +92,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import warnings
-from typing import Any
+from typing import Any, cast
 
 import torch
 import torch.distributions as dist
@@ -159,7 +159,7 @@ class _SupportedTransformed(dist.TransformedDistribution):
         self._ampere_support = support
 
     @property
-    def support(self) -> constraints.Constraint:  # type: ignore[override]
+    def support(self) -> constraints.Constraint:  # pyrefly: ignore[bad-override] -- torch's is a dependent_property
         return self._ampere_support
 
 
@@ -197,7 +197,7 @@ class LoweredPrior:
     @property
     def support(self) -> constraints.Constraint:
         """The constraint ``biject_to`` should be asked about (``lowering.md`` §4)."""
-        return self.distribution.support  # type: ignore[return-value]
+        return cast("constraints.Constraint", self.distribution.support)
 
     def log_prob(self, value: torch.Tensor) -> torch.Tensor:
         """``log p(x)``, ``-inf`` outside the support — never ``nan``.
@@ -210,7 +210,7 @@ class LoweredPrior:
         evaluating is what keeps the discarded branch finite; see the class
         docstring.
         """
-        inside = self.distribution.support.check(value)
+        inside = self.support.check(value)
         safe = torch.where(inside, value, self.interior.to(value.dtype))
         density = self.distribution.log_prob(safe)
         return torch.where(inside, density, torch.full_like(density, -math.inf))
@@ -747,7 +747,8 @@ def lower_prior(
         distribution = _BUILTIN_BUILDERS[spec.family](spec, dtype=dtype, device=device)
     else:
         distribution = resolution.constructor(spec)
-    interior = _interior_point(distribution.support, dtype=dtype, device=device)
+    support = cast("constraints.Constraint", distribution.support)
+    interior = _interior_point(support, dtype=dtype, device=device)
     return LoweredPrior(
         spec=spec,
         distribution=distribution,

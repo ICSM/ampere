@@ -159,7 +159,7 @@ def lower_bijection(bijection: Bijection) -> Transform:
     backend rather than failing later inside a trace.
     """
     _ensure_registered()
-    return lookup_bijection_lowering(type(bijection), BACKEND).constructor(bijection)
+    return lookup_bijection_lowering(bijection, BACKEND).constructor(bijection)
 
 
 def log_abs_det_jacobian(transform: Transform, unconstrained: Any, constrained: Any) -> Any:

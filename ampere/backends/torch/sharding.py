@@ -211,11 +211,10 @@ def _gather(
         return tuple(recurse(value) for value in produced)
     if isinstance(produced, Sequence) and not isinstance(produced, (str, bytes)):
         return [recurse(value) for value in produced]
+    leaf: Any = produced
     pieces: list[Any] = [None] * world
-    distributed.all_gather_object(pieces, produced.cpu(), group=group)
-    whole = torch.empty(
-        (rows, *tuple(produced.shape[1:])), dtype=produced.dtype, device=produced.device
-    )
+    distributed.all_gather_object(pieces, leaf.cpu(), group=group)
+    whole = torch.empty((rows, *tuple(leaf.shape[1:])), dtype=leaf.dtype, device=leaf.device)
     for index, piece in enumerate(pieces):
-        whole[index::world] = piece.to(produced.device)
+        whole[index::world] = piece.to(leaf.device)
     return whole

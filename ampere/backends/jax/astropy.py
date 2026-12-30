@@ -41,7 +41,7 @@ computed while jax is tracing).
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import jax
 import jax.numpy as jnp
@@ -129,6 +129,8 @@ class NativeAstropyModel(Model):
     DEVICE: ClassVar[str] = DEVICE
     BACKEND: ClassVar[str] = BACKEND
 
+    _ops: _JaxOps  # through object.__setattr__ in __init__
+
     def __init__(
         self,
         model: Any,
@@ -183,7 +185,7 @@ class NativeAstropyModel(Model):
             self.register_buffer(
                 buffer.name, buffer.array, unit=buffer.unit, description=buffer.description
             )
-        grid = self._probe.grids[0]
+        grid = cast("tuple[Any, ...]", self._probe.grids)[0]
         resolved = getattr(self, "_resolved_device", None)
         self._axis_grid_array = place_on(
             jnp.asarray(self.buffers[self._axis_name].array, dtype=jnp.float64), resolved
@@ -246,7 +248,7 @@ class NativeAstropyModel(Model):
         survive it.
         """
         flux = np.asarray(self.native_flux(self.channel, values))
-        emitted = self._probe.template.with_values(flux)
+        emitted = cast("FunctionSamples", self._probe.template).with_values(flux)
         return ModelResult({self.channel: emitted})
 
     # -- provenance ------------------------------------------------------------

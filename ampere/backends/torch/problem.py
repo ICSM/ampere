@@ -123,7 +123,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import torch
@@ -135,6 +135,7 @@ from ampere.core import (
     GaussianFamily,
     FixedCovarianceNoise,
     GaussianProcessNoise,
+    JointGaussianProcessNoise,
     IndependentNoise,
     LikelihoodFamily,
     PoissonFamily,
@@ -353,7 +354,8 @@ class _LoweredDataset:
         self.dataset = dataset
         self.likelihood = dataset.likelihood
         self.noise = dataset.likelihood.noise
-        self.steps = tuple(dataset.instrument.steps)
+        # Any: each is held to `apply_flux`, which the core's class does not have, below.
+        self.steps: tuple[Any, ...] = tuple(dataset.instrument.steps)
 
         self.model_flux = _native_surface(self.model, _FLUX_NAMES, self.model_label)
         self.model_grid = _native_surface(self.model, _GRID_NAMES, self.model_label)
@@ -412,7 +414,9 @@ class _LoweredDataset:
         # What an evaluation calls: the noise model's solver, carrying a fixed
         # covariance on the retained samples where one is declared (W8.16).
         self.solver: Any = (
-            self.noise.solver_for(dataset.observed, self.retain) if correlated else None
+            cast("GaussianProcessNoise", self.noise).solver_for(dataset.observed, self.retain)
+            if correlated
+            else None
         )
         if correlated and getattr(self.solver, "BACKEND", "reference") != BACKEND:
             raise _refuse(
@@ -503,7 +507,9 @@ class _LoweredDataset:
         # selector would silently do nothing here while working on the contract
         # path it is checked against.
         self.bound_kernel = (
-            self.noise.kernel_for(observed) if getattr(self.noise, "CORRELATED", False) else None
+            cast("GaussianProcessNoise", self.noise).kernel_for(observed)
+            if getattr(self.noise, "CORRELATED", False)
+            else None
         )
         self.uncertainty = (
             None
@@ -674,6 +680,8 @@ class _LoweredDataset:
         only way ``simulate_batched`` can be checked against ``log_likelihood``
         at all.
         """
+        # __init__ refused a model without either surface.
+        assert self.model_flux is not None and self.model_grid is not None
         flux = self.model_flux(self.channel, routed[self.model_label])
         grid = self.model_grid(self.channel)
         for step in self.steps:
@@ -1247,7 +1255,7 @@ class _LoweredJointGroup:
     ) -> None:
         self.label = label
         self.device = device
-        self.noise = problem.datasets.joint[label]
+        self.noise = cast("JointGaussianProcessNoise", problem.datasets.joint[label])
         if getattr(self.noise, "BACKEND", None) != BACKEND:
             raise _refuse(
                 type(self.noise).__name__,
@@ -1293,12 +1301,10 @@ class _LoweredJointGroup:
         present = [uncertainty is not None for uncertainty in self.uncertainties]
         if not any(present):
             return ROTATED_ROUTE
-        reference = self.uncertainties[0]
-        if all(present) and all(
-            bool(torch.equal(uncertainty, reference)) for uncertainty in self.uncertainties
-        ):
+        given = cast("tuple[torch.Tensor, ...]", self.uncertainties)  # where all(present)
+        if all(present) and all(bool(torch.equal(uncertainty, given[0])) for uncertainty in given):
             return ROTATED_ROUTE
-        solver = self.noise.solver
+        solver: Any = self.noise.solver
         if solver.NAME == "DenseGP":
             return DENSE_ROUTE
         if solver.NAME in REDUCED_RANK_SOLVERS and hasattr(solver, "latent_transform_native"):
@@ -1375,9 +1381,10 @@ class _LoweredJointGroup:
             )
             rotated = residuals @ rotation
             total = _tensor(0.0, device=self.device)
+            solver: Any = self.noise.solver
             for index in range(len(self.members)):
                 scale = eigenvalues[index]
-                total = total + self.noise.solver.log_marginal_likelihood_native(
+                total = total + solver.log_marginal_likelihood_native(
                     kernel,
                     self.coordinates,
                     rotated[:, index] / torch.sqrt(scale),
@@ -1430,7 +1437,7 @@ class _LoweredJointGroup:
         See :meth:`ampere.core.JointGaussianProcessNoise._reduced_rank_log_prob`
         for the algebra; this is the same arithmetic in torch.
         """
-        solver = self.noise.solver
+        solver: Any = self.noise.solver
         kernel = self.bound_kernel
         count = int(solver.latent_size(kernel, self.size))
         identity = torch.eye(count, dtype=DEFAULT_DTYPE, device=self.device)

@@ -81,7 +81,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
 import torch
@@ -153,6 +153,23 @@ from ._config import (
 )
 from .parameters import LoweredParameters
 
+if TYPE_CHECKING:
+    # What each mixin below is mixed into, so that a checker sees the reference
+    # class's half. At run time the mixins derive from ``object``, as before.
+    from ampere.backends.reference.interferometry import (
+        _AveragingStep as _AveragingHost,
+    )
+    from ampere.backends.reference.interferometry import (
+        _ImageModel as _ImageHost,
+    )
+    from ampere.backends.reference.interferometry import (
+        _VisibilityModel as _VisibilityHost,
+    )
+
+    _StepHost = Transformation
+else:
+    _StepHost = _AveragingHost = _ImageHost = _VisibilityHost = object
+
 __all__ = [
     "Amplitude",
     "BandwidthSmearing",
@@ -186,7 +203,7 @@ Operator = tuple[torch.Tensor, torch.Tensor, torch.Tensor]
 # ---------------------------------------------------------------------------
 
 
-class TorchInterferometryStep:
+class TorchInterferometryStep(_StepHost):
     """The four capability flags, this backend's placement, and the cache.
 
     A **mixin** rather than a base class, so that each concrete step still
@@ -219,6 +236,10 @@ class TorchInterferometryStep:
     #: Class default only; ``__init__`` shadows it per instance.
     DEVICE: ClassVar[str] = "cpu"
     BACKEND: ClassVar[str] = BACKEND
+
+    # Set by ``_config.place``, which an untyped owner reaches.
+    dtype: torch.dtype
+    device: torch.device
 
     def __init__(
         self,
@@ -591,7 +612,7 @@ class SquaredAmplitude(TorchInterferometryStep, _ReferenceSquaredAmplitude):
         return self._finish(samples, squared * self._scale(samples.unit))
 
 
-class _TorchAveragingStep(TorchInterferometryStep):
+class _TorchAveragingStep(TorchInterferometryStep, _AveragingHost):
     """The block reduction both smearing steps share, in torch.
 
     The *geometry* — which extra ``(u, v)`` samples to average over
@@ -730,7 +751,7 @@ class TimeSmearing(_TorchAveragingStep, _ReferenceTimeSmearing):
 # ---------------------------------------------------------------------------
 
 
-class _TorchImageModel:
+class _TorchImageModel(_ImageHost):
     """Shared plumbing for the image-emitting trio, in torch.
 
     A mixin over the reference model, for the reason
@@ -750,6 +771,10 @@ class _TorchImageModel:
     BATCHABLE: ClassVar[bool] = True
     DEVICE: ClassVar[str] = "cpu"
     BACKEND: ClassVar[str] = BACKEND
+
+    # Set by ``_config.place``, which an untyped owner reaches.
+    dtype: torch.dtype
+    device: torch.device
 
     def __init__(
         self,
@@ -1017,7 +1042,7 @@ class Binary(_TorchImageModel, _ReferenceBinary):
 # ---------------------------------------------------------------------------
 
 
-class _TorchVisibilityModel:
+class _TorchVisibilityModel(_VisibilityHost):
     """Shared plumbing for the trio that skips the Fourier step, in torch.
 
     ``interferometry.md`` §1: a model that computes visibilities analytically
@@ -1036,6 +1061,10 @@ class _TorchVisibilityModel:
     BATCHABLE: ClassVar[bool] = True
     DEVICE: ClassVar[str] = "cpu"
     BACKEND: ClassVar[str] = BACKEND
+
+    # Set by ``_config.place``, which an untyped owner reaches.
+    dtype: torch.dtype
+    device: torch.device
 
     def __init__(
         self,

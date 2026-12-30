@@ -40,7 +40,7 @@ nothing branches on a value.
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
 import torch
@@ -49,10 +49,16 @@ from ampere.backends.reference.image import COORDINATE_UNIT
 from ampere.backends.reference.image import (
     PSFConvolution as _ReferencePSFConvolution,
 )
-from ampere.core import DTYPE, Image, TransformationError, propagate_mask_grid
+from ampere.core import DTYPE, Image, Transformation, TransformationError, propagate_mask_grid
 
 from ._config import BACKEND, DEFAULT_DEVICE, DEFAULT_DTYPE, as_tensor, move, place, to_numpy
 from .parameters import LoweredParameters
+
+if TYPE_CHECKING:
+    # What the mixin below is mixed into; at run time it derives from ``object``.
+    _StepHost = Transformation
+else:
+    _StepHost = object
 
 __all__ = ["PSFConvolution", "TorchImageStep"]
 
@@ -97,7 +103,7 @@ def _fft_convolve(image: torch.Tensor, kernel: torch.Tensor) -> torch.Tensor:
     return full[..., k_x // 2 : k_x // 2 + n_x, k_y // 2 : k_y // 2 + n_y]
 
 
-class TorchImageStep:
+class TorchImageStep(_StepHost):
     """The four capability flags, this backend's placement, and the tensors.
 
     A **mixin** rather than a base class, so that each concrete step still
@@ -116,6 +122,10 @@ class TorchImageStep:
     #: Class default only; ``__init__`` shadows it per instance.
     DEVICE: ClassVar[str] = "cpu"
     BACKEND: ClassVar[str] = BACKEND
+
+    # Set by ``_config.place``, which an untyped owner reaches.
+    dtype: torch.dtype
+    device: torch.device
 
     def __init__(
         self,

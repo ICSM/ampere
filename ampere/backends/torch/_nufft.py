@@ -80,7 +80,7 @@ def _execute(
             return torch.from_numpy(type1(coordinates, values, shape, sign=sign, threads=threads))
         return torch.from_numpy(type2(coordinates, values, sign=sign, threads=threads))
 
-    import cufinufft  # pyrefly: ignore[missing-import]
+    import cufinufft  # pyrefly: ignore[missing-import] -- optional extra
 
     trailing = 1 if kind == 1 else len(shape)
     leading = block.shape[: block.ndim - trailing]

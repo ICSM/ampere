@@ -64,6 +64,10 @@ class TorchAstrometryStep:
     DEVICE: ClassVar[str] = "cpu"
     BACKEND: ClassVar[str] = BACKEND
 
+    # Set by ``_config.place``, which an untyped owner reaches.
+    dtype: torch.dtype
+    device: torch.device
+
     def __init__(
         self,
         *args: Any,
@@ -106,6 +110,10 @@ class ReflexOrbit(_ReferenceReflexOrbit):
     BATCHABLE: ClassVar[bool] = True
     DEVICE: ClassVar[str] = "cpu"
     BACKEND: ClassVar[str] = BACKEND
+
+    # Set by ``_config.place``, which an untyped owner reaches.
+    dtype: torch.dtype
+    device: torch.device
 
     def __init__(
         self,

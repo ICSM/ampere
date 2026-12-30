@@ -198,7 +198,7 @@ def _inflate(
     return torch.sqrt(as_tensor(base, dtype=dtype, device=device) ** 2 + scaled**2)
 
 
-def _check_one_device(noise: NoiseModel) -> None:
+def _check_one_device(noise: _CoreGaussianProcessNoise | _CoreJointGaussianProcessNoise) -> None:
     """Refuse a GP noise model whose kernel or solver lives somewhere else.
 
     ``ampere.core.Likelihood.capability_parts`` puts the noise model, the
@@ -349,6 +349,10 @@ class FractionalModelNoise(_ReferenceFractionalModelNoise):
     DEVICE: ClassVar[str] = "cpu"
     BACKEND: ClassVar[str] = BACKEND
 
+    # Set by ``_config.place``, which an untyped owner reaches.
+    dtype: torch.dtype
+    device: torch.device
+
     def __init__(
         self,
         f: Any,
@@ -444,6 +448,10 @@ class FractionalModelGPNoise(_ReferenceFractionalModelGPNoise):
     #: Class-level default; ``__init__`` shadows it per instance.
     DEVICE: ClassVar[str] = "cpu"
     BACKEND: ClassVar[str] = BACKEND
+
+    # Set by ``_config.place``, which an untyped owner reaches.
+    dtype: torch.dtype
+    device: torch.device
 
     def __init__(
         self,
@@ -602,6 +610,10 @@ class FixedCovarianceNoise(_CoreFixedCovarianceNoise):
     DEVICE: ClassVar[str] = "cpu"
     BACKEND: ClassVar[str] = BACKEND
     SOLVER: ClassVar[type[_CoreFixedCovarianceSolver]] = FixedCovarianceSolver
+
+    # Set by ``_config.place``, which an untyped owner reaches.
+    dtype: torch.dtype
+    device: torch.device
 
     def __init__(
         self,
