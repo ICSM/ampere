@@ -237,7 +237,7 @@ class TorchInterferometryStep(_StepHost):
     DEVICE: ClassVar[str] = "cpu"
     BACKEND: ClassVar[str] = BACKEND
 
-    # Set by ``_config.place``, which an untyped owner reaches.
+    # Set by ``_config.place``, whose *owner* a checker does not see through.
     dtype: torch.dtype
     device: torch.device
 
@@ -772,7 +772,7 @@ class _TorchImageModel(_ImageHost):
     DEVICE: ClassVar[str] = "cpu"
     BACKEND: ClassVar[str] = BACKEND
 
-    # Set by ``_config.place``, which an untyped owner reaches.
+    # Set by ``_config.place``, whose *owner* a checker does not see through.
     dtype: torch.dtype
     device: torch.device
 
@@ -1062,7 +1062,7 @@ class _TorchVisibilityModel(_VisibilityHost):
     DEVICE: ClassVar[str] = "cpu"
     BACKEND: ClassVar[str] = BACKEND
 
-    # Set by ``_config.place``, which an untyped owner reaches.
+    # Set by ``_config.place``, whose *owner* a checker does not see through.
     dtype: torch.dtype
     device: torch.device
 

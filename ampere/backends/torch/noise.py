@@ -349,7 +349,7 @@ class FractionalModelNoise(_ReferenceFractionalModelNoise):
     DEVICE: ClassVar[str] = "cpu"
     BACKEND: ClassVar[str] = BACKEND
 
-    # Set by ``_config.place``, which an untyped owner reaches.
+    # Set by ``_config.place``, whose *owner* a checker does not see through.
     dtype: torch.dtype
     device: torch.device
 
@@ -449,7 +449,7 @@ class FractionalModelGPNoise(_ReferenceFractionalModelGPNoise):
     DEVICE: ClassVar[str] = "cpu"
     BACKEND: ClassVar[str] = BACKEND
 
-    # Set by ``_config.place``, which an untyped owner reaches.
+    # Set by ``_config.place``, whose *owner* a checker does not see through.
     dtype: torch.dtype
     device: torch.device
 
@@ -611,7 +611,7 @@ class FixedCovarianceNoise(_CoreFixedCovarianceNoise):
     BACKEND: ClassVar[str] = BACKEND
     SOLVER: ClassVar[type[_CoreFixedCovarianceSolver]] = FixedCovarianceSolver
 
-    # Set by ``_config.place``, which an untyped owner reaches.
+    # Set by ``_config.place``, whose *owner* a checker does not see through.
     dtype: torch.dtype
     device: torch.device
 

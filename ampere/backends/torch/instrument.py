@@ -146,7 +146,7 @@ class TorchStep(Transformation):
     DEVICE: ClassVar[str] = "cpu"
     BACKEND: ClassVar[str] = BACKEND
 
-    # Set by ``_config.place``, which an untyped owner reaches.
+    # Set by ``_config.place``, whose *owner* a checker does not see through.
     dtype: torch.dtype
     device: torch.device
 
@@ -920,7 +920,7 @@ class LineIntegration(_ReferenceLineIntegration):
     DEVICE: ClassVar[str] = "cpu"
     BACKEND: ClassVar[str] = BACKEND
 
-    # Set by ``_config.place``, which an untyped owner reaches.
+    # Set by ``_config.place``, whose *owner* a checker does not see through.
     dtype: torch.dtype
     device: torch.device
 

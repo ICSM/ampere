@@ -369,7 +369,7 @@ class _TorchKernel(Kernel):
     #: The hyperparameters may be tracers; positivity is the declaration's job.
     VALIDATES: ClassVar[bool] = False
 
-    # Set by ``_config.place``, which an untyped owner reaches.
+    # Set by ``_config.place``, whose *owner* a checker does not see through.
     dtype: torch.dtype
     device: torch.device
 
