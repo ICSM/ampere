@@ -9,6 +9,9 @@ can rot unnoticed: `sed_composition`, `m2_misspecification`, `interferometry`,
 `modified_blackbody`, `phoenix_star`, `star_disc`, `cstar`, `portable_model`
 (a model written once for three backends) and `line_fluxes` (integrated line
 fluxes as data) — see `docs/source/tutorials.rst` for the walk-throughs.
+`vlti_binary` (W8.36) fits two real binaries, KW Hya and NN Del, from the
+VLTI/PIONIER files in `tests/data` and compares them with the published
+answer; `docs/source/interferometry.rst` has the results.
 `foreign_opacity` (W8.0) is a `ctypes`-shaped opacity routine inside a native
 dust model, the worked example of `docs/source/advanced.rst`'s "Your own
 routine in a native problem"; its `surrogate.py` (W8.21) gives NUTS a slope that

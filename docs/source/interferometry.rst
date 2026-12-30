@@ -759,6 +759,327 @@ The next modalities follow the same shape when their first readers land: an
 and reference pieces by name, one module per file format, and a section like
 this one on its page.
 
+Two real binaries, against a published answer (W8.36)
+-----------------------------------------------------
+
+Everything the reader was checked on above is either simulated or compared with
+itself. ``examples/vlti_binary``
+(:download:`data.py <../../examples/vlti_binary/data.py>`,
+:download:`study.py <../../examples/vlti_binary/study.py>`,
+:download:`__main__.py <../../examples/vlti_binary/__main__.py>`) fits two binaries
+that a telescope observed and another group published: **KW Hya** and **NN Del**,
+eclipsing binaries resolved by PIONIER, the VLTI's four-telescope H-band combiner.
+Each star has two calibrated files from one night, from the ESO archive, in
+``tests/data`` (its README has the credit and the licence): 72 squared
+visibilities and 48 closure phases per star. The reference is Table 1 of Gallenne
+et al. (2019, *A&A* 632, A31, `arXiv:1910.03393
+<https://arxiv.org/abs/1910.03393>`_), whose authors fitted the same observations
+with CANDID. ::
+
+    python -m examples.vlti_binary --published                       # no fit
+    python -m examples.vlti_binary                                   # emcee
+    python -m examples.vlti_binary --backend jax --arms independent  # NUTS
+
+**The conventions agree.** The paper's offsets are the secondary's position
+relative to the primary, east and north, and its flux ratio is the secondary's
+flux over the primary's. ``Binary`` says the same with a separation, a position
+angle east of north and a ``flux_ratio``.
+
+**The composition** is §4's, with a second file: one ``Binary`` on one ``sky``
+channel, and four datasets (two of squared visibilities with a Gaussian family,
+two of closure phases with a von Mises one), so both files constrain one
+companion. The priors are the same for both stars and know nothing of the paper:
+0.5 to 6 mas in separation, the whole circle in position angle, and 0.05 to 0.98
+in flux ratio. The noise models are
+
+* *independent*: the files' errors as they are;
+* *flexible*: a Matérn-3/2 process over ``(u, v)`` on each file's squared
+  visibilities, on top of those errors;
+* *flexible, phases*: the same, and a latent process on each file's closure phases
+  (:ref:`below <interferometry-latent-phases>`), which needs a gradient, so
+  the reference backend cannot run it.
+
+**The test was fixed before the fits**: the median offset must lie within 0.02 mas
+of the published one, for both stars. The flux ratio is reported and not tested.
+
+.. list-table:: KW Hya
+   :header-rows: 1
+
+   * - Noise model
+     - Backend
+     - Engine and budget
+     - Wall time (s)
+     - Worst R-hat
+     - Smallest bulk ESS
+     - East (mas)
+     - North (mas)
+     - From the paper (mas)
+     - Flux ratio
+     - Its difference (sigma)
+   * - *Gallenne et al. 2019*
+     - –
+     - –
+     - –
+     - –
+     - –
+     - 1.332
+     - 0.365
+     - –
+     - 0.460 ± 0.002
+     - –
+   * - independent
+     - reference
+     - emcee, 32 x 2000 after 500
+     - 311
+     - 1.022
+     - 1588
+     - 1.3339 (+0.0018, -0.0018)
+     - 0.3734 (+0.0030, -0.0031)
+     - 0.0086
+     - 0.461 (+0.002, -0.002)
+     - +0.55
+   * - independent
+     - reference
+     - dynesty, 400 live points
+     - 575
+     - –
+     - –
+     - 1.3339 (+0.0017, -0.0019)
+     - 0.3734 (+0.0030, -0.0031)
+     - 0.0086
+     - 0.461 (+0.002, -0.002)
+     - +0.57
+   * - independent
+     - torch
+     - NUTS, 2 x 500 after 300
+     - 266
+     - 1.007
+     - 349
+     - 1.3339 (+0.0017, -0.0016)
+     - 0.3732 (+0.0031, -0.0028)
+     - 0.0084
+     - 0.461 (+0.002, -0.002)
+     - +0.55
+   * - independent
+     - jax
+     - NUTS, 4 x 1000 after 500
+     - 157
+     - 1.003
+     - 1434
+     - 1.3339 (+0.0017, -0.0018)
+     - 0.3735 (+0.0030, -0.0030)
+     - 0.0087
+     - 0.461 (+0.002, -0.002)
+     - +0.51
+   * - flexible
+     - reference
+     - emcee, 32 x 2000 after 500
+     - 321
+     - 1.076
+     - 293
+     - 1.3417 (+0.0044, -0.0040)
+     - 0.3789 (+0.0037, -0.0036)
+     - 0.0170
+     - 0.447 (+0.007, -0.007)
+     - -1.93
+   * - flexible
+     - torch
+     - NUTS, 2 x 500 after 300
+     - 1257
+     - 1.038
+     - 60
+     - 1.3420 (+0.0041, -0.0039)
+     - 0.3789 (+0.0038, -0.0038)
+     - 0.0172
+     - 0.446 (+0.007, -0.007)
+     - -2.07
+   * - flexible
+     - jax
+     - NUTS, 4 x 1000 after 500
+     - 591
+     - 1.009
+     - 296
+     - 1.3414 (+0.0043, -0.0039)
+     - 0.3787 (+0.0039, -0.0036)
+     - 0.0166
+     - 0.447 (+0.006, -0.007)
+     - -1.87
+   * - flexible, phases
+     - jax
+     - NUTS, 4 x 1000 after 500
+     - 629
+     - 1.056
+     - 91
+     - 1.3366 (+0.0057, -0.0046)
+     - 0.3637 (+0.0073, -0.0060)
+     - 0.0047
+     - 0.447 (+0.009, -0.008)
+     - -1.44
+
+.. list-table:: NN Del
+   :header-rows: 1
+
+   * - Noise model
+     - Backend
+     - Engine and budget
+     - Wall time (s)
+     - Worst R-hat
+     - Smallest bulk ESS
+     - East (mas)
+     - North (mas)
+     - From the paper (mas)
+     - Flux ratio
+     - Its difference (sigma)
+   * - *Gallenne et al. 2019*
+     - –
+     - –
+     - –
+     - –
+     - –
+     - 0.113
+     - 4.637
+     - –
+     - 0.590 ± 0.004
+     - –
+   * - independent
+     - reference
+     - emcee, 24 x 1500 after 400
+     - 1116
+     - 1.031
+     - 785
+     - 0.1096 (+0.0032, -0.0031)
+     - 4.6479 (+0.0049, -0.0046)
+     - 0.0115
+     - 0.580 (+0.003, -0.003)
+     - -1.85
+   * - independent
+     - reference
+     - dynesty, 400 live points
+     - 2079
+     - –
+     - –
+     - 0.1098 (+0.0031, -0.0032)
+     - 4.6484 (+0.0050, -0.0050)
+     - 0.0118
+     - 0.580 (+0.004, -0.003)
+     - -1.84
+   * - independent
+     - torch
+     - NUTS, 2 x 400 after 250
+     - 2318
+     - 1.008
+     - 199
+     - 0.1095 (+0.0030, -0.0029)
+     - 4.6484 (+0.0047, -0.0052)
+     - 0.0119
+     - 0.580 (+0.003, -0.003)
+     - -1.89
+   * - independent
+     - jax
+     - NUTS, 4 x 1000 after 500
+     - 1312
+     - 1.002
+     - 986
+     - 0.1097 (+0.0031, -0.0032)
+     - 4.6481 (+0.0050, -0.0049)
+     - 0.0116
+     - 0.580 (+0.003, -0.004)
+     - -1.78
+   * - flexible
+     - reference
+     - emcee, 24 x 1500 after 400
+     - 449
+     - 1.237
+     - 75
+     - 0.1099 (+0.0036, -0.0034)
+     - 4.6482 (+0.0052, -0.0050)
+     - 0.0116
+     - 0.579 (+0.004, -0.004)
+     - -1.91
+   * - flexible
+     - jax
+     - NUTS, 4 x 500 after 300
+     - 1708
+     - 1.057
+     - 61
+     - 0.1103 (+0.0033, -0.0037)
+     - 4.6480 (+0.0049, -0.0048)
+     - 0.0113
+     - 0.579 (+0.004, -0.004)
+     - -1.91
+
+Each interval is from the 16th to the 84th percentile. R-hat and the bulk
+effective sample size (ESS) are the worst over every sampled parameter, the
+Gaussian processes' own included. dynesty's draws are not a chain and have
+neither. The sigma of a flux ratio is the posterior's standard deviation and the
+paper's error added in quadrature. Wall times are of one shared desktop machine
+with other work running, so read them as orders of magnitude.
+
+**Every arm of both stars passes.** Under independent noise the four samplers
+agree with one another to better than 0.001 mas, and put KW Hya's companion 0.009
+mas and NN Del's 0.012 mas from the published positions. The
+nested sampler, which was told nothing about where to look, finds the same place.
+The published and fitted offsets are nevertheless not equal within the paper's own
+error ellipse for KW Hya: least squares on the same files, without ampere, lands
+0.009 mas away too, three of the ellipse's sigmas. The archive's reduction of the
+data need not be the one the paper used, and the ellipse's printed axes are smaller
+than the wavelength error the text says they include. That is why the tolerance is
+in mas. The flux ratios agree within 2.1 sigma throughout; NN Del's is low by
+1.8 to 1.9 sigma in every arm.
+
+**The flexible likelihood moves KW Hya, and the reason is in the data.** Fitted
+alone, by least squares, KW Hya's squared visibilities put the companion 0.009 mas
+from the published position and its closure phases 0.025 mas from it, on the other
+side: the two disagree by some
+three of their sigmas in the northward offset and again in the flux ratio. A process on
+the squared visibilities lets them count for less, so the answer moves towards the
+closure phases, to 0.017 mas: inside the tolerance with little to spare, and with an
+interval more than twice as wide in the east and a flux ratio some two sigma low.
+A process on the closure phases too lets *them* be wrong as well, and the companion
+is back within 0.005 mas of the published place. Which of the two observables
+is at fault these files cannot say; that they disagree, the independent fit's narrow
+interval does not show. NN Del's two observables agree, and its answer does not
+move.
+
+**The flexible rows mix slowly.** The Gaussian processes' amplitudes and length
+scales are barely constrained by 36 samples a file, and the chains wander in them.
+A NUTS row with an ESS of about 60 is long enough to place a median, to about an
+eighth of a posterior sigma, and too short to describe a tail.
+
+**A mirrored companion is rejected outright.** Put on the opposite side of the
+primary, the published companion scores a chi-square of 4071 per closure phase
+for KW Hya and 938 for NN Del, against 1.61 and 1.05 on the right side; the
+squared visibilities, which have no phase, do not change at all. The same
+happens if the flux ratio is inverted instead (4071 and 938 again), because
+naming the other star the primary *is* a mirror. A failure on these files alone
+could therefore mean a wrong sign in the reader or swapped components. The 2008
+contest's file, whose truth is stated from the bright component to the faint
+one, tells the two apart, and the test suite scores it next to these.
+
+**What one shared width costs.** The paper gives the two stars two uniform-disc
+diameters, held fixed (0.228 and 0.159 mas for KW Hya; 0.115 and 0.084 for NN
+Del). ``Binary`` gives them one Gaussian width, also fixed: here the width whose
+visibility matches the flux-weighted mean square of the two discs, 0.123 and
+0.062 mas. With two widths, the published parameters score 0.607 per squared
+visibility and 1.664 per closure phase for KW Hya, as an independent script
+finds with the paper's discs; with one, 0.644 and 1.614. At the best fit the
+shared width moves KW Hya's companion by 0.001 mas, a twentieth of the
+tolerance, and its flux ratio from 0.459 to 0.461; NN Del's stars are too small
+for it to matter (0.0001 mas and 0.0004).
+
+**Two things to copy into a fit of your own.** First, *give a compact source its
+own even grid*. A star 0.1 mas across needs pixels far finer than the 1 mas that
+the baselines ask for, and when several files ask for slightly different steps
+the negotiated grid is their union, which is unevenly spaced and integrates a
+narrow Gaussian less accurately (errors up to 0.009 in a squared visibility
+here). ``study.build_problem`` therefore passes ``adopt_grid=False`` and a grid of
+1.25 sigma per pixel. Second, *look for the companion before sampling*. The
+likelihood has a maximum at every fringe, and a chain started from the prior stays
+at the one it lands on. ``study.find_companion`` scores a grid of offsets first,
+as CANDID does, and the chains start at its best. Their R-hat then says that
+they agree about that maximum, not that there is no other: for that, the grid and
+the nested-sampling rows, which draw from the whole prior, are the evidence.
+
 Three engines, as the item asked
 -----------------------------------
 
@@ -778,6 +1099,8 @@ each parameter's own margin and wrong about their correlation passes a
 marginal test and fails TARP, which is the failure mode that matters for a
 two-parameter fit whose parameters are exactly as correlated as a binary's
 separation and flux ratio are.
+
+.. _interferometry-latent-phases:
 
 A latent GP on the closure phases (W5.1)
 -------------------------------------------
