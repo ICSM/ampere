@@ -39,7 +39,7 @@ populations over a dataset's own parameters, the JWST reader and
 on an accelerator, the optimiser's mode as the ensembles' default start,
 the user-journeys fillers). **Phase 8 (any model, any data) is in progress**
 (drafted and ruled 2026-10-15, D1–D12; opened 2026-12-24; twenty items
-W8.0–W8.19 and forty-five follow-ups W8.20–W8.64 in `WORK_ITEMS.md`).
+W8.0–W8.19 and forty-seven follow-ups W8.20–W8.66 in `WORK_ITEMS.md`).
 Merged by 2026-12-30: the foreign function and its two follow-ups (steps,
 the Jacobian check, `executor=`), numpyro's other kernels, the emulator
 memo, `ampere.photometry` and the filter library, model comparison

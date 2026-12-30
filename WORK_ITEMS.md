@@ -6650,6 +6650,43 @@ slower by more than twice; the cause named or what was ruled out; then the
 remedy put to Peter with its cost, nothing changed in the package before his
 ruling; gates dev and jax.
 
+### W8.65 — One model, several datasets: an even shared grid, and a warning when a component is unresolved [M; Opus] (drafted 2026-12-30; found by W8.36's agent, PR #131, confirmed by its review; ruled by Peter 2026-12-30: its own item, before `1.0.0b3`)
+Several datasets asking one model for the same interval at different steps
+get the union of their requests, concatenated: an unevenly spaced grid
+(`AxisRequirement.coordinates()` and its union, `ampere/core/transform.py`).
+With four OIFITS files on one `Binary` and fine pixels the largest error in
+V² was 3e-4 to 1.1e-2 against 1.8e-4 for one even grid. A second fault sits
+beside it: with the default `oversampling=1` and an adopted grid, a compact
+component is not resolved at all — the largest V² error was 0.99 for KW Hya
+(one file is enough) and 1.3e4 for NN Del, χ² 1205 per sample at the
+published answer — and nothing warns. `examples/vlti_binary` works round
+both with `Binary.on_field(..., adopt_grid=False)` and its own grid.
+**Scope:** overlapping requests on one axis merged into one even grid at the
+finest step asked for; a loud, package-named warning (or a refusal, to be
+put to Peter with the evidence) when a component's width is below what the
+adopted grid resolves, naming `oversampling` and `adopt_grid`; the
+example's workaround removed once it is not needed. **Questions for the
+agent to bring back before building:** whether merging changes any existing
+problem's hashes or values (the conformance battery and the examples say),
+and so whether a decision-log row is owed; what "unresolved" means for each
+component the package ships. **Depends:** W8.36's VLTI part (PR #131).
+**Accept:** the two reproductions above as tests, each within 1e-3 of the
+even-grid answer or warned; no existing hash or pinned value moves without a
+row in the decision log; the example's numbers unchanged; a changelog line;
+gates dev, torch, jax.
+
+### W8.66 — Two bare errors the typecheck gate found: a joint noise model without `datasets`, a prior without `rvs` [S; Opus] (drafted 2026-12-30 from the review of PR #130; ruled by Peter 2026-12-30: one follow-up)
+(i) `ampere/core/dataset.py` casts any model with `JOINT = True` to
+`JointGaussianProcessNoise`; a user's own joint model without `datasets`
+meets a bare `AttributeError`. It should be refused by name, saying what a
+joint noise model must offer. (ii) The `Prior` protocol does not declare
+`rvs`, though `ParameterSet.sample` needs it; `arbitrary_priors.rst`
+documents the gap. Whether the protocol gains `rvs` is a §4 contract change
+and Peter's to rule; without it, `sample` raises an error that names the
+prior and the missing method. **Depends:** W8.39 (PR #130). **Accept:** a
+test for each refusal; for (ii) the choice put to Peter with its cost before
+anything is built; gates dev.
+
 **Named, evidence not found.** Two faults on the drafting list are not items,
 because the handoff has no record that supports them. **"The ensembles'
 default start can miss a mode":** no entry says so; the nearest is W8.23's
@@ -6848,4 +6885,6 @@ Whoever remembers either should add what was seen.
 | W8.37 | merged 2026-12-30 at `9b0a07a` (PR #120, on Peter's word; conflicts in two import blocks, the decision table and `pixi.lock`, the lock re-solved: `finufft` and `jax-finufft` are its only additions). `EquispacedFourierGP` assembled by non-uniform FFT on the three backends; `nufft_threads` (default 1, `None` for `finufft`'s own, `AMPERE_NUFFT_THREADS`); the fork guard accepted as built (Peter, 2026-12-30). **Its GPU table and the `cufinufft` question wait for a cluster run**, agreed for after this merge and to be confirmed with Peter before submitting. Follow-up: W8.45 |
 | W8.39–W8.45 | **drafted 2026-12-29** from Peter's rulings of that day; none started. W8.39 (the typecheck gate) is first after the merge chain; W8.39, W8.40 and W8.41 are required before `1.0.0b3`. The same draft amends W8.23 (stage 2) and W8.36 (the first pass) |
 | W8.46–W8.59 | **drafted 2026-12-29** from faults found in reviews; **ordered by Peter 2026-12-30**: before `1.0.0b3` W8.46, W8.47, W8.48, W8.49, W8.51, W8.52, W8.53, W8.55, W8.57; after it W8.50, W8.54, W8.58, W8.59; W8.56 a feature for later. None started |
+| W8.36 (VLTI part) | merged 2026-12-30 at `3b929e4` (PR #131, on Peter's word). KW Hya and NN Del from four ESO PIONIER files (CC BY 4.0, unmodified), within 0.02 mas of Gallenne et al. 2019 on every converged arm; KW Hya's two files disagree by 5.1σ and file 1 alone fails, which the page states. The ALMA part (Mira) and R Scl are not started |
+| W8.65, W8.66 | **drafted 2026-12-30**: W8.65 (the shared grid of several datasets on one model, and unresolved components; before `1.0.0b3`), W8.66 (two bare errors found by the typecheck gate). Neither started |
 | W8.60–W8.64 | **drafted 2026-12-30** from the walks of PRs #109, #112 and #129 and W8.7's finding: W8.60 (the examples' convergence; wanted before `1.0.0b3`), W8.61 (the twins' calibration priors), W8.62 (an error-weighted kernel; an exploration, later), W8.63 (torch's unused noise-model dtype; before `1.0.0b3`), W8.64 (jax and default BLAS threads; after it). None started |
