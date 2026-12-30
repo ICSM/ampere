@@ -234,6 +234,10 @@ Unreleased
   noise model on every backend, alone or added to a ``GaussianProcessNoise``
   with ``+``. ``family="student_t", n_realisations=N`` is for a covariance
   estimated from a finite sample. See :doc:`sed_composition`.
+* **A covariance with a unit on data without one is refused by name.**
+  ``FixedCovarianceNoise(matrix * u.Jy**2)`` on a container whose values have no
+  unit raised a bare ``TypeError``; it is now a ``LikelihoodError`` that names both
+  sides and says to give the values their unit or the matrix as plain numbers.
 * **An estimated covariance beside other noise is now exact, and fits that used it
   change.** ``FixedCovarianceNoise(matrix, family="student_t", n_realisations=N)``
   can be added to a ``GaussianProcessNoise`` with ``+``, and beside the container's

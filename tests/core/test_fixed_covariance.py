@@ -10,6 +10,7 @@ from __future__ import annotations
 import pickle
 import re
 import warnings
+from typing import Any
 
 import astropy.units as u
 import numpy as np
@@ -33,6 +34,8 @@ from ampere.core import (
     Likelihood,
     LikelihoodError,
     Matern32,
+    Model,
+    Parameter,
     PhotometricPoints,
     PoissonFamily,
     QuasisepGP,
@@ -73,6 +76,16 @@ def fixed_noise(matrix, **declaration) -> FixedCovarianceNoise:
     return FixedCovarianceNoise(given, **declaration)
 
 
+class UnitlessModel(Model):
+    """A flat spectrum whose values carry no unit."""
+
+    def __init__(self) -> None:
+        self.register_parameter(Parameter("level", st.norm(1.0, 0.1)))
+
+    def evaluate(self, **values: Any) -> Spectrum:
+        return Spectrum([1.0, 2.0, 3.0] * u.um, np.full(3, self.context(values)["level"]))
+
+
 class TestRefusedMatrices:
     @pytest.mark.parametrize(
         ("matrix", "message"),
@@ -101,6 +114,43 @@ class TestRefusedMatrices:
         assert score(FixedCovarianceNoise(COVARIANCE * u.Jy**2)) == plain
         with pytest.raises(LikelihoodError, match="covariance is in mJy2"):
             score(FixedCovarianceNoise((COVARIANCE * u.Jy**2).to(u.mJy**2)))
+
+    @pytest.mark.parametrize("route", ["check_covers", "alone", "with a GP", "problem"])
+    @pytest.mark.parametrize(
+        ("unit", "named"), [(u.Jy**2, "Jy2"), (u.dimensionless_unscaled, "dimensionless")]
+    )
+    def test_a_unit_on_the_matrix_only(self, route, unit, named) -> None:
+        """Refused by name, saying what to do; it was a bare ``TypeError``."""
+        observed = Spectrum([1.0, 2.0, 3.0] * u.um, 1.0 + RESIDUAL)
+        noise = FixedCovarianceNoise(COVARIANCE * unit)
+        message = rf"covariance is in {named} but the observed Spectrum has no unit.*matrix\.value"
+        if route == "with a GP":
+            noise = noise + GaussianProcessNoise(Matern32(0.1, 1.0))
+        with pytest.raises(LikelihoodError, match=message):
+            if route == "check_covers":
+                noise.check_covers(GaussianFamily(), observed)
+                return
+            likelihood = Likelihood(GaussianFamily(), noise)
+            if route == "problem":
+                instrument = Instrument((), input_kind=Spectrum, label="s")
+                dataset = Dataset(observed, instrument, likelihood, label="s")
+                FittingProblem(UnitlessModel(), [dataset], seed=1)
+            else:
+                likelihood.check_alignment(observed, observed)
+
+    def test_a_unit_on_the_container_only(self) -> None:
+        """The converse is not refused: the matrix is read in the container's unit."""
+        with pytest.warns(UserWarning, match="has no unit"):
+            FixedCovarianceNoise(COVARIANCE).check_covers(GaussianFamily(), pair()[1])
+
+    def test_no_unit_on_either(self) -> None:
+        """What the refusal offers instead of giving the values a unit."""
+        observed = Spectrum([1.0, 2.0, 3.0] * u.um, 1.0 + RESIDUAL)
+        noise = FixedCovarianceNoise((COVARIANCE * u.Jy**2).value)
+        likelihood = Likelihood(GaussianFamily(), noise)
+        predicted = observed.with_values(np.ones(3))
+        likelihood.check_alignment(predicted, observed)
+        assert likelihood.log_prob(predicted, observed) == score(fixed_noise(COVARIANCE))
 
     def test_a_singular_matrix_needs_something_beside_it(self) -> None:
         """Positive *semi*-definite is a covariance, but not a density on its own."""
