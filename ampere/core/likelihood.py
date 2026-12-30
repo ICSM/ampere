@@ -2312,8 +2312,8 @@ class GaussianProcessNoise(NoiseModel):
 
     CORRELATED: ClassVar[bool] = True
 
-    # Set only on the copy with_fixed_covariance() makes; absent otherwise.
-    _fixed_component: FixedCovarianceNoise | None
+    # None except on the copy with_fixed_covariance() makes.
+    _fixed_component: FixedCovarianceNoise | None = None
 
     def __init__(
         self,
@@ -2351,7 +2351,7 @@ class GaussianProcessNoise(NoiseModel):
     @property
     def fixed_covariance(self) -> FixedCovarianceNoise | None:
         """The :class:`~ampere.core.FixedCovarianceNoise` in this sum, if any (**W8.16**)."""
-        return getattr(self, "_fixed_component", None)
+        return self._fixed_component
 
     def __add__(self, other: object) -> Any:
         """Refused by name for any noise but a ``FixedCovarianceNoise``, which adds itself."""

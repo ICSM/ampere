@@ -179,7 +179,7 @@ class NumpyroEngine(Engine):
             )
         self.method = str(method)
         #: Read by ``Engine.__init__``'s ``check_engine``: per method, not per class.
-        self.OFFERS_GRADIENTS = self.method == "barker"  # pyrefly: ignore[read-only] -- set per method
+        self.OFFERS_GRADIENTS = self.method == "barker"
         if self.OFFERS_GRADIENTS:
             _refuse_foreign_parts(self.NAME, problem)
         elif problem.foreign_parts:

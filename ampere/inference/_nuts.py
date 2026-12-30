@@ -262,7 +262,7 @@ class NUTSEngine(Engine):
 
     NAME: ClassVar[str] = "nuts"
     #: The whole point of this driver, and what ``check_engine`` is told.
-    OFFERS_GRADIENTS: ClassVar[bool] = True
+    OFFERS_GRADIENTS: bool = True
 
     def __init__(
         self,

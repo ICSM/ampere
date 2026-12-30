@@ -560,7 +560,9 @@ class Engine(abc.ABC):
     #: gradient-free, and pass this to ``check_engine`` explicitly rather than
     #: letting it default to what the *problem* can supply: the question being
     #: asked is "can emcee run this?", not "is this problem differentiable?".
-    OFFERS_GRADIENTS: ClassVar[bool] = False
+    #: An ordinary attribute, not a ``ClassVar``: an engine with several methods
+    #: sets it on the instance, before ``Engine.__init__`` reads it.
+    OFFERS_GRADIENTS: bool = False
 
     def __init__(
         self,

@@ -1617,7 +1617,7 @@ class SBIEngine(Engine):
     #: is that the forward model may be a compiled binary. Passed to
     #: ``check_engine`` explicitly, as every other driver does, because the
     #: question is "can sbi run this?" and not "is this problem differentiable?"
-    OFFERS_GRADIENTS: ClassVar[bool] = False
+    OFFERS_GRADIENTS: bool = False
 
     def __init__(
         self,

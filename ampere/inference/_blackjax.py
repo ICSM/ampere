@@ -245,7 +245,7 @@ class BlackjaxEngine(Engine):
 
     NAME: ClassVar[str] = "blackjax"
     #: Everything here is gradient-based; that is what blackjax is for.
-    OFFERS_GRADIENTS: ClassVar[bool] = True
+    OFFERS_GRADIENTS: bool = True
     #: The importable name of the library, and the extra that supplies it.
     MODULE: ClassVar[str] = "blackjax"
     EXTRA: ClassVar[str] = "blackjax"

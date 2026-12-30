@@ -363,7 +363,7 @@ class VIEngine(Engine):
 
     NAME: ClassVar[str] = "vi"
     #: A variational fit is nothing but gradient descent on the ELBO.
-    OFFERS_GRADIENTS: ClassVar[bool] = True
+    OFFERS_GRADIENTS: bool = True
 
     def __init__(
         self,
