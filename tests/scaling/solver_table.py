@@ -25,6 +25,10 @@ The third matters: with the uncertainties fixed, the sums over the data that bui
 a reduced-rank solver's normal matrix are the same for every member of a batch,
 and the table would report a special case as the method's speed.
 
+``EquispacedFourierGP`` is timed on **each of its two assemblies** (W8.37), forced by
+name: the direct sums and the non-uniform FFT. The crossover between their columns is
+what its automatic rule is set from.
+
 The two shapes are held at a fixed extent while N grows, which is a finer
 sampling of one object, so one basis size serves every N: a **spectrum** eight
 length scales long (64 Hilbert-space members, 65 Fourier grid points) and a square
@@ -63,6 +67,8 @@ SOLVERS: dict[str, tuple[str, ...]] = {
     "torch": ("dense", "celerite2", "hsgp", "efgp"),
 }
 SHAPES: tuple[str, ...] = ("spectrum", "image")
+#: ``efgp``'s two; every other solver has one way to be computed, and an empty name.
+ASSEMBLIES: tuple[str, ...] = ("direct", "nufft")
 
 THETA = np.array([0.5, 1.0, 1.0])
 SIGMA = 0.1
@@ -77,6 +83,7 @@ class Cell:
     shape: str
     solver: str
     size: int
+    assembly: str = ""
 
     @property
     def points(self) -> int:
@@ -85,7 +92,8 @@ class Cell:
 
     @property
     def label(self) -> str:
-        return f"{self.backend}-{self.shape}-{self.solver}-{self.size}"
+        name = "-".join(filter(None, (self.solver, self.assembly)))
+        return f"{self.backend}-{self.shape}-{name}-{self.size}"
 
 
 def cells(
@@ -95,6 +103,7 @@ def cells(
     sizes: Sequence[int] = SIZES,
     shapes: Sequence[str] = SHAPES,
     solvers: Sequence[str] | None = None,
+    assemblies: Sequence[str] = ASSEMBLIES,
 ) -> list[Cell]:
     """Every cell that means something for *backend* on *device*."""
     found = []
@@ -107,7 +116,8 @@ def cells(
             for size in sizes:
                 if solver == "dense" and size > DENSE_LIMIT:
                     continue
-                found.append(Cell(backend, device, shape, solver, size))
+                for assembly in assemblies if solver == "efgp" else ("",):
+                    found.append(Cell(backend, device, shape, solver, size, assembly))
     return found
 
 
@@ -182,19 +192,22 @@ def _is_exhaustion(text: str) -> bool:
 
 def render(records: Iterable[dict[str, Any]]) -> str:
     """The table, as GitHub-flavoured markdown, for pasting into the memo."""
-    columns = ("shape", "solver", "N", "batch", "value (ms)", "value + gradient (ms)")
+    columns = ("shape", "solver", "assembly", "N", "batch", "value (ms)", "value + gradient (ms)")
     columns += ("compile (s)", "peak host RSS (MB)")
     rows = [f"| {' | '.join(columns)} |", "|" + "---|" * len(columns)]
     header = ""
     for record in records:
         lead = (
             f"| {record['shape']} | {record['backend']} {record['solver']} | "
+            f"{record['assembly'] or '—'} | "
             f"{record['points']} | {record['batch']} |"
         )
         if record["status"] != "ok":
             rows.append(f"{lead} {record['status']} | | | |")
             continue
         header = header or f"{record['device_name']}; {record['versions']}"
+        if record.get("library") and record["library"] not in header:
+            header += f"; {record['library']}"
         compiled = record["compile_s"]
         rows.append(
             f"{lead} {_spread(record['value_ms'])} | {_spread(record['gradient_ms'])} | "
@@ -235,11 +248,20 @@ def _solver(module: Any, cell: Cell) -> Any:
         return lambda **where: module.HilbertSpaceGP(basis_size=64 if flat else (24, 24), **where)
     if cell.solver == "efgp":
         return lambda **where: module.EquispacedFourierGP(
-            basis_size=65 if flat else (25, 25), **where
+            basis_size=65 if flat else (25, 25), assembly=cell.assembly, **where
         )
     if cell.backend == "torch":
         return module.QuasisepGP
     return lambda **where: module.QuasisepGP(provider=cell.solver, **where)
+
+
+def _library(solver: Any, cell: Cell) -> tuple[str, str]:
+    """The transform library *cell* runs on, and why it cannot where it cannot."""
+    if cell.assembly != "nufft":
+        return "", ""
+    config = solver.provenance_config()
+    name, version = config["transform_library"], config["transform_version"]
+    return f"{name} {version}", "" if version else f"no {name} for {cell.device}"
 
 
 def _timed(call: Callable[[], Any], repeats: int) -> tuple[list[float], Any]:
@@ -286,13 +308,15 @@ def _child_jax(cell: Cell, repeats: int) -> None:
             kernel, points, constants[0], constants[1] * theta[2], values
         )
 
+    library, missing = _library(solver, cell)
     about = {
+        "library": library,
         "device_name": getattr(device, "device_kind", str(device)),
         "versions": f"jax {jax.__version__}, {device.client.platform_version.splitlines()[0]}",
     }
     for batch in (1, BATCH):
-        if batch > 1 and not solver.BATCHABLE:
-            _emit(cell, batch, status="not batchable", **about)
+        if missing or (batch > 1 and not solver.BATCHABLE):
+            _emit(cell, batch, status=missing or "not batchable", **about)
             continue
         both: Any = jax.value_and_grad(density)
         theta = jax.device_put(jnp.asarray(_stack(batch) if batch > 1 else THETA), device)
@@ -347,14 +371,16 @@ def _child_torch(cell: Cell, repeats: int) -> None:
             torch.cuda.synchronize(device)
         return result
 
+    library, missing = _library(solver, cell)
     about = {
+        "library": library,
         "device_name": torch.cuda.get_device_name(device) if accelerated else "cpu",
         "versions": f"torch {torch.__version__}, CUDA {torch.version.cuda}",
         "compile_s": None,
     }
     for batch in (1, BATCH):
-        if batch > 1 and not solver.BATCHABLE:
-            _emit(cell, batch, status="not batchable", **about)
+        if missing or (batch > 1 and not solver.BATCHABLE):
+            _emit(cell, batch, status=missing or "not batchable", **about)
             continue
         call = torch.func.vmap(density) if batch > 1 else density
         start = torch.as_tensor(_stack(batch) if batch > 1 else THETA, device=device)
@@ -391,7 +417,10 @@ def main(arguments: Sequence[str] | None = None) -> int:
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--sizes", type=int, nargs="+", default=list(SIZES))
     parser.add_argument("--shapes", choices=SHAPES, nargs="+", default=list(SHAPES))
-    parser.add_argument("--solvers", nargs="+")
+    names = list(dict.fromkeys(name for solvers in SOLVERS.values() for name in solvers))
+    parser.add_argument("--solvers", choices=names, nargs="+")
+    parser.add_argument("--assemblies", choices=ASSEMBLIES, nargs="+", default=list(ASSEMBLIES))
+    parser.add_argument("--json", type=Path, help="also append every record to this file")
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--max-gb", type=float)
     parser.add_argument("--timeout", type=float, default=1800.0)
@@ -407,6 +436,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         sizes=options.sizes,
         shapes=options.shapes,
         solvers=options.solvers,
+        assemblies=options.assemblies,
     ):
         print(f"... {cell.label}", file=sys.stderr, flush=True)
         found = run_cell(
@@ -416,6 +446,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
             if record["status"] == "failed":
                 print(record["stderr"], file=sys.stderr, flush=True)
         records.extend(found)
+        if options.json is not None:
+            with options.json.open("a") as lines:
+                lines.writelines(json.dumps(record) + "\n" for record in found)
     print(render(records))
     return 0
 

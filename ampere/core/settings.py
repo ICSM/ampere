@@ -24,12 +24,28 @@ from collections.abc import Iterator
 from typing import Literal
 
 __all__ = [
+    "AmpereAssemblyFallbackWarning",
     "AmpereContextFallbackWarning",
     "AmpereFlatPopulationWarning",
+    "AmpereForkedTransformWarning",
     "Settings",
     "override",
     "settings",
 ]
+
+
+class AmpereAssemblyFallbackWarning(UserWarning):
+    """:class:`~ampere.core.EquispacedFourierGP` is assembling a large problem by
+    direct sums, because the non-uniform FFT it would choose is not usable here
+    (**W8.37**).
+
+    The case in practice is jax on Windows, for which ``jax-finufft`` publishes no
+    wheel, or on an accelerator without a CUDA build of it. The numbers are the
+    same and the time and memory are not. Never raised for a problem below
+    the size at which the transform would have been chosen, nor for
+    ``assembly="direct"``, which asks for the sums by name. Named for the
+    package, as :class:`AmpereFlatPopulationWarning` is.
+    """
 
 
 class AmpereFlatPopulationWarning(UserWarning):
@@ -43,6 +59,17 @@ class AmpereFlatPopulationWarning(UserWarning):
     is the exception equivalent), because this is not something a caller
     tunes into their own warning hierarchy — it fires only when a knob
     documented as costly has deliberately been turned.
+    """
+
+
+class AmpereForkedTransformWarning(UserWarning):
+    """:class:`~ampere.core.EquispacedFourierGP` was asked for several threads per
+    non-uniform FFT and is using one, because this process is a fork (**W8.37**).
+
+    The library's OpenMP threads do not cross a ``fork``: a transform on several of
+    them, in a child of a process that has already run one, never returns. The
+    numbers are the same and only the time is not. Never raised for the default
+    of one thread. Named for the package, as :class:`AmpereFlatPopulationWarning` is.
     """
 
 

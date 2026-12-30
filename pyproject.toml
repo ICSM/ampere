@@ -63,6 +63,13 @@ dependencies = [
     "arviz>=1",
     "h5netcdf",
     "celerite2",  # W2.3: the O(N) quasiseparable GP solve. architecture.md §2/§3 make celerite2's numpy interface a base dependency, never an extra -- a base install that still has the O(N^3) problem defeats the reference backend's purpose. Imported lazily, only when QuasisepGP is actually used.
+    # W8.37 (ruled by Peter, 2026-12-28): the non-uniform FFT that assembles
+    # EquispacedFourierGP's normal matrix, on the reference and torch backends
+    # (jax has `jax-finufft`, in the `jax` extra). A base dependency because the
+    # solver is on every backend. Wheels for Linux, macOS and Windows, 4 MB,
+    # Apache-2.0, and nothing pulled in beyond numpy and packaging. Imported
+    # lazily, only when a transform is taken.
+    "finufft>=2.6,<3",
 ]
 
 [[project.authors]]
@@ -133,7 +140,16 @@ torch = ["torch", "pyro-ppl"]
 # ampere from letting that happen on a user's behalf. CPU jaxlib is what `jax`
 # resolves to on PyPI without a hardware suffix, which is what CI and the
 # daily-use machines want.
-jax = ["jax", "numpyro", "equinox"]
+# W8.37: `jax-finufft` is finufft with jax's derivatives, `jit` and `vmap`, for
+# EquispacedFourierGP at large N. PyPI has no Windows wheel, and its wheels are
+# CPU only: on Windows, and on an accelerator without a CUDA build, the solver
+# keeps its direct sums (docs/source/solvers.rst).
+jax = [
+    "jax",
+    "numpyro",
+    "equinox",
+    "jax-finufft>=1.4,<2; platform_system != 'Windows'",
+]
 sbi = ["torch", "sbi"]  # W0.9: forward-migrated -- pin lifted (PyPI's latest release is still 0.27.0, the version this was already tested against; see the W0.9 report)
 zeus = ["zeus-mcmc"]
 # W5.14: the inference-extensions memo's tier-1 engines, **one extra per

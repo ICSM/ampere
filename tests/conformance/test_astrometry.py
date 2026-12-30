@@ -765,7 +765,16 @@ class TestHeteroscedasticJointNoise:
         through = problem.log_likelihood(THETA_JOINT)
         assert abs(through - reference) < tolerances.cross_solver * max(1.0, abs(reference))
 
-    @pytest.mark.parametrize("kind", [SolverKind.HILBERT, SolverKind.FOURIER], ids=str)
+    @pytest.mark.parametrize(
+        ("kind", "assembly"),
+        [
+            (SolverKind.HILBERT, "auto"),
+            (SolverKind.FOURIER, "direct"),
+            (SolverKind.FOURIER, "nufft"),
+        ],
+        ids=["hilbert", "fourier-direct", "fourier-nufft"],
+    )
+    @pytest.mark.usefixtures("forced_assembly")
     def test_the_reduced_rank_route_converges_to_the_dense_answer(
         self, backend: ConformanceBackend, tolerances: Tolerances, kind: SolverKind
     ) -> None:

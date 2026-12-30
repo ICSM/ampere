@@ -1042,8 +1042,17 @@ went to 4**, per the rule below. `capabilities` is not an input to
   to end", and a realisation is exactly that. Empty for a run that used only
   ampere's own table, which is the signal — the question is "did this depend on
   something outside the conformance suite's guarantees?".
-- **`ampere_solver_config`** — each dataset's `GPSolver.provenance_config()`,
-  by dataset label. **Recorded and never hashed.** A solver's `jitter` is a
+- **`ampere_solver_config`** — each dataset's `GPSolver.provenance_config()`
+  (*amended W8.37:* `GPSolver.provenance_at(n_samples)`, the same mapping plus
+  whatever depends on the dataset's size, which today is `EquispacedFourierGP`'s
+  `assembly_used`), by dataset label, and by group label for a joint noise group's
+  one solver (*W8.37*; it was not recorded before). **`assembly_used` describes the
+  likelihood's evaluation only**: it is the path for the rows that evaluation sums over,
+  which are the samples a dataset retains or, in a joint group, those each channel
+  retains. A conditioning grid (`condition(at=)`) and a latent draw choose by their own
+  sizes, and are not recorded. A joint group whose channels carry unequal uncertainties
+  is scored from the solver's features by neither path, and has no `assembly_used`.
+  **Recorded and never hashed.** A solver's `jitter` is a
   *declaration* (it changes the number a given θ scores) and belongs in the
   spec and the spec hash; its dtype, its device and a future deliberate float32
   opt-out are *configuration* — two backends legitimately differ on them, and

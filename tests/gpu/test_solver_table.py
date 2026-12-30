@@ -4,7 +4,8 @@
 run its cells on this machine's accelerator, one process per cell, and print the
 table at the end for ``docs/design/performance_memo.md``. The cluster command is
 in that memo's section and in ``docs/development.md``, "The GPU rows on the
-cluster".
+cluster". ``EquispacedFourierGP``'s non-uniform FFT rows (W8.37) also need the CUDA
+libraries ``scripts/cluster/nufft_gpu.sh`` installs, and skip by name without them.
 
 No row asserts a time. What each asserts is that its cell ran and that the value
 and the gradient came back finite; a cell the device has no memory for is a
@@ -13,6 +14,7 @@ result, recorded as such, provided it is one whose arrays can be that large.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import sys
 from collections.abc import Iterator
@@ -66,9 +68,12 @@ def test_a_cell_of_the_solver_table(cell: Any, table: list[dict[str, Any]]) -> N
     device = _device(cell.backend)
     if device is None:
         pytest.skip(f"no {cell.backend} accelerator in this process")
-    placed = solver_table.Cell(cell.backend, device, cell.shape, cell.solver, cell.size)
+    placed = dataclasses.replace(cell, device=device)
     records = solver_table.run_cell(placed, repeats=3, timeout=900.0)
     table.extend(records)
+    missing = [record["status"] for record in records if record["status"].startswith("no ")]
+    if missing:  # cufinufft, or a CUDA build of jax-finufft: scripts/cluster/nufft_gpu.sh
+        pytest.skip(missing[0])
     assert {record["batch"] for record in records} == {1, solver_table.BATCH}
     for record in records:
         single = record["batch"] == 1

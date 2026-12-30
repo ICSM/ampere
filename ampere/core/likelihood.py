@@ -638,6 +638,17 @@ class GPSolver(abc.ABC):
         """
         return {}
 
+    def provenance_at(self, n_samples: int) -> Mapping[str, Any]:
+        """:meth:`provenance_config` for a dataset of *n_samples* (**W8.37**).
+
+        What a run records under ``ampere_solver_config``. The same mapping, unless
+        a solver computes differently at different sizes, as
+        :class:`~ampere.core.EquispacedFourierGP` does, and then it says which way
+        this one took. Never hashed either.
+        """
+        del n_samples
+        return self.provenance_config()
+
     def latent_size(self, kernel: Kernel, n_samples: int) -> int:
         """How many whitened variables :meth:`latent_transform` takes (**W5.4**).
 

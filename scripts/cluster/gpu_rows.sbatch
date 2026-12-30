@@ -5,14 +5,15 @@
 # cluster that runs this is the cluster of the login host it was submitted from.
 #
 # Required environment (exported by run.sh): AMPERE_REPO, AMPERE_PIXI_HOME,
-# AMPERE_TAG, AMPERE_CLUSTER_NAME. Optional: AMPERE_MODULES (space-separated).
+# AMPERE_TAG, AMPERE_CLUSTER_NAME. Optional: AMPERE_MODULES (space-separated),
+# AMPERE_NUFFT (the directory `run.sh nufft` filled).
 #SBATCH --job-name=ampere-gpu-rows
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
 # W8.7: the solver table's cells (tests/gpu/test_solver_table.py) take most of this;
-# the smoke rows alone needed minutes.
-#SBATCH --time=02:30:00
+# the smoke rows alone needed minutes. W8.37 added a second assembly to one solver of it.
+#SBATCH --time=03:00:00
 #SBATCH --output=ampere-gpu-rows-%j.log
 set -euo pipefail
 
@@ -58,6 +59,13 @@ fi
 export PIXI_HOME="$AMPERE_PIXI_HOME"
 export PIXI_CACHE_DIR="$AMPERE_PIXI_HOME/cache"
 export OMP_NUM_THREADS=4
+# W8.37: the CUDA builds of the non-uniform FFT, ahead of the environment's CPU ones.
+if [ -d "${AMPERE_NUFFT:-/nonexistent}" ]; then
+  export PYTHONPATH="$AMPERE_NUFFT${PYTHONPATH:+:$PYTHONPATH}"
+  echo "== non-uniform FFT: $(ls "$AMPERE_NUFFT" | tr '\n' ' ')"
+else
+  echo "== non-uniform FFT: none installed (run.sh nufft); its rows will skip"
+fi
 cd "$AMPERE_REPO"
 echo "== checkout: $(git describe --tags --always) ($(git rev-parse HEAD))"
 out="$(mktemp)"
@@ -68,7 +76,8 @@ set +e
 # (the editable project's `torch` extra against the lock's PyTorch index) and
 # tries to re-solve `sbi` on a compute node with no network -- job 18040399
 # (2026-10-05) died that way before a single row ran.
-"$AMPERE_PIXI_HOME/bin/pixi" run --frozen -e gpu gpu -q --tb=short -p no:cacheprovider 2>&1 | tee "$out"
+# -rs: a row that skipped for want of a library says which.
+"$AMPERE_PIXI_HOME/bin/pixi" run --frozen -e gpu gpu -q -rs --tb=short -p no:cacheprovider 2>&1 | tee "$out"
 status="${PIPESTATUS[0]}"
 set -e
 echo "== pytest exit status ${status} (tag ${AMPERE_TAG}, job ${SLURM_JOB_ID:-none})"
