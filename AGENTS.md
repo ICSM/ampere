@@ -40,22 +40,22 @@ on an accelerator, the optimiser's mode as the ensembles' default start,
 the user-journeys fillers). **Phase 8 (any model, any data) is in progress**
 (drafted and ruled 2026-10-15, D1–D12; opened 2026-12-24; twenty items
 W8.0–W8.19 and forty-seven follow-ups W8.20–W8.66 in `WORK_ITEMS.md`).
-Merged by 2026-12-30: the foreign function and its two follow-ups (steps,
+Merged by 2026-12-31: the foreign function and its two follow-ups (steps,
 the Jacobian check, `executor=`), numpyro's other kernels, the emulator
 memo, `ampere.photometry` and the filter library, model comparison
 (`ampere.results.compare`, Savage–Dickey at an edge), the CASSIS reader,
 `FixedCovarianceNoise` and its exact Student-t marginal beside other
 noise, the predictive check in observation space, the logarithmic bounds
 check, `add_predictions`, the uv-table reader (`read_uvtable`, CASA's
-exports read natively), `from_specutils`, joint-noise provenance, and
+exports read natively), `from_specutils`, joint-noise provenance,
 `EquispacedFourierGP` on torch and jax, assembled by non-uniform FFT
-(`finufft`; its GPU table waits for a cluster run). Still to come: the
-typecheck gate on pyrefly's `default` preset (W8.39, first among items
-that change package code), the
-emulator itself, radial profiles
+(`finufft`; its GPU table waits for a cluster run), the typecheck gate on
+pyrefly's `default` preset, the learnt harmonic mean as a recipe, and two
+VLTI binaries fitted from ESO's files (W8.36's first part). Still to come:
+the emulator itself, radial profiles
 (`docs/design/modalities/radial_profiles.md` is the design; held), the
-model zoo, the debris-disc flagship, fits to real interferometric data
-(W8.36), the remaining follow-ups (those required before the beta are
+model zoo, the debris-disc flagship, the rest of W8.36 (ALMA), the
+remaining follow-ups (those required before the beta are
 marked in `WORK_ITEMS.md`), `1.0.0b3`. The
 horizon beyond it is `docs/design/horizon_beyond_phase7.md` §9 (Phases
 9–10) re-ranked by `docs/design/user_journeys_memo.md` §6.
