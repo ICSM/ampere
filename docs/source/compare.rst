@@ -295,8 +295,10 @@ models' predictions, each weighted by its probability:
 When to trust each estimator
 ----------------------------
 
-The methods are in order of preference. The first two estimate an evidence; the
-third does not, and should not be the source of one you quote.
+The first three methods are in order of preference. The first two estimate an
+evidence; the third does not, and should not be the source of one you quote. The
+last is not part of ampere and stands outside the order:
+:ref:`its section <compare-learnt-harmonic>` has the measurements behind its row.
 
 .. list-table::
    :header-rows: 1
@@ -327,6 +329,13 @@ third does not, and should not be the source of one you quote.
        Far enough out it is refused, and that refusal is itself a sign that the
        data dislike the value. The posterior changes sharply near the value: see
        below
+   * - ``harmonic``, with a package you install
+     - As a second opinion on the bridge from the same draws, without another
+       model evaluation. The chains are many, long and converged
+     - The chains are short or have not mixed: it can then be wrong by many stated
+       errors, and the recipe below warns. The modes are far apart: with the spline
+       flow the error is too small, by about 1.6 times in the runs below. The sampler
+       missed a mode: like the bridge, it cannot know
 
 **Why Savage–Dickey ranks last.** Its error is an estimate, and near a sharp
 feature of the marginal posterior it can be several times too small (3.4 times, in
@@ -400,11 +409,282 @@ estimators that this version does not provide:
 
 * ``harmonic``: the learnt harmonic mean, from posterior draws alone. Later work,
   behind an optional extra: :func:`~ampere.results.harmonic_evidence` says so and
-  points to the bridge.
+  points to the bridge. Until then, :ref:`compare-learnt-harmonic` does it by hand.
 * ``importance_sampling``: an amortised posterior used as the proposal against the
   exact likelihood.
 * ``enfr``: an evidence learned from simulations, for models with no likelihood,
   recorded with the validation it passed.
+
+.. _compare-learnt-harmonic:
+
+The learnt harmonic mean, with ``harmonic`` installed by you
+------------------------------------------------------------
+
+**Read the licence first: it is not ampere's.** The package
+`harmonic <https://pypi.org/project/harmonic/>`_ is released under the GPL-3 *and*
+a second file, ``LICENSE_EXT.txt``, a "Non-Commercial Use License Condition",
+which says:
+
+    The rights granted under the Licence apply to the use of the Software for
+    academic, research and other similar non-commercial uses. Without limiting
+    other conditions in the License, the grant of rights under the License will
+    not include, and the License does not grant to you, the right to use the
+    Software for commercial uses.
+
+ampere neither ships ``harmonic`` nor depends on it, and nothing in ampere
+installs it for you. Whether your use is one the condition allows is for you to
+decide before you install it.
+
+**What it does.** A normalising flow learns the shape of the posterior from half of
+the chains. The average, over the other half, of the flow's density divided by the
+posterior's is then :math:`1/Z` (`McEwen et al. 2021
+<https://arxiv.org/abs/2111.12720>`_, `Polanska et al. 2024
+<https://arxiv.org/abs/2405.05969>`_; cite both if you use it). The model is never
+evaluated again, where the bridge evaluates it at up to 5000 new points.
+
+**Installing it.** In an environment of its own:
+
+.. code-block:: bash
+
+   python3.13 -m venv harmonic-env
+   harmonic-env/bin/pip install harmonic ampere-astro
+
+This was done on Python 3.12 and 3.13 with ``harmonic`` 1.3.1 in December 2026, with
+ampere from its repository, and the recipe below ran to its end on both; the
+measurements further down are from 3.13. There are wheels for Linux and for macOS on
+Apple silicon, none for Python 3.14, and 1.6 GB is installed (it brings jax, flax
+and Jupyter). It requires exactly ``setuptools==68.0.0`` and ``wheel==0.41.0``,
+which is why it should have its own environment: installed beside ampere's ``torch``
+or ``sbi`` extra, it makes pip choose an older PyTorch, because current ones need a
+newer setuptools. If you would rather keep it apart from your fits, save the run
+with :func:`~ampere.results.to_netcdf` and read it back in the other environment,
+where you will need the problem too.
+
+**The recipe.** It is ``examples/harmonic_evidence/recipe.py`` in the repository,
+where ``python -m examples.harmonic_evidence.recipe`` runs it beside the bridge in
+about two minutes:
+
+.. literalinclude:: ../../examples/harmonic_evidence/recipe.py
+   :language: python
+   :start-after: # [recipe-start]
+   :end-before: # [recipe-end]
+
+Three things in it are easy to get wrong:
+
+* **The coordinates.** A run stores its draws, and ``log_prior`` and
+  ``log_likelihood``, in the parameters' own coordinates. The recipe moves the draws
+  to the unconstrained ones, so the density needs the Jacobian, which
+  ``lnprior_unconstrained`` includes.
+* **The density.** It is prior times likelihood with every constant kept. A
+  constant dropped from the likelihood is a constant added to :math:`\ln Z`.
+* **The error.** The second number ``compute_ln_evidence`` returns is the logarithm
+  of the standard deviation of :math:`Z`, not the error of :math:`\ln Z`.
+
+**What it refuses, and what it warns of.** It refuses a run over another problem
+(by the problem's hash, as the bridge does), draws from an approximation, and fewer
+than eight chains: half of the chains train the flow and the error is the scatter
+between the others, so eight leave four, and an error itself uncertain by 40 per
+cent. A nested engine's run is stored as one chain, and is refused for that reason.
+It warns in two cases:
+
+* **The chains have not converged**, by :func:`~ampere.results.check_convergence`
+  (R-hat above 1.1, or fewer than 100 effective draws).
+* **The learnt density is not contained in the posterior.** ``harmonic``'s tutorial
+  asks you to check this by plotting draws of the one over the other. The recipe
+  counts the learnt density's draws that lie away from every draw of the posterior,
+  and warns when their share exceeds the stated error.
+
+**Neither check can detect a mode that no walker ever visited.** Both look only at
+the draws there are. Nor does the autocorrelation time show it: see the last two
+tables below.
+
+**What was measured.** Every method read the same draws, on problems whose evidence
+is known exactly. "Independent" draws come from the exact posterior, 32 chains of
+1000. The others are emcee's: 32 walkers of 1500 steps, the first 500 discarded, or,
+for "long chains", 100 walkers of 14,000 steps (45,000 in five dimensions), thinned
+to 50,000 draws in all. The two-mode problems have a likelihood that is a mixture of
+two normals, of weights 0.7 and 0.3 and widths 1 and 0.5, a given distance apart;
+except in the last table, emcee started there from the prior. The methods are the
+recipe with its spline flow; the recipe with ``harmonic``'s modified Gaussian mixture
+in place of the flow, which ``harmonic``'s own documentation recommends for
+multimodal posteriors; and the bridge with its default 5000 points and with 50,000.
+
+"Pull" is the deviation divided by the stated error, so an honest error gives a root
+mean square (rms) pull of about 1. The ± on it is its own uncertainty from the number of
+seeds: 1.2 ± 0.2 is not evidence of a wrong error. "Warned: draws" counts the runs
+in which the method warned that the chains were poor, and "warned: fit" those in which
+it warned of its own result. The seconds, on two threads of a machine
+doing other work, leave out the sampling, and are good to a factor of two.
+
+.. csv-table:: line, normal priors; independent (10 seeds)
+   :header: method, mean deviation, rms deviation, median error, mean pull, rms pull, largest pull, warned: draws, warned: fit, extra evaluations, seconds
+
+   "spline, 15 epochs", -0.0006, 0.0017, 0.0018, -0.33, 1.02 ± 0.23, 2.4, 0, 0, 0, 18
+   "spline, 50 epochs", -0.0010, 0.0024, 0.0020, -0.38, 1.00 ± 0.22, 2.5, 0, 0, 0, 45
+   "Gaussian mixture", +0.0059, 0.0234, 0.0115, +0.94, 1.94 ± 0.43, 4.1, 0, 6, 0, 14
+   "bridge, 5000 points", -0.0001, 0.0001, 0.0001, -0.43, 0.92 ± 0.21, 1.7, 0, 0, 5000, 2
+   "bridge, 50000 points", -0.0000, 0.0000, 0.0001, -0.54, 1.05 ± 0.23, 1.9, 0, 0, 50000, 18
+
+.. csv-table:: line, normal priors; emcee (10 seeds; autocorrelation time 24 steps, 42 of them kept)
+   :header: method, mean deviation, rms deviation, median error, mean pull, rms pull, largest pull, warned: draws, warned: fit, extra evaluations, seconds
+
+   "spline, 15 epochs", +0.0069, 0.0117, 0.0087, +0.67, 1.13 ± 0.25, 2.2, 0, 0, 0, 19
+   "spline, 50 epochs", +0.0028, 0.0084, 0.0067, +0.26, 1.18 ± 0.26, 3.0, 0, 0, 0, 43
+   "Gaussian mixture", +0.5038, 0.7796, 0.0623, +5.00, 7.55 ± 1.69, 15.3, 0, 4, 0, 13
+   "bridge, 5000 points", +0.0005, 0.0011, 0.0008, +0.45, 1.07 ± 0.24, 2.2, 0, 0, 5000, 2
+   "bridge, 50000 points", -0.0002, 0.0004, 0.0003, -0.55, 1.34 ± 0.30, 3.2, 0, 0, 50000, 17
+
+.. csv-table:: line, bounded slope; emcee (10 seeds; autocorrelation time 26 steps, 39 of them kept)
+   :header: method, mean deviation, rms deviation, median error, mean pull, rms pull, largest pull, warned: draws, warned: fit, extra evaluations, seconds
+
+   "spline, 15 epochs", +0.0010, 0.0128, 0.0119, +0.08, 0.84 ± 0.19, 1.5, 0, 0, 0, 22
+   "spline, 50 epochs", +0.0050, 0.0108, 0.0087, +0.42, 0.92 ± 0.21, 1.5, 0, 0, 0, 47
+   "Gaussian mixture", +0.5792, 0.8768, 0.0648, +6.68, 11.59 ± 2.59, 27.3, 0, 4, 0, 15
+   "bridge, 5000 points", -0.0008, 0.0071, 0.0098, -0.06, 0.70 ± 0.16, 1.2, 0, 0, 5000, 2
+   "bridge, 50000 points", +0.0000, 0.0039, 0.0037, -0.02, 1.00 ± 0.22, 2.0, 0, 0, 50000, 19
+
+.. csv-table:: two modes, 5 apart; independent (20 seeds)
+   :header: method, mean deviation, rms deviation, median error, mean pull, rms pull, largest pull, warned: draws, warned: fit, extra evaluations, seconds
+
+   "spline, 15 epochs", +0.0005, 0.0031, 0.0026, +0.17, 1.20 ± 0.19, 2.5, 0, 0, 0, 20
+   "spline, 50 epochs", +0.0008, 0.0027, 0.0022, +0.30, 1.43 ± 0.23, 4.2, 0, 0, 0, 47
+   "Gaussian mixture", -0.0002, 0.0065, 0.0044, -0.17, 1.44 ± 0.23, 3.7, 0, 0, 0, 15
+   "bridge, 5000 points", +0.0050, 0.0101, 0.0098, +0.52, 1.04 ± 0.17, 2.6, 0, 0, 5000, 2
+   "bridge, 50000 points", +0.0014, 0.0044, 0.0043, +0.32, 1.04 ± 0.16, 2.2, 0, 0, 50000, 17
+
+.. csv-table:: two modes, 5 apart; emcee, long chains (20 seeds; autocorrelation time 227 steps, 53 of them kept)
+   :header: method, mean deviation, rms deviation, median error, mean pull, rms pull, largest pull, warned: draws, warned: fit, extra evaluations, seconds
+
+   "spline, 15 epochs", -0.0003, 0.0031, 0.0025, -0.10, 1.01 ± 0.16, 2.1, 0, 0, 0, 31
+   "spline, 50 epochs", -0.0004, 0.0021, 0.0021, -0.24, 1.00 ± 0.16, 1.9, 0, 0, 0, 69
+   "Gaussian mixture", -0.0005, 0.0126, 0.0098, -0.20, 0.74 ± 0.12, 1.5, 0, 0, 0, 25
+   "bridge, 5000 points", +0.0003, 0.0111, 0.0104, +0.03, 1.07 ± 0.17, 3.3, 0, 0, 5000, 2
+   "bridge, 50000 points", +0.0002, 0.0045, 0.0048, +0.03, 0.93 ± 0.15, 1.8, 0, 0, 50000, 19
+
+.. csv-table:: two modes, 5 apart; emcee, chains too short (20 seeds; autocorrelation time 75 steps, 13 of them kept)
+   :header: method, mean deviation, rms deviation, median error, mean pull, rms pull, largest pull, warned: draws, warned: fit, extra evaluations, seconds
+
+   "spline, 15 epochs", -0.0081, 0.0207, 0.0164, -0.65, 1.44 ± 0.23, 4.6, 20, 0, 0, 18
+   "spline, 50 epochs", -0.0097, 0.0195, 0.0151, -0.70, 1.37 ± 0.22, 4.4, 20, 0, 0, 43
+   "Gaussian mixture", +0.0935, 0.2023, 0.0496, +1.50, 3.38 ± 0.53, 13.3, 20, 3, 0, 13
+   "bridge, 5000 points", -0.0026, 0.0152, 0.0165, -0.16, 0.95 ± 0.15, 3.1, 1, 0, 5000, 2
+   "bridge, 50000 points", +0.0002, 0.0050, 0.0052, +0.02, 0.86 ± 0.14, 2.3, 1, 0, 50000, 15
+
+.. csv-table:: two modes, 5 apart, 5-D; independent (10 seeds)
+   :header: method, mean deviation, rms deviation, median error, mean pull, rms pull, largest pull, warned: draws, warned: fit, extra evaluations, seconds
+
+   "spline, 15 epochs", -0.0044, 0.0138, 0.0124, +0.16, 0.98 ± 0.22, 1.9, 0, 0, 0, 41
+   "spline, 50 epochs", -0.0067, 0.0149, 0.0093, -0.41, 1.26 ± 0.28, 2.5, 0, 0, 0, 80
+   "Gaussian mixture", +0.0029, 0.0044, 0.0042, +0.58, 1.02 ± 0.23, 2.3, 0, 0, 0, 26
+   "bridge, 5000 points", -0.0065, 0.0106, 0.0111, -0.58, 0.95 ± 0.21, 1.9, 0, 0, 5000, 4
+   "bridge, 50000 points", -0.0024, 0.0057, 0.0053, -0.45, 1.08 ± 0.24, 1.6, 0, 0, 50000, 28
+
+.. csv-table:: two modes, 5 apart, 5-D; emcee, long chains (20 seeds; autocorrelation time 665 steps, 60 of them kept)
+   :header: method, mean deviation, rms deviation, median error, mean pull, rms pull, largest pull, warned: draws, warned: fit, extra evaluations, seconds
+
+   "spline, 15 epochs", -0.0005, 0.0202, 0.0084, +0.55, 1.53 ± 0.24, 4.3, 0, 0, 0, 55
+   "spline, 50 epochs", -0.0046, 0.0278, 0.0076, +0.24, 1.10 ± 0.17, 2.6, 0, 0, 0, 117
+   "Gaussian mixture", -0.0040, 0.0146, 0.0092, -0.17, 1.21 ± 0.19, 2.7, 0, 0, 0, 38
+   "bridge, 5000 points", -0.0012, 0.0157, 0.0126, -0.09, 1.24 ± 0.20, 2.8, 0, 0, 5000, 3
+   "bridge, 50000 points", -0.0008, 0.0054, 0.0064, -0.13, 0.84 ± 0.13, 1.8, 0, 0, 50000, 26
+
+.. csv-table:: two modes, 12 apart; independent (40 seeds)
+   :header: method, mean deviation, rms deviation, median error, mean pull, rms pull, largest pull, warned: draws, warned: fit, extra evaluations, seconds
+
+   "spline, 15 epochs", +0.0045, 0.0064, 0.0026, +1.59, 2.19 ± 0.24, 5.2, 0, 30, 0, 24
+   "spline, 50 epochs", +0.0023, 0.0035, 0.0023, +1.01, 1.64 ± 0.18, 4.0, 0, 12, 0, 52
+   "Gaussian mixture", -0.0007, 0.0061, 0.0047, -0.26, 1.29 ± 0.14, 2.8, 0, 0, 0, 17
+   "bridge, 5000 points", +0.0017, 0.0204, 0.0199, +0.10, 1.03 ± 0.12, 2.6, 0, 0, 5000, 2
+   "bridge, 50000 points", +0.0007, 0.0074, 0.0077, +0.09, 0.96 ± 0.11, 2.1, 0, 0, 50000, 20
+
+.. csv-table:: two modes, 12 apart; emcee, the sampler did not mix (no walker crossed between the modes): these are not posterior draws (20 seeds; autocorrelation time 42 steps, 24 of them kept)
+   :header: method, mean deviation, rms deviation, median error, mean pull, rms pull, largest pull, warned: draws, warned: fit, extra evaluations, seconds
+
+   "spline, 15 epochs", +0.0319, 0.0650, 0.0796, +0.30, 0.78 ± 0.12, 2.2, 20, 0, 0, 20
+   "spline, 50 epochs", +0.0306, 0.0645, 0.0804, +0.23, 0.78 ± 0.12, 1.7, 20, 0, 0, 45
+   "Gaussian mixture", +0.4899, 0.7363, 0.1450, +3.09, 5.15 ± 0.82, 11.5, 20, 9, 0, 13
+   "bridge, 5000 points", -0.0057, 0.0413, 0.0320, -0.17, 1.28 ± 0.20, 2.9, 12, 0, 5000, 2
+   "bridge, 50000 points", +0.0030, 0.0107, 0.0106, +0.28, 1.00 ± 0.16, 2.7, 12, 0, 50000, 16
+
+.. csv-table:: two modes, 12 apart; emcee, saw one mode (10 seeds; autocorrelation time 26 steps, 39 of them kept)
+   :header: method, mean deviation, rms deviation, median error, mean pull, rms pull, largest pull, warned: draws, warned: fit, extra evaluations, seconds
+
+   "spline, 15 epochs", -0.4427, 0.5110, 0.0061, -76.66, 96.10 ± 21.49, 241.8, 0, 0, 0, 25
+   "spline, 50 epochs", -0.4440, 0.5122, 0.0071, -69.29, 85.39 ± 19.09, 210.2, 0, 0, 0, 51
+   "Gaussian mixture", -0.4435, 0.5102, 0.0017, -272.08, 339.49 ± 75.91, 744.6, 0, 1, 0, 15
+   "bridge, 5000 points", -0.4432, 0.5097, 0.0009, -610.54, 759.50 ± 169.83, 1549.2, 0, 0, 5000, 2
+   "bridge, 50000 points", -0.4430, 0.5094, 0.0003, -1818.95, 2242.43 ± 501.42, 4494.0, 0, 0, 50000, 17
+
+``python -m examples.harmonic_evidence.measure run`` measures a row, and its
+``table`` command prints it in this form. Where the chains are too short, so is the
+autocorrelation time estimated from them: 75 steps at 5 apart, against 227 from long
+chains.
+
+On the pair of models of the next section, with three emcee seeds, the flow gave a
+log Bayes factor of 4.40, 4.37 and 4.40, each with an error of 0.02, where the
+bridge gave 4.40, 4.40 and 4.41 with an error of 0.003.
+
+What the tables show:
+
+* **With one mode the flow was honest and less precise than the bridge**: by 1.5
+  times on the bounded line and eight times on the other, from emcee's draws,
+  against the bridge's default.
+* **With two modes and good draws the flow was the more precise in two dimensions.**
+  At 5 apart, on long chains, its rms deviation was 0.0021 against the default
+  bridge's 0.0111, with an honest error. Ten times the points brought the bridge to
+  0.0045. In five dimensions the flow was the less precise, 0.028 against 0.016,
+  most of it from one run of the twenty, whose stated error was large too.
+* **With the spline flow, the error at 12 apart is too small**, by 1.6 ± 0.2 times,
+  and :math:`\ln Z` leans high. A flow is one continuous map, and leaves a little of
+  its density in the empty space between the modes. This belongs to the flow and not
+  to the learnt harmonic mean: the Gaussian mixture showed no such lean, at 1.3 ±
+  0.1. The containment check warned in 12 of the 40 runs.
+* **The Gaussian mixture is no safe default.** The two-mode targets are themselves
+  Gaussian mixtures, which favours it, and with independent draws it did well on
+  them. On four of the five sets of emcee's shorter chains it failed, by 0.2 to 0.9
+  nats rms with errors several times too small. Two of the four were the lines,
+  which have one mode and whose chains had converged. The containment check warned
+  in only 20 of those 60 runs, so the check does not make this model safe.
+* **Fifty epochs of training are the recipe's default** rather than fifteen. That
+  took about twice as long in all, and nearly halved the rms deviation at 12 apart
+  (0.0064 to 0.0035). It gained less elsewhere, and nothing in five dimensions or on
+  the line with independent draws.
+* **On chains that are too short or did not mix, the flow is the more fragile.** Its
+  rms deviation was then larger than the bridge's, and the convergence check warned
+  in all forty runs. The worst case is rare: in 10 of 879 starts at 12 apart every
+  chain of the second half was in the same mode. On the first three of those, sought
+  out on purpose and in no table, :math:`\ln Z` was wrong by 0.18 to 0.25 nats, 14
+  to 25 stated errors. Both of the recipe's checks warned each time. The default
+  bridge, on the same draws, was wrong by up to 0.26 nats, 1 to 5 stated errors, and
+  warned too.
+* **Nothing finds a mode the sampler missed.** In the last table emcee started from
+  its default, a ball at the optimiser's mode, and saw one mode only. Every method
+  missed by 0.34 nats or more with a stated error near or below 0.01, and neither
+  the flow nor the bridge gave a warning. A nested engine is the way to look for
+  separate modes.
+
+**When to prefer which.** ``harmonic`` needs no further likelihood evaluations. The
+bridge's default adds 5000, about 10 per cent to an emcee run of 48,000; 50,000
+points double it, and make the bridge two to three times more precise. The bridge
+takes seconds, and the flow the better part of a minute, before the cost of your own
+model. So:
+
+* **Where you know the chains have mixed, use the flow.** It costs no model
+  evaluations, and with two modes it was the more precise of the two here.
+* **Where you are in doubt and the model is affordable, compare as many diagnostics
+  as you can**: R-hat and the effective sample size over all the chains, the
+  containment share above, and the bridge beside the flow.
+* **Where the two disagree**, the likeliest cause is chains that have not mixed.
+  Neither method mends them: run longer chains, or more of them, or take another
+  approach, a nested engine for one.
+
+The flow's worst case here was caught by the ordinary diagnostics. In the run where
+every walker of the inference half sat in one mode, the flow stated an error of 0.002
+and was wrong by 0.16; the bridge, on the same draws, was wrong by 0.13 and stated
+0.06. Over all 32 walkers R-hat was 1.23 and the bulk effective sample size 99, both
+outside this package's thresholds, although the autocorrelation time, 29 steps of
+20,000, looked harmless, and the inference half taken alone had an R-hat of 1.00.
+Look at the diagnostics over every chain before trusting either number.
 
 Three estimators on one problem
 -------------------------------

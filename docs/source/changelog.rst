@@ -225,6 +225,11 @@ Unreleased
   wider model's run alone; and :func:`~ampere.results.average_predictives`
   averages predictions over the models. The new page :doc:`compare` says when to
   trust each.
+* **A recipe for the learnt harmonic mean,** for those who install the third-party
+  package ``harmonic`` themselves: :ref:`compare-learnt-harmonic` gives the code,
+  the package's non-commercial licence condition, what it measured against known
+  evidences beside the bridge, and when to prefer which. The recipe warns when the chains
+  have not converged. ampere does not depend on the package.
 * **"Is this component needed?" from one run.**
   :func:`~ampere.results.savage_dickey` now takes a value on the edge of its
   prior, such as an amplitude of zero under a half-normal, where it used to refuse.

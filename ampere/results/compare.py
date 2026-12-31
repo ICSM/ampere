@@ -887,7 +887,8 @@ def harmonic_evidence(run: Any, problem: FittingProblem) -> Evidence:
     raise ResultsError(
         "the learnt harmonic mean is later work, for a 'compare' extra that this version of "
         "ampere does not provide. ampere.results.bridge_evidence(run, problem) estimates the "
-        "evidence from the same stored draws."
+        "evidence from the same stored draws. To use a 'harmonic' package you have installed "
+        "yourself, see 'The learnt harmonic mean' on the documentation's 'Comparing models' page."
     )
 
 
