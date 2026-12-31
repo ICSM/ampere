@@ -137,7 +137,7 @@ class _Density(torch.autograd.Function):
     """
 
     @staticmethod
-    def forward(  # pyrefly: ignore[bad-override]
+    def forward(
         rule: MixtureRule, scale: torch.Tensor, total: torch.Tensor, residual: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         works, log_root, e, z, basis = _decomposed(rule.rank, scale, total, residual)
@@ -157,7 +157,7 @@ class _Density(torch.autograd.Function):
         ctx.set_materialize_grads(False)
 
     @staticmethod
-    def backward(ctx: Any, *cotangents: Any) -> Any:  # pyrefly: ignore[bad-override]
+    def backward(ctx: Any, *cotangents: Any) -> Any:
         scale, total, residual, by_total, by_residual = ctx.saved_tensors
         of_value, of_total, of_residual = cotangents
         moved = torch.zeros_like(total)
@@ -176,7 +176,7 @@ class _Density(torch.autograd.Function):
         return None, None, moved, shifted
 
     @staticmethod
-    def vmap(info: Any, in_dims: Any, rule: MixtureRule, *tensors: Any) -> Any:  # pyrefly: ignore[bad-override]
+    def vmap(info: Any, in_dims: Any, rule: MixtureRule, *tensors: Any) -> Any:  # pyrefly: ignore[bad-override] -- torch's own is a variadic stub
         return _Density.apply(rule, *_batched(info.batch_size, in_dims[1:], tensors)), (0, 0, 0)
 
 
@@ -184,7 +184,7 @@ class _Curvature(torch.autograd.Function):
     """The density's Hessian in ``(total, residual)``, applied to a direction."""
 
     @staticmethod
-    def forward(  # pyrefly: ignore[bad-override]
+    def forward(
         rule: MixtureRule,
         scale: torch.Tensor,
         total: torch.Tensor,
@@ -205,11 +205,11 @@ class _Curvature(torch.autograd.Function):
         del ctx, inputs, output
 
     @staticmethod
-    def backward(ctx: Any, *cotangents: Any) -> Any:  # pyrefly: ignore[bad-override]
+    def backward(ctx: Any, *cotangents: Any) -> Any:
         raise _refuse_a_third()
 
     @staticmethod
-    def vmap(info: Any, in_dims: Any, rule: MixtureRule, *tensors: Any) -> Any:  # pyrefly: ignore[bad-override]
+    def vmap(info: Any, in_dims: Any, rule: MixtureRule, *tensors: Any) -> Any:  # pyrefly: ignore[bad-override] -- torch's own is a variadic stub
         return _Curvature.apply(rule, *_batched(info.batch_size, in_dims[1:], tensors)), (0, 0)
 
 
@@ -217,7 +217,7 @@ class _DiagonalDensity(torch.autograd.Function):
     """``(rule, e, z) -> (log p, d/dz)``, with *e* a constant."""
 
     @staticmethod
-    def forward(  # pyrefly: ignore[bad-override]
+    def forward(
         rule: MixtureRule, e: torch.Tensor, z: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
         value, weights, _, b = _nodes(rule, e, z)
@@ -230,7 +230,7 @@ class _DiagonalDensity(torch.autograd.Function):
         ctx.set_materialize_grads(False)
 
     @staticmethod
-    def backward(ctx: Any, *cotangents: Any) -> Any:  # pyrefly: ignore[bad-override]
+    def backward(ctx: Any, *cotangents: Any) -> Any:
         e, z, slope = ctx.saved_tensors
         of_value, of_slope = cotangents
         moved = torch.zeros_like(z)
@@ -241,7 +241,7 @@ class _DiagonalDensity(torch.autograd.Function):
         return None, None, moved
 
     @staticmethod
-    def vmap(info: Any, in_dims: Any, rule: MixtureRule, *tensors: Any) -> Any:  # pyrefly: ignore[bad-override]
+    def vmap(info: Any, in_dims: Any, rule: MixtureRule, *tensors: Any) -> Any:  # pyrefly: ignore[bad-override] -- torch's own is a variadic stub
         return _DiagonalDensity.apply(rule, *_batched(info.batch_size, in_dims[1:], tensors)), (
             0,
             0,
@@ -252,7 +252,7 @@ class _DiagonalCurvature(torch.autograd.Function):
     """That density's Hessian in *z*, applied to a direction."""
 
     @staticmethod
-    def forward(  # pyrefly: ignore[bad-override]
+    def forward(
         rule: MixtureRule, e: torch.Tensor, z: torch.Tensor, along: torch.Tensor
     ) -> torch.Tensor:
         _, *nodes = _nodes(rule, e, z)
@@ -263,11 +263,11 @@ class _DiagonalCurvature(torch.autograd.Function):
         del ctx, inputs, output
 
     @staticmethod
-    def backward(ctx: Any, *cotangents: Any) -> Any:  # pyrefly: ignore[bad-override]
+    def backward(ctx: Any, *cotangents: Any) -> Any:
         raise _refuse_a_third()
 
     @staticmethod
-    def vmap(info: Any, in_dims: Any, rule: MixtureRule, *tensors: Any) -> Any:  # pyrefly: ignore[bad-override]
+    def vmap(info: Any, in_dims: Any, rule: MixtureRule, *tensors: Any) -> Any:  # pyrefly: ignore[bad-override] -- torch's own is a variadic stub
         return _DiagonalCurvature.apply(rule, *_batched(info.batch_size, in_dims[1:], tensors)), 0
 
 

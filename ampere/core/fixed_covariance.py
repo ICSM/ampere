@@ -27,7 +27,7 @@ import logging
 import math
 import warnings
 from collections.abc import Mapping, Sequence
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import astropy.units as u
 import numpy as np
@@ -163,8 +163,8 @@ def _decompose(
     Says so, once per noise component, when a direction ``T`` has was lost.
     """
     inverse = scipy.linalg.solve_triangular(lower, np.eye(len(lower)), lower=True)
-    half = scipy.linalg.solve_triangular(lower, scale, lower=True)
-    reduced = scipy.linalg.solve_triangular(lower, half.T, lower=True)
+    half = cast("np.ndarray", scipy.linalg.solve_triangular(lower, scale, lower=True))
+    reduced = cast("np.ndarray", scipy.linalg.solve_triangular(lower, half.T, lower=True))
     eigenvalues, vectors = np.linalg.eigh(0.5 * (reduced + reduced.T))
     kept = np.asarray(threshold(np, eigenvalues, rank))
     if np.count_nonzero(kept) < rank:
@@ -529,7 +529,9 @@ class FixedCovarianceSolver(GPSolver):
             normaliser += _log_gamma_ratio(0.5 * degrees, 0.5 * size) - 0.5 * size * math.log(
                 degrees * math.pi
             )
-        whitener = scipy.linalg.solve_triangular(lower, np.eye(size), lower=True)
+        whitener = cast(
+            "np.ndarray", scipy.linalg.solve_triangular(lower, np.eye(size), lower=True)
+        )
         return CovarianceTerm(index, whitener, normaliser, degrees)
 
     def _nodes(self, position: int, block: np.ndarray) -> MixtureNodes:
@@ -898,8 +900,8 @@ class FixedCovarianceNoise(NoiseModel):
     the conversion factor squared: from Jy to mJy, by a million. So a matrix of
     plain numbers on a container that has a unit raises a ``UserWarning``, once
     per unit met: again if the same object later meets another unit. A
-    ``Quantity`` is checked, and refused by name if the unit is wrong, so give
-    the matrix as one.
+    ``Quantity`` is checked, and refused by name if the unit is wrong or the
+    container has none, so give both the matrix and the values a unit.
 
     **Row order.** A container built by ``from_unsorted`` sorted its samples, and
     the matrix cannot have followed. Such a container keeps the permutation in
@@ -1254,11 +1256,21 @@ class FixedCovarianceNoise(NoiseModel):
                 f"{type(observed).__name__} has {observed.n_samples}. It needs one row per "
                 f"observed sample, in the container's flattened order."
             )
-        if self._unit is not None and self._unit != observed.unit**2:
+        unit = observed.unit
+        if self._unit is not None and unit is None:
+            raise LikelihoodError(
+                f"FixedCovarianceNoise's covariance is in "
+                f"{self._unit.to_string() or 'dimensionless'} but the observed "
+                f"{type(observed).__name__} has no unit, so the two cannot be compared. Give "
+                f"the {type(observed).__name__}'s values their unit (and the model's), or pass "
+                f"the matrix as plain numbers in the square of the values' unit, for example "
+                f"matrix.value."
+            )
+        if self._unit is not None and unit is not None and self._unit != unit**2:
             raise LikelihoodError(
                 f"FixedCovarianceNoise's covariance is in {self._unit} but the observed "
-                f"{type(observed).__name__} is in {observed.unit}, whose covariance is in "
-                f"{observed.unit**2}. Convert it with .to(...)."
+                f"{type(observed).__name__} is in {unit}, whose covariance is in "
+                f"{unit**2}. Convert it with .to(...)."
             )
         if self._family == "student_t" and family.ALLOWS_COMPLEX:
             raise LikelihoodError(

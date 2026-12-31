@@ -69,8 +69,8 @@ import math
 
 import dataclasses
 import warnings
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
@@ -493,7 +493,7 @@ class LoweredParameterSet:
                 continue
             value = resolved[site.name]
             distribution = site.batched(resolved)
-            inside = jnp.all(distribution.support(value))
+            inside = jnp.all(cast("Callable[[Any], Any]", distribution.support)(value))
             term = jnp.sum(distribution.log_prob(value))
             total = total + jnp.where(inside, term, _NEGATIVE_INFINITY)
         return jnp.where(jnp.isfinite(total), total, _NEGATIVE_INFINITY)
@@ -704,7 +704,7 @@ def _lower_site(parameter: Parameter, declaration: ParameterSet) -> _Site | None
         family=family,
         resolutions=(
             lookup_lowering(family, BACKEND),
-            lookup_bijection_lowering(type(bijection), BACKEND),
+            lookup_bijection_lowering(bijection, BACKEND),
         ),
     )
 

@@ -52,7 +52,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -303,7 +303,7 @@ def _has_spectral_density(leaf: Kernel) -> bool:
     if method is Kernel.spectral_density:
         return False
     if method is StationaryKernel.spectral_density:
-        return leaf.SPECTRAL_NU is not None
+        return cast("StationaryKernel", leaf).SPECTRAL_NU is not None
     return True
 
 

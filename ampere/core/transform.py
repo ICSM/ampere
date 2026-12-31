@@ -146,7 +146,7 @@ def _check_unit(unit: object, what: str) -> u.UnitBase | None:
         raise TransformationError(f"{what} is not a usable astropy unit: {unit!r}") from exc
 
 
-def _positive(value: object, what: str) -> float | None:
+def _positive(value: Any, what: str) -> float | None:
     if value is None:
         return None
     number = float(value)
@@ -509,9 +509,10 @@ class AxisRequirement:
             given = _to_unit(self.intervals, unit, f"the intervals of {what}")
             pairs = np.zeros((0, 2)) if given.size == 0 else np.atleast_2d(given)
         if pairs.ndim != 2 or pairs.shape[1] != 2:
+            shown: Any = self.intervals
             raise TransformationError(
                 f"{what} takes intervals as a (low, high) pair or a sequence of them, so the "
-                f"array must have shape (2,) or (n, 2), got {np.shape(self.intervals)}."
+                f"array must have shape (2,) or (n, 2), got {np.shape(shown)}."
             )
         for low, high in pairs:
             if not (np.isfinite(low) and np.isfinite(high)):

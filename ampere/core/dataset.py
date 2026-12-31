@@ -127,7 +127,7 @@ import pickle
 import types
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from typing import Any, Literal, Protocol, overload, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, overload, runtime_checkable
 
 import numpy as np
 
@@ -191,6 +191,9 @@ from .simulate import (
     worker_shared,
 )
 from .transform import Instrument, Model, negotiate
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .likelihood import JointGaussianProcessNoise
 
 __all__ = [
     "DEFAULT_FAILURE_HISTORY",
@@ -628,7 +631,8 @@ def declared_capabilities(
     """
     if not parts:
         return Capabilities()
-    devices = {str(part.DEVICE) for part in parts}  # type: ignore[attr-defined]
+    flagged = cast("Sequence[Any]", parts)  # the capability flags are read by name
+    devices = {str(part.DEVICE) for part in flagged}
     if len(devices) > 1:
         raise DatasetError(
             f"the pieces of this problem declare different devices {sorted(devices)}. Ampere does "
@@ -636,7 +640,7 @@ def declared_capabilities(
             f"into a silent performance collapse. Put every model and transformation on one "
             f"device, or pass capabilities=Capabilities(device=...) to state which one is meant."
         )
-    backends = {str(part.BACKEND) for part in parts}  # type: ignore[attr-defined]
+    backends = {str(part.BACKEND) for part in flagged}
     foreign = foreign_parts(parts) if allow_foreign_parts else ()
     if len(backends) > 1 and not foreign:
         # Name the offending pieces by *qualified* class, grouped by the
@@ -649,9 +653,7 @@ def declared_capabilities(
         # ampere.backends.torch.Matern32 are both "Matern32").
         culprits = "; ".join(
             f"{name}: "
-            + ", ".join(
-                sorted({part_name(part) for part in parts if str(part.BACKEND) == name})  # type: ignore[attr-defined]
-            )
+            + ", ".join(sorted({part_name(part) for part in flagged if str(part.BACKEND) == name}))
             for name in sorted(backends)
         )
         opt_in = (
@@ -689,7 +691,7 @@ def declared_capabilities(
             # exactly what a foreign part cannot carry, and the flag is the one
             # place the capability ladder tells an engine so (W3.8).
             differentiable=False,
-            batchable=all(bool(part.BATCHABLE) for part in parts),  # type: ignore[attr-defined]
+            batchable=all(bool(part.BATCHABLE) for part in flagged),
             device=devices.pop(),
             backend=native,
         )
@@ -697,10 +699,10 @@ def declared_capabilities(
         # W8.20: a host callable with no derivative, however deep a piece holds it,
         # withdraws the piece's own claim.
         differentiable=all(
-            bool(part.DIFFERENTIABLE) and not underivable_functions({"": part}, notes=WalkNotes())  # type: ignore[attr-defined]
-            for part in parts
+            bool(part.DIFFERENTIABLE) and not underivable_functions({"": part}, notes=WalkNotes())
+            for part in flagged
         ),
-        batchable=all(bool(part.BATCHABLE) for part in parts),  # type: ignore[attr-defined]
+        batchable=all(bool(part.BATCHABLE) for part in flagged),
         device=devices.pop(),
         backend=backends.pop(),
     )
@@ -1792,7 +1794,7 @@ class DatasetCollection(Mapping[str, Dataset]):
         built: dict[str, Dataset] = {}
         pairs: Iterable[tuple[str, Dataset]]
         if isinstance(datasets, Mapping):
-            pairs = datasets.items()
+            pairs = cast("Mapping[str, Dataset]", datasets).items()
         elif isinstance(datasets, Dataset):
             raise DatasetError(
                 "a DatasetCollection is built from several datasets; got a single Dataset. Wrap "
@@ -1984,7 +1986,7 @@ class DatasetCollection(Mapping[str, Dataset]):
 
     def _register_joint(
         self, joint: Mapping[str, NoiseModel] | None
-    ) -> tuple[dict[str, NoiseModel], dict[str, str]]:
+    ) -> tuple[dict[str, JointGaussianProcessNoise], dict[str, str]]:
         """Check and record the joint noise groups, or return two empty mappings.
 
         Every rule that can be checked without a prediction is checked here,
@@ -1993,11 +1995,11 @@ class DatasetCollection(Mapping[str, Dataset]):
         different grids, or carry two different diagonals, still evaluates —
         it simply evaluates a covariance that is not the one declared.
         """
-        groups: dict[str, NoiseModel] = {}
+        groups: dict[str, JointGaussianProcessNoise] = {}
         owner: dict[str, str] = {}
         if not joint:
             return groups, owner
-        for label, noise in joint.items():
+        for label, declared in joint.items():
             checked = _check_label(label, "joint noise group label")
             if checked in self._datasets:
                 raise DatasetError(
@@ -2011,13 +2013,15 @@ class DatasetCollection(Mapping[str, Dataset]):
                     f"joint noise group {checked!r} is also the shared-parameter label. Pass "
                     f"shared_label='...' or name the group differently."
                 )
-            if not isinstance(noise, NoiseModel) or not getattr(noise, "JOINT", False):
+            if not isinstance(declared, NoiseModel) or not getattr(declared, "JOINT", False):
                 raise DatasetError(
-                    f"joint noise group {checked!r} holds {type(noise).__name__}, which is not a "
-                    f"joint noise model (a NoiseModel declaring JOINT = True). "
+                    f"joint noise group {checked!r} holds {type(declared).__name__}, which is not "
+                    f"a joint noise model (a NoiseModel declaring JOINT = True). "
                     f"JointGaussianProcessNoise is the one this contract ships; an ordinary "
                     f"noise model belongs on its dataset's own Likelihood."
                 )
+            # JOINT = True declares the interface JointGaussianProcessNoise ships.
+            noise = cast("JointGaussianProcessNoise", declared)
             for member in noise.datasets:
                 if member not in self._datasets:
                     raise DatasetError(
@@ -2699,7 +2703,7 @@ class FittingProblem:
 
     def _components(self) -> dict[str, ParameterSet | ParameterMapping]:
         """Step (4)'s input: every top-level component, checked for collisions."""
-        components: dict[str, ParameterSet] = {}
+        components: dict[str, ParameterSet | ParameterMapping] = {}
         for label, instance in self._compiled.items():
             components[label] = instance.parameters
         for label, parameters in self.datasets.components().items():
@@ -4433,7 +4437,7 @@ def _tag(error: BaseException, reason: FailureReason, where: str) -> None:
     a crash, which is much worse.
     """
     try:
-        error._ampere_failure = _TaggedFailure(reason, where)  # type: ignore[attr-defined]
+        error._ampere_failure = _TaggedFailure(reason, where)  # pyrefly: ignore[missing-attribute] -- a tag on any exception
     except Exception:  # an untaggable exception is still a failure
         pass
 

@@ -286,8 +286,9 @@ def _read_table(file: Path) -> tuple[fits.Header, dict[str, np.ndarray]]:
     """The primary header and the required columns; refuses a file astropy cannot read."""
     try:
         with fits.open(file, memmap=False) as hdus:
-            header = hdus[0].header
-            return header, _columns(file, header, hdus[0].data)
+            primary: Any = hdus[0]
+            header = primary.header
+            return header, _columns(file, header, primary.data)
     except (CASSISError, PermissionError):
         raise
     except (OSError, TypeError, ValueError) as exc:

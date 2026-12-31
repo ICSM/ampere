@@ -173,7 +173,8 @@ ELBO trace is what a VI run has instead, and it is recorded.
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, ClassVar
+from collections.abc import Iterable
+from typing import Any, ClassVar, cast
 
 import numpy as np
 
@@ -362,7 +363,7 @@ class VIEngine(Engine):
 
     NAME: ClassVar[str] = "vi"
     #: A variational fit is nothing but gradient descent on the ELBO.
-    OFFERS_GRADIENTS: ClassVar[bool] = True
+    OFFERS_GRADIENTS: bool = True
 
     def __init__(
         self,
@@ -645,13 +646,13 @@ class VIEngine(Engine):
         drawn value by construction, without this method needing to know
         which auxiliary site name a given autoguide subclass happens to use.
         """
-        import pyro  # pyrefly: ignore[missing-import]
-        import pyro.poutine as poutine  # pyrefly: ignore[missing-import]
-        import torch  # pyrefly: ignore[missing-import]
-        from pyro.distributions import Normal  # pyrefly: ignore[missing-import]
-        from pyro.infer import SVI, Trace_ELBO  # pyrefly: ignore[missing-import]
-        from pyro.infer import autoguide  # pyrefly: ignore[missing-import]
-        from pyro.optim import Adam  # pyrefly: ignore[missing-import]
+        import pyro  # pyrefly: ignore[missing-import] -- optional extra
+        import pyro.poutine as poutine  # pyrefly: ignore[missing-import] -- optional extra
+        import torch  # pyrefly: ignore[missing-import] -- optional extra
+        from pyro.distributions import Normal  # pyrefly: ignore[missing-import] -- optional extra
+        from pyro.infer import SVI, Trace_ELBO  # pyrefly: ignore[missing-import] -- optional extra
+        from pyro.infer import autoguide  # pyrefly: ignore[missing-import] -- optional extra
+        from pyro.optim import Adam  # pyrefly: ignore[missing-import, missing-module-attribute] -- optional extra, filled at import
 
         size = int(self.problem.free_size)
         start = torch.as_tensor(unconstrained, dtype=torch.float64)
@@ -682,7 +683,7 @@ class VIEngine(Engine):
                 # forbids.
                 started = Normal(start, ones).to_event(1)
 
-                class _StartedFlow(builder):  # type: ignore[misc, valid-type]
+                class _StartedFlow(builder):
                     """``AutoIAFNormal``, started at the start point and in float64."""
 
                     def get_base_dist(self) -> Any:
@@ -712,7 +713,7 @@ class VIEngine(Engine):
             report = max(1, settings.steps // 10)
             for step in range(settings.steps):
                 # SVI.step returns the *loss*, which is the negated ELBO.
-                elbo.append(-float(svi.step()))
+                elbo.append(-float(cast("float", svi.step())))
                 if settings.progress and step % report == 0:
                     print(f"{self.NAME}: step {step}/{settings.steps}  ELBO {elbo[-1]:.6g}")
             # W5.14, and the one place the laplace family is not just another
@@ -867,12 +868,12 @@ class VIEngine(Engine):
         value, so the sum there has two, one of them zero — either way the
         total is correct without this method needing to know which.)
         """
-        import jax  # pyrefly: ignore[missing-import]
-        import numpyro  # pyrefly: ignore[missing-import]
-        import numpyro.distributions as dist  # pyrefly: ignore[missing-import]
-        from numpyro import optim  # pyrefly: ignore[missing-import]
-        from numpyro.infer import SVI, Trace_ELBO, autoguide  # pyrefly: ignore[missing-import]
-        from numpyro.infer.initialization import (  # pyrefly: ignore[missing-import]
+        import jax  # pyrefly: ignore[missing-import] -- optional extra
+        import numpyro  # pyrefly: ignore[missing-import] -- optional extra
+        import numpyro.distributions as dist  # pyrefly: ignore[missing-import] -- optional extra
+        from numpyro import optim  # pyrefly: ignore[missing-import] -- optional extra
+        from numpyro.infer import SVI, Trace_ELBO, autoguide  # pyrefly: ignore[missing-import] -- optional extra
+        from numpyro.infer.initialization import (  # pyrefly: ignore[missing-import] -- optional extra
             init_to_value,
         )
 
@@ -896,7 +897,7 @@ class VIEngine(Engine):
         if settings.guide == "flow":
             started = dist.Normal(start, jax.numpy.ones(size)).to_event(1)
 
-            class _StartedFlow(builder):  # type: ignore[misc, valid-type]
+            class _StartedFlow(builder):
                 """``AutoIAFNormal`` whose base sits at the start point."""
 
                 def get_base_dist(self) -> Any:
@@ -984,7 +985,7 @@ class VIEngine(Engine):
         is the same zero-density ``Delta`` it is for
         ``AutoMultivariateNormal``.
         """
-        import jax  # pyrefly: ignore[missing-import]
+        import jax  # pyrefly: ignore[missing-import] -- optional extra
 
         draw_keys = jax.random.split(key, settings.draws)
         values: list[np.ndarray] = []
@@ -1057,7 +1058,7 @@ class VIEngine(Engine):
         if self.realisation is None:
             return None
         rows = getattr(self.realisation, "lowering_provenance", None)
-        return list(rows()) if callable(rows) else None
+        return list(cast("Iterable[Any]", rows())) if callable(rows) else None
 
     def _decomposition(self, unconstrained: np.ndarray) -> list[list[dict[str, float]]] | None:
         """§10a's optional per-dataset split, for the drawn points.

@@ -32,7 +32,7 @@ import math
 import types
 import warnings
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -978,7 +978,7 @@ def _log_normal(y: np.ndarray, mean: np.ndarray, root: np.ndarray) -> np.ndarray
     from scipy.linalg import solve_triangular
 
     flat = (y - mean).reshape(-1, mean.size)
-    z = solve_triangular(root, flat.T, lower=True)
+    z = cast("np.ndarray", solve_triangular(root, flat.T, lower=True))
     constant = 0.5 * mean.size * math.log(2.0 * math.pi) + float(np.log(np.diag(root)).sum())
     return (-0.5 * np.sum(z**2, axis=0) - constant).reshape(y.shape[:-1])
 
@@ -997,7 +997,7 @@ def _effective_size(series: np.ndarray, points: np.ndarray) -> float:
     kish = series.size**2 / float(np.sum(np.square(counts, dtype=float)))
     if np.ptp(series) == 0.0:
         return kish
-    autocorrelated = float(arviz.ess(series, method="mean"))
+    autocorrelated = float(cast("float", arviz.ess(series, method="mean")))
     if not math.isfinite(autocorrelated):
         raise ResultsError(
             "these chains are too short for an effective sample size, so an error cannot be "
@@ -1602,7 +1602,7 @@ def _log_density_at_edge(distance: np.ndarray, h: float) -> tuple[float, np.ndar
 
     # The mean of a unit normal about t, cut at zero, lies above t, and below 1/|t| for
     # negative t: those bracket the root.
-    t = float(brentq(lambda t: t + hazard(t) - r, -2.0 / r - 2.0, r))
+    t = float(cast("float", brentq(lambda t: t + hazard(t) - r, -2.0 / r - 2.0, r)))
     spread = 1.0 - hazard(t) * (t + hazard(t))
     log_density = (
         math.log(mean_weight / (h * math.sqrt(2.0 * math.pi))) - 0.5 * t**2 - float(log_ndtr(t))

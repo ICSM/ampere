@@ -158,7 +158,7 @@ class _JaxStep:
         if cached is not None and cached[0] == key:
             return cached[1]
         matrix = place_on(
-            jnp.asarray(self.influence(source), dtype=jnp.float64),  # type: ignore[attr-defined]
+            jnp.asarray(self.influence(source), dtype=jnp.float64),  # pyrefly: ignore[missing-attribute] -- the reference half's
             getattr(self, "_device", None),
         )
         self._cached_influence = (key, matrix)

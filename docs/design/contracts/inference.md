@@ -1605,9 +1605,10 @@ problem; the numpy path of §10 remains the definition of the quantity.
 - `registered_realisations()` for provenance and tests.
 
 **The surface** (`Realisation`, a runtime-checkable Protocol). Mandatory:
-`backend: str`, `free_size: int`, `log_prob_unconstrained(theta) -> native
+`backend: str`, `free_size: int`, `log_prob_unconstrained(theta, /) -> native
 scalar` (log prior + log likelihood + the change of variables, exactly §10's
-`log_prob_unconstrained`, in the backend's array type). Optional:
+`log_prob_unconstrained`, in the backend's array type; the argument is
+positional-only, so its name is the backend's own). Optional:
 `log_likelihood_terms(theta) -> mapping of dataset label to native scalar`,
 consumed by a driver when present to emit the per-dataset decomposition
 natively; absent, the driver recomputes the split for **stored draws only**

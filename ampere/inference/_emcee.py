@@ -8,7 +8,7 @@ that safe in principle, and unambiguous names make it safe in practice.
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import numpy as np
 
@@ -160,7 +160,8 @@ class EmceeEngine(Engine):
         self.sampler = sampler
 
         # emcee stores (step, walker, dim); ArviZ wants (chain, draw, dim).
-        chain = np.swapaxes(sampler.get_chain(discard=int(burn_in), thin=int(thin)), 0, 1)
+        stored = cast("np.ndarray", sampler.get_chain(discard=int(burn_in), thin=int(thin)))
+        chain = np.swapaxes(stored, 0, 1)
         return self.finish(
             chain,
             extra_attrs={

@@ -78,7 +78,7 @@ from __future__ import annotations
 import copy
 import math
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 import astropy.units as u
 import numpy as np
@@ -1144,7 +1144,9 @@ def _build_template(
     built = dict(zip(axes, grids, strict=True))
     coordinates = [built[axis] for axis in axes]
     empty = np.zeros_like(np.asarray(values))
-    return kind(*coordinates, empty, unit=output_unit)
+    # A subclass takes its axes positionally; the base class's signature does not.
+    build = cast("Callable[..., FunctionSamples]", kind)
+    return build(*coordinates, empty, unit=output_unit)
 
 
 def _spectral_density_for(kind: type[FunctionSamples], grids: Sequence[Any]) -> list[Any]:

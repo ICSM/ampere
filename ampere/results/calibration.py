@@ -104,7 +104,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import scipy.stats as st
@@ -718,7 +718,7 @@ def _base_seed(problem: FittingProblem, seed: int | None) -> int:
         return int(seed)
     if problem.seed is not None:
         return int(problem.seed)
-    return int((np.random.SeedSequence().entropy or 0) % (2**31))
+    return int(cast("int", np.random.SeedSequence().entropy or 0) % (2**31))
 
 
 class _Column:

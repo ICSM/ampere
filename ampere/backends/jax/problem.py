@@ -97,7 +97,7 @@ capabilities everywhere else too.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
@@ -112,6 +112,7 @@ from ampere.core import (
     GaussianFamily,
     FixedCovarianceNoise,
     GaussianProcessNoise,
+    JointGaussianProcessNoise,
     IndependentNoise,
     LikelihoodFamily,
     PoissonFamily,
@@ -308,7 +309,8 @@ class _LoweredDataset:
         self.dataset = dataset
         self.likelihood = dataset.likelihood
         self.noise = dataset.likelihood.noise
-        self.steps = tuple(dataset.instrument.steps)
+        # Any: each is held to `apply_flux`, which the core's class does not have, below.
+        self.steps: tuple[Any, ...] = tuple(dataset.instrument.steps)
 
         self.model_flux = _native_surface(self.model, _FLUX_NAMES, self.model_label)
         self.model_grid = _native_surface(self.model, _GRID_NAMES, self.model_label)
@@ -353,7 +355,9 @@ class _LoweredDataset:
         # What an evaluation calls: the noise model's solver, carrying a fixed
         # covariance on the retained samples where one is declared (W8.16).
         self.solver: Any = (
-            self.noise.solver_for(dataset.observed, self.retain) if correlated else None
+            cast("GaussianProcessNoise", self.noise).solver_for(dataset.observed, self.retain)
+            if correlated
+            else None
         )
         if correlated and not _is_native_solver(self.solver):
             raise _refuse(
@@ -450,7 +454,9 @@ class _LoweredDataset:
         # selector would silently do nothing here while working on the contract
         # path it is checked against.
         self.bound_kernel = (
-            self.noise.kernel_for(observed) if getattr(self.noise, "CORRELATED", False) else None
+            cast("GaussianProcessNoise", self.noise).kernel_for(observed)
+            if getattr(self.noise, "CORRELATED", False)
+            else None
         )
         self.uncertainty = (
             None
@@ -568,6 +574,8 @@ class _LoweredDataset:
         only way ``simulate_batched`` can be checked against ``log_likelihood``
         at all.
         """
+        # __init__ refused a model without either surface.
+        assert self.model_flux is not None and self.model_grid is not None
         flux = self.model_flux(self.channel, routed[self.model_label])
         grid = self.model_grid(self.channel)
         for step in self.steps:
@@ -1047,7 +1055,7 @@ class _LoweredJointGroup:
         self, problem: FittingProblem, label: str, lowered: Mapping[str, _LoweredDataset]
     ) -> None:
         self.label = label
-        self.noise = problem.datasets.joint[label]
+        self.noise = cast("JointGaussianProcessNoise", problem.datasets.joint[label])
         if getattr(self.noise, "BACKEND", None) != BACKEND:
             raise _refuse(
                 type(self.noise).__name__,
@@ -1097,7 +1105,7 @@ class _LoweredJointGroup:
             np.array_equal(np.asarray(uncertainty), reference) for uncertainty in self.uncertainties
         ):
             return ROTATED_ROUTE
-        solver = self.noise.solver
+        solver: Any = self.noise.solver
         if solver.NAME == "DenseGP":
             return DENSE_ROUTE
         if solver.NAME in REDUCED_RANK_SOLVERS and callable(
@@ -1173,9 +1181,10 @@ class _LoweredJointGroup:
             variance = jnp.zeros(self.size, dtype=jnp.float64) if sigma is None else sigma**2
             rotated = residuals @ rotation
             total = jnp.asarray(0.0, dtype=jnp.float64)
+            solver: Any = self.noise.solver
             for index in range(len(self.members)):
                 scale = eigenvalues[index]
-                total = total + self.noise.solver.log_marginal_likelihood_jax(
+                total = total + solver.log_marginal_likelihood_jax(
                     kernel,
                     self.coordinates,
                     rotated[:, index] / jnp.sqrt(scale),
@@ -1222,7 +1231,7 @@ class _LoweredJointGroup:
         See :meth:`ampere.core.JointGaussianProcessNoise._reduced_rank_log_prob`
         for the algebra; this is the same arithmetic in ``jax.numpy``.
         """
-        solver = self.noise.solver
+        solver: Any = self.noise.solver
         kernel = self.bound_kernel
         count = int(solver.latent_size(kernel, self.size))
         identity = jnp.eye(count, dtype=jnp.float64)

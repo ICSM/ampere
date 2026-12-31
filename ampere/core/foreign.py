@@ -47,7 +47,7 @@ import types
 import uuid
 import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from typing import Any, ClassVar, NamedTuple
+from typing import Any, ClassVar, NamedTuple, cast
 
 import astropy.units as u
 import numpy as np
@@ -1679,7 +1679,8 @@ def _key_text(key: Any) -> str | None:
         ]
         if None in members:
             return None
-        listed = ", ".join(members if family is tuple else sorted(members))  # type: ignore[type-var]
+        named = cast("list[str]", members)  # no None among them
+        listed = ", ".join(named if family is tuple else sorted(named))
         return f"{'' if kind is tuple else type.__dict__['__name__'].__get__(kind)}({listed})"
     if _prints_itself(kind, "__str__") and (issubclass(kind, _TEXT_KEYS) or _library(kind)):
         text = str(key)
@@ -2336,7 +2337,8 @@ def _directly_held(owner: object, notes: WalkNotes) -> dict[str, ForeignFunction
             if listed:
                 items = [(str(index), item) for index, item in enumerate(value)]
             else:
-                items = [(_key_text_w8_0(key), item) for key, item in value.items()]
+                mapping = cast("Mapping[Any, Any]", value)
+                items = [(_key_text_w8_0(key), item) for key, item in mapping.items()]
         except Exception as error:
             # W8.0 raised here. Python's own containers are read all the same, by the walk.
             if _raw_items(value) is None and not issubclass(kind, (list, tuple)):

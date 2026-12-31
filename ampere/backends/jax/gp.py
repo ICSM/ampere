@@ -2113,7 +2113,7 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
     BATCHABLE: ClassVar[bool] = True
     DEVICE: ClassVar[str] = DEVICE
 
-    def __post_init__(
+    def __post_init__(  # pyrefly: ignore[bad-function-definition] -- InitVars go in field order
         self, assembly: str, nufft_threads: int | None, precision: str, device: Any
     ) -> None:
         require_x64("the jax equispaced-Fourier GP solver")
@@ -2169,7 +2169,7 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
 
     def _transforms(self, grid: FourierGrid, points: np.ndarray, ops: JaxOps) -> JaxTransforms:
         coordinates = transform_coordinates(points, grid.centre, grid.spacing)
-        return JaxTransforms(coordinates, ops, self.nufft_threads)
+        return JaxTransforms(coordinates, ops, self._threads)
 
     def _factorised(
         self, kernel: Kernel, coordinates: Any, variance: Any, values: Mapping[str, Any]
@@ -2200,7 +2200,7 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         ]
         return self.place(solve.root[:, None] * jnp.stack(columns, axis=-1))
 
-    def _posterior(
+    def _posterior_jax(
         self, solve: _FourierSolve, coefficients: jax.Array, target: np.ndarray
     ) -> tuple[jax.Array, jax.Array]:
         """The posterior mean ``(n, k)`` and variance ``(n,)`` at *target*. See the core solver."""
@@ -2346,7 +2346,7 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
         rows, columns = int(residuals.shape[0]), _columns(residuals)
         coefficients = jsl.cho_solve((solve.lower, True), self._projected(solve, residuals))
         block = jnp.reshape(residuals, (rows, columns))
-        mean, posterior = self._posterior(solve, coefficients, solve.points)
+        mean, posterior = self._posterior_jax(solve, coefficients, solve.points)
         alpha = (block - mean) / solve.diagonal[:, None]
         precision = 1.0 / solve.diagonal - posterior / (solve.diagonal * solve.diagonal)
         terms = columns * (0.5 * jnp.log(precision) - 0.5 * _LOG_2PI) - jnp.sum(
@@ -2378,7 +2378,7 @@ class EquispacedFourierGP(_CoreEquispacedFourierGP):
             axes = int(_points(coordinates).shape[1])
             block = _as_points(at, "conditioning grid", dimensions=axes)
             target = np.asarray(kernel.select(block), dtype=np.float64)
-        mean, posterior = self._posterior(solve, coefficients, target)
+        mean, posterior = self._posterior_jax(solve, coefficients, target)
         return GPConditional(
             mean=np.asarray(mean[:, 0] if residuals.ndim == 1 else mean, dtype=np.float64),
             variance=np.asarray(posterior, dtype=np.float64),

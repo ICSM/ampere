@@ -105,7 +105,8 @@ engine, not after they have chosen a draw count and pressed go.
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, ClassVar
+from collections.abc import Iterable
+from typing import Any, ClassVar, cast
 
 import numpy as np
 
@@ -244,7 +245,7 @@ class BlackjaxEngine(Engine):
 
     NAME: ClassVar[str] = "blackjax"
     #: Everything here is gradient-based; that is what blackjax is for.
-    OFFERS_GRADIENTS: ClassVar[bool] = True
+    OFFERS_GRADIENTS: bool = True
     #: The importable name of the library, and the extra that supplies it.
     MODULE: ClassVar[str] = "blackjax"
     EXTRA: ClassVar[str] = "blackjax"
@@ -507,9 +508,9 @@ class BlackjaxEngine(Engine):
           ``sampler`` sub-stream, and a run repeats exactly from the problem's
           seed.
         """
-        import jax  # pyrefly: ignore[missing-import]
-        import blackjax  # pyrefly: ignore[missing-import]
-        from blackjax.mcmc.integrators import (  # pyrefly: ignore[missing-import]
+        import jax  # pyrefly: ignore[missing-import] -- optional extra
+        import blackjax  # pyrefly: ignore[missing-import] -- optional extra
+        from blackjax.mcmc.integrators import (  # pyrefly: ignore[missing-import] -- optional extra
             isokinetic_mclachlan,
         )
 
@@ -584,8 +585,8 @@ class BlackjaxEngine(Engine):
         the library's own low-rank Gaussian, so it is read rather than rebuilt,
         and the engine battery checks it against the target it was fitted to.
         """
-        import jax  # pyrefly: ignore[missing-import]
-        import blackjax  # pyrefly: ignore[missing-import]
+        import jax  # pyrefly: ignore[missing-import] -- optional extra
+        import blackjax  # pyrefly: ignore[missing-import] -- optional extra
 
         approximate_key, sample_key = jax.random.split(
             jax.random.key(self.integer_seed("optimiser")), 2
@@ -642,8 +643,8 @@ class BlackjaxEngine(Engine):
 
     def _pathfinder_starts(self, settings: _Settings) -> np.ndarray:
         """*chains* unconstrained start points drawn from a Pathfinder fit."""
-        import jax  # pyrefly: ignore[missing-import]
-        import blackjax  # pyrefly: ignore[missing-import]
+        import jax  # pyrefly: ignore[missing-import] -- optional extra
+        import blackjax  # pyrefly: ignore[missing-import] -- optional extra
 
         prior = self.problem.unconstrain(self.initial_positions(1)[0])
         approximate_key, sample_key = jax.random.split(
@@ -663,7 +664,7 @@ class BlackjaxEngine(Engine):
         if self.realisation is None:
             return None
         rows = getattr(self.realisation, "lowering_provenance", None)
-        return list(rows()) if callable(rows) else None
+        return list(cast("Iterable[Any]", rows())) if callable(rows) else None
 
     def _decomposition(self, unconstrained: np.ndarray) -> list[list[dict[str, float]]] | None:
         """§10a's optional per-dataset split, for the drawn points.

@@ -70,7 +70,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import jax
 import jax.numpy as jnp
@@ -135,6 +135,23 @@ from ampere.core import (
 from ._config import BACKEND, require_x64
 from ._device import DEVICE, device_flag, place_on, resolve_device
 
+if TYPE_CHECKING:
+    # What each mixin below is mixed into, so that a checker sees the reference
+    # class's half. At run time the mixins derive from ``object``, as before.
+    from ampere.backends.reference.interferometry import (
+        _AveragingStep as _AveragingHost,
+    )
+    from ampere.backends.reference.interferometry import (
+        _ImageModel as _ImageHost,
+    )
+    from ampere.backends.reference.interferometry import (
+        _VisibilityModel as _VisibilityHost,
+    )
+
+    _StepHost = Transformation
+else:
+    _StepHost = _AveragingHost = _ImageHost = _VisibilityHost = object
+
 __all__ = [
     "Amplitude",
     "BandwidthSmearing",
@@ -168,7 +185,7 @@ _SMALL_DISC_ARGUMENT = 0.1
 # ---------------------------------------------------------------------------
 
 
-class _JaxInterferometryStep:
+class _JaxInterferometryStep(_StepHost):
     """The four capability flags, this backend's placement, and the caches.
 
     A **mixin** rather than a base class, so each concrete step still derives
@@ -492,7 +509,7 @@ class SquaredAmplitude(_JaxInterferometryStep, _ReferenceSquaredAmplitude):
         return self._finish(samples, squared * self._scale(samples.unit))
 
 
-class _JaxAveragingStep(_JaxInterferometryStep):
+class _JaxAveragingStep(_JaxInterferometryStep, _AveragingHost):
     """The block reduction both smearing steps share, in jax.
 
     The geometry — which extra ``(u, v)`` samples to average over
@@ -621,7 +638,7 @@ class TimeSmearing(_JaxAveragingStep, _ReferenceTimeSmearing):
 # ---------------------------------------------------------------------------
 
 
-class _JaxImageModel:
+class _JaxImageModel(_ImageHost):
     """Shared plumbing for the image-emitting trio, in jax.
 
     A mixin over the reference model, for the reason
@@ -848,7 +865,7 @@ class Binary(_JaxImageModel, _ReferenceBinary):
 # ---------------------------------------------------------------------------
 
 
-class _JaxVisibilityModel:
+class _JaxVisibilityModel(_VisibilityHost):
     """Shared plumbing for the trio that skips the Fourier step, in jax.
 
     ``interferometry.md`` §1: a model that computes visibilities analytically

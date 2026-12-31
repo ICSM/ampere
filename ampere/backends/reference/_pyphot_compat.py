@@ -43,4 +43,4 @@ def get_unit(name: str) -> Any:
     """
     if PYPHOT_V2:
         return pyphot.config.units.U(name)
-    return pyphot.unit[name]  # type: ignore[attr-defined]
+    return pyphot.unit[name]  # pyrefly: ignore[missing-attribute] -- pyphot before 2.0 only

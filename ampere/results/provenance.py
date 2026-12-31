@@ -76,7 +76,7 @@ import json
 import math
 import sys
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 import astropy.units as u
 import numpy as np
@@ -88,8 +88,15 @@ from ampere.core.foreign import (
     held_foreign_functions,
     walking_once,
 )
-from ampere.core.likelihood import ROTATED_ROUTE, GPSolver, Kernel, Likelihood, describe_solver
-from ampere.core.parameter import HierarchicalPrior, describe_prior
+from ampere.core.likelihood import (
+    ROTATED_ROUTE,
+    GPSolver,
+    JointGaussianProcessNoise,
+    Kernel,
+    Likelihood,
+    describe_solver,
+)
+from ampere.core.parameter import HierarchicalPrior, ParameterSet, describe_prior
 from ampere.core.results_schema import FunctionSamples
 from ampere.core.transform import Instrument
 
@@ -754,7 +761,7 @@ def spec_hashes(problem: FittingProblem) -> dict[str, Any]:
     """
     components: dict[str, str] = {}
     for label, component in problem.datasets.components().items():
-        merged = getattr(component, "merged", component)
+        merged = cast("ParameterSet", getattr(component, "merged", component))
         components[label] = hash_of(merged.to_spec())
     for label, model in problem.models.items():
         components[label] = hash_of(model.parameters.to_spec())
@@ -882,7 +889,10 @@ def solver_configs(problem: FittingProblem) -> dict[str, Any]:
     scored = [
         (label, problem.datasets[label].likelihood.noise, label) for label in problem.datasets
     ]
-    scored += [(group, noise, noise.datasets[0]) for group, noise in problem.datasets.joint.items()]
+    scored += [
+        (group, noise, cast("JointGaussianProcessNoise", noise).datasets[0])
+        for group, noise in problem.datasets.joint.items()
+    ]
     for label, noise, member in scored:
         solver = getattr(noise, "solver", None)
         if solver is None:

@@ -40,7 +40,7 @@ is given a native meaning.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import numpy as np
 import torch
@@ -180,7 +180,7 @@ class NativeAstropyModel(Model):
             self.register_buffer(
                 buffer.name, buffer.array, unit=buffer.unit, description=buffer.description
             )
-        grid = self._probe.grids[0]
+        grid = cast("tuple[Any, ...]", self._probe.grids)[0]
         self._axis_grid_tensor = as_tensor(
             self.buffers[self._axis_name].array, dtype=DEFAULT_DTYPE, device=DEFAULT_DEVICE
         )
@@ -265,7 +265,7 @@ class NativeAstropyModel(Model):
         autograd graph.
         """
         flux = to_numpy(self._compute_flux(values)).astype(np.float64, copy=False)
-        emitted = self._probe.template.with_values(flux)
+        emitted = cast("FunctionSamples", self._probe.template).with_values(flux)
         return ModelResult({self.channel: emitted})
 
     # -- provenance ------------------------------------------------------------

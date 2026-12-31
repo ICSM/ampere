@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import scipy.optimize
@@ -194,11 +194,10 @@ def _tail(level: float, sign: float) -> float:
     top = math.sqrt(2.0 * level) + level
     if sign > 0.0:
         top = min(top, math.log1p(level) + math.sqrt(2.0 * level) + 1.0)
-    return float(
-        scipy.optimize.brentq(
-            lambda x: float(excess(np, np.float64(sign * x))) - level, 0.0, top, xtol=1e-14 * top
-        )
+    root = scipy.optimize.brentq(
+        lambda x: float(excess(np, np.float64(sign * x))) - level, 0.0, top, xtol=1e-14 * top
     )
+    return float(cast("float", root))  # full_output is off, so the root alone
 
 
 def first_node(xp: Any, rule: MixtureRule, scaled: Any, whitened: Any) -> Any:

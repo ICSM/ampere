@@ -237,7 +237,7 @@ def _build_structure(
     step = max(256, total // 64)
     for start in range(head, total, step):
         stop = min(start + step, total)
-        tree = scipy.spatial.cKDTree(ordered[:start])
+        tree = scipy.spatial.cKDTree(ordered[:start])  # pyrefly: ignore[missing-attribute] -- compiled, re-exported by *
         distances, indices = tree.query(ordered[start:stop], k=width)
         distances = np.atleast_2d(distances.T).T.reshape(stop - start, width)
         indices = np.atleast_2d(indices.T).T.reshape(stop - start, width)
@@ -660,7 +660,7 @@ class VecchiaResponseGP(GPSolver):
                 dtype=DTYPE,
             )
         width = max(1, min(int(self.neighbours), int(selected.shape[0])))
-        tree = scipy.spatial.cKDTree(selected)
+        tree = scipy.spatial.cKDTree(selected)  # pyrefly: ignore[missing-attribute] -- as above
         _, index = tree.query(targets, k=width)
         index = np.asarray(index, dtype=np.int64).reshape(targets.shape[0], width)
 

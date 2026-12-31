@@ -108,7 +108,7 @@ def _backprop() -> Any:
     # to ``celerite2.driver``, for the same reason -- the names are public and
     # documented, and the *shapes* are checked by the definitions.json contract
     # this module transcribes.
-    import celerite2.backprop  # type: ignore[missing-import]
+    import celerite2.backprop  # pyrefly: ignore[missing-import] -- compiled, no stubs
 
     return celerite2.backprop
 
@@ -153,14 +153,14 @@ class _FirstDerivativeOnly(torch.autograd.Function):
     """
 
     @staticmethod
-    def forward(  # pyrefly: ignore[bad-override]
+    def forward(
         ctx: Any, name: str, count: int, *tensors: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
         ctx.operation = name
         return tuple(tensor.clone() for tensor in tensors[:count])
 
     @staticmethod
-    def backward(ctx: Any, *cotangents: Any) -> Any:  # pyrefly: ignore[bad-override]
+    def backward(ctx: Any, *cotangents: Any) -> Any:
         raise CapabilityError(
             f"QuasisepGP on torch has a first derivative and no second: its O(N) recursions are "
             f"celerite2's compiled kernels, and the reverse pass of {ctx.operation!r} cannot "
@@ -183,7 +183,7 @@ class _Factor(torch.autograd.Function):
     """``factor(t, c, a, U, V) -> (d, W)``: the LDLᵀ of ``K + diag(a)``."""
 
     @staticmethod
-    def forward(  # pyrefly: ignore[bad-override]
+    def forward(
         ctx: Any,
         t: torch.Tensor,
         c: torch.Tensor,
@@ -219,7 +219,7 @@ class _Factor(torch.autograd.Function):
         return _like(d, t), _like(W, t)
 
     @staticmethod
-    def backward(  # pyrefly: ignore[bad-override]
+    def backward(  # pyrefly: ignore[bad-override] -- torch's own is a variadic stub
         ctx: Any, bd: torch.Tensor, bW: torch.Tensor
     ) -> tuple[torch.Tensor | None, ...]:
         saved = getattr(ctx, "celerite", None)
@@ -267,7 +267,7 @@ def _five_argument_op(name: str) -> type[torch.autograd.Function]:
 
     class _Op(torch.autograd.Function):
         @staticmethod
-        def forward(  # pyrefly: ignore[bad-override]
+        def forward(
             ctx: Any,
             t: torch.Tensor,
             c: torch.Tensor,
@@ -294,7 +294,7 @@ def _five_argument_op(name: str) -> type[torch.autograd.Function]:
             return _like(Z, t)
 
         @staticmethod
-        def backward(  # pyrefly: ignore[bad-override]
+        def backward(  # pyrefly: ignore[bad-override] -- torch's own is a variadic stub
             ctx: Any, bZ: torch.Tensor
         ) -> tuple[torch.Tensor | None, ...]:
             backprop = _backprop()
@@ -343,35 +343,35 @@ def factor(
     ``d`` comes back all-NaN when the matrix is not positive definite, rather
     than raising; see the module docstring.
     """
-    return _Factor.apply(t, c, a, U, V)  # type: ignore[return-value]
+    return _Factor.apply(t, c, a, U, V)
 
 
 def solve_lower(
     t: torch.Tensor, c: torch.Tensor, U: torch.Tensor, W: torch.Tensor, Y: torch.Tensor
 ) -> torch.Tensor:
     """``L⁻¹ Y`` for the unit lower-triangular factor, in O(N J² · nrhs)."""
-    return _SolveLower.apply(t, c, U, W, Y)  # type: ignore[return-value]
+    return _SolveLower.apply(t, c, U, W, Y)
 
 
 def solve_upper(
     t: torch.Tensor, c: torch.Tensor, U: torch.Tensor, W: torch.Tensor, Y: torch.Tensor
 ) -> torch.Tensor:
     """``L⁻ᵀ Y``, in O(N J² · nrhs)."""
-    return _SolveUpper.apply(t, c, U, W, Y)  # type: ignore[return-value]
+    return _SolveUpper.apply(t, c, U, W, Y)
 
 
 def matmul_lower(
     t: torch.Tensor, c: torch.Tensor, U: torch.Tensor, W: torch.Tensor, Y: torch.Tensor
 ) -> torch.Tensor:
     """``tril(L, -1) Y`` — the strictly lower part, so ``L Y = Y + matmul_lower(...)``."""
-    return _MatmulLower.apply(t, c, U, W, Y)  # type: ignore[return-value]
+    return _MatmulLower.apply(t, c, U, W, Y)
 
 
 def matmul_upper(
     t: torch.Tensor, c: torch.Tensor, U: torch.Tensor, W: torch.Tensor, Y: torch.Tensor
 ) -> torch.Tensor:
     """``triu(Lᵀ, 1) Y``."""
-    return _MatmulUpper.apply(t, c, U, W, Y)  # type: ignore[return-value]
+    return _MatmulUpper.apply(t, c, U, W, Y)
 
 
 def general_matmul_lower(

@@ -70,7 +70,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import torch
@@ -797,7 +797,7 @@ class TorchParameterSpace:
         pieces: list[torch.Tensor] = []
         for name in self._free:
             transform = self._transforms[name]
-            pieces.append(transform(vector[self._slices[name]]))
+            pieces.append(cast("torch.Tensor", transform(vector[self._slices[name]])))
         return torch.cat(pieces) if pieces else vector
 
     def unconstrain_tensor(self, values: Any) -> torch.Tensor:
@@ -806,7 +806,7 @@ class TorchParameterSpace:
         pieces: list[torch.Tensor] = []
         for name in self._free:
             transform = self._transforms[name]
-            pieces.append(transform.inv(flat[self._slices[name]]))
+            pieces.append(cast("torch.Tensor", transform.inv(flat[self._slices[name]])))
         return torch.cat(pieces) if pieces else flat
 
     def _as_mapping(self, values: Any) -> dict[str, torch.Tensor]:

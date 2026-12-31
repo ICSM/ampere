@@ -508,7 +508,7 @@ class Axis:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Axis):
             return NotImplemented
-        return (
+        return bool(
             self.name == other.name
             and self.unit == other.unit
             and np.array_equal(self.values, other.values)
@@ -1065,7 +1065,7 @@ class FunctionSamples:
         if type(other) is not type(self):
             return NotImplemented
         assert isinstance(other, FunctionSamples)
-        return (
+        return bool(
             self.axes == other.axes
             and self.unit == other.unit
             and self.fidelity == other.fidelity
@@ -2002,6 +2002,11 @@ class ModelResult(Mapping[str, FunctionSamples]):
     """
 
     __slots__ = ("_channels", "_meta", "_parameters")
+
+    # Bound through object.__setattr__ in __init__, so declared here.
+    _channels: Mapping[str, FunctionSamples]
+    _meta: Mapping[str, Any]
+    _parameters: Mapping[str, Any] | None
 
     def __init__(
         self,

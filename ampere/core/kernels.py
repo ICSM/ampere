@@ -59,7 +59,7 @@ import dataclasses
 import itertools
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import Any, ClassVar, Protocol
+from typing import Any, ClassVar, Protocol, cast
 
 import astropy.units as u
 import numpy as np
@@ -2655,6 +2655,7 @@ class WarpedKernel(Kernel):
         if left_scale is None:
             return block
         right_scale = self._warp_amplitude(right_axis, resolved)
+        assert right_scale is not None  # the same declaration decided left_scale
         return left_scale[:, None] * block * right_scale[None, :]
 
     def diagonal(self, coordinates: Any, values: Mapping[str, Any]) -> Any:
@@ -2970,7 +2971,7 @@ def sho_representation(
     """
     ops = kernel.ops
     resolved = kernel.resolve(values)
-    cosine, sine, decay, frequency = kernel.coefficients(resolved)  # type: ignore[attr-defined]
+    cosine, sine, decay, frequency = cast("SHO", kernel).coefficients(resolved)
     shifted = _centred(kernel, axis)
     decays, left, right = _celerite_pair(ops, shifted, cosine, sine, decay, frequency)
     return CeleriteRepresentation(decay=decays, left=left, right=right, marginal=cosine)
@@ -2982,7 +2983,7 @@ def rotation_representation(
     """Rank 4: the two celerite terms of :meth:`RotationTerm.coefficients`, concatenated."""
     ops = kernel.ops
     resolved = kernel.resolve(values)
-    quadruples = kernel.coefficients(resolved)  # type: ignore[attr-defined]
+    quadruples = cast("RotationTerm", kernel).coefficients(resolved)
     shifted = _centred(kernel, axis)
     blocks = [
         _celerite_pair(ops, shifted, cosine, sine, decay, frequency)
@@ -3072,9 +3073,10 @@ def warped_representation(
     # applies the base's own warp when the base is itself a warping kernel, so
     # handing it the composed coordinate would warp twice. The composition is
     # ``warped_coordinate``'s job, because that is what the *solver* needs.
-    warped = kernel._warp_input(ops.scalar(axis), resolved)  # type: ignore[attr-defined]
+    warp = cast("WarpedKernel", kernel)
+    warped = warp._warp_input(ops.scalar(axis), resolved)
     block = builder(base, kernel._child_values(label, resolved), warped)
-    scale = kernel._warp_amplitude(ops.scalar(axis), resolved)  # type: ignore[attr-defined]
+    scale = warp._warp_amplitude(ops.scalar(axis), resolved)
     if scale is None:
         return block
     return CeleriteRepresentation(
